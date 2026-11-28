@@ -38,6 +38,7 @@ pub struct AppState {
     pub http_client: reqwest::Client,
     pub consultation_active: Arc<AtomicBool>,
     pub app_data_dir: PathBuf,
+    pub updater_state: Arc<crate::updater::UpdaterStateCoordinator>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -2390,6 +2391,77 @@ pub async fn save_local_prescription(
 }
 
 #[derive(Deserialize)]
+pub struct FinalizeConsultationWithPrescriptionArgs {
+    pub clinic_id: String,
+    pub patient_id: String,
+    pub draft_consultation_id: Option<String>,
+    pub consultation_date: String,
+    pub chief_complaint: String,
+    pub diagnosis: String,
+    pub clinical_snapshot_json: Option<String>,
+    pub prescription_number: Option<String>,
+    pub items_json: String,
+    pub active_prescription_id: Option<String>,
+    pub client_mutation_id: Option<String>,
+}
+
+#[tauri::command]
+pub async fn get_next_prescription_number(
+    state: State<'_, AppState>,
+    clinic_id: String,
+) -> Result<String, String> {
+    let _session = state
+        .session_mgr
+        .validate_session(Some(&clinic_id))
+        .map_err(|e| e.to_string())?;
+
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        let conn = db.get_read_connection().map_err(|e| e.to_string())?;
+        DbOperations::get_next_prescription_number(&conn, &clinic_id).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Blocking task join error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn finalize_consultation_with_prescription(
+    state: State<'_, AppState>,
+    args: FinalizeConsultationWithPrescriptionArgs,
+) -> Result<crate::db::schema::FinalizedConsultationPrescriptionResult, String> {
+    let session = state
+        .session_mgr
+        .validate_session(Some(&args.clinic_id))
+        .map_err(|e| e.to_string())?;
+
+    let verified_doctor_id = session.doctor_id;
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        let mut conn = db.get_connection();
+        let dek = db.get_dek();
+        DbOperations::finalize_consultation_with_prescription(
+            &mut conn,
+            dek,
+            &args.clinic_id,
+            &args.patient_id,
+            &verified_doctor_id,
+            args.draft_consultation_id.as_deref(),
+            &args.consultation_date,
+            &args.chief_complaint,
+            &args.diagnosis,
+            args.clinical_snapshot_json.as_deref(),
+            args.prescription_number.as_deref(),
+            &args.items_json,
+            args.active_prescription_id.as_deref(),
+            args.client_mutation_id.as_deref(),
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Blocking task join error: {e}"))?
+}
+
+#[derive(Deserialize)]
 pub struct RevisePrescriptionArgs {
     pub clinic_id: String,
     pub prescription_id: String,
@@ -2398,6 +2470,10 @@ pub struct RevisePrescriptionArgs {
     #[serde(default)]
     pub reason_for_revision: Option<String>,
     pub new_consultation_id: Option<String>,
+    pub new_consultation_date: Option<String>,
+    pub new_chief_complaint: Option<String>,
+    pub new_diagnosis: Option<String>,
+    pub new_clinical_snapshot_json: Option<String>,
 }
 
 #[tauri::command]
@@ -2420,7 +2496,18 @@ pub async fn revise_local_prescription(
             .as_deref()
             .unwrap_or("Prescription revision");
 
-        DbOperations::revise_prescription(
+        let snapshot_opt = if let Some(ref c_date) = args.new_consultation_date {
+            Some((
+                c_date.as_str(),
+                args.new_chief_complaint.as_deref().unwrap_or(""),
+                args.new_diagnosis.as_deref().unwrap_or(""),
+                args.new_clinical_snapshot_json.as_deref(),
+            ))
+        } else {
+            None
+        };
+
+        DbOperations::revise_prescription_with_snapshot(
             &mut conn,
             dek,
             &args.clinic_id,
@@ -2430,6 +2517,7 @@ pub async fn revise_local_prescription(
             reason,
             &verified_doctor_id,
             args.new_consultation_id.as_deref(),
+            snapshot_opt,
         )
         .map_err(|e| e.to_string())
     })
@@ -3247,27 +3335,65 @@ pub async fn run_database_diagnostics(
         .map_err(|e| format!("Blocking task join error: {e}"))?
 }
 
+fn emit_updater_state(
+    app: &tauri::AppHandle,
+    snapshot: &crate::updater::UpdaterStateSnapshot,
+) {
+    let _ = app.emit("updater://state", snapshot);
+}
+
+#[tauri::command]
+pub fn get_updater_state(
+    state: State<'_, AppState>,
+) -> Result<crate::updater::UpdaterStateSnapshot, String> {
+    Ok(state.updater_state.snapshot())
+}
+
 #[tauri::command]
 pub async fn check_app_update(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
     endpoint: Option<String>,
 ) -> Result<crate::updater::UpdateCheckResult, String> {
-    crate::updater::AppUpdater::check_for_updates(endpoint.as_deref())
-        .await
-        .map_err(|e| e.to_string())
+    let checking_snap = state.updater_state.try_begin_check()?;
+    emit_updater_state(&app, &checking_snap);
+
+    match crate::updater::AppUpdater::check_for_updates(endpoint.as_deref()).await {
+        Ok(res) => {
+            let next_snap = state.updater_state.record_check_result(&res);
+            emit_updater_state(&app, &next_snap);
+            Ok(res)
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            let err_snap = state.updater_state.record_check_error(&msg);
+            emit_updater_state(&app, &err_snap);
+            Err(msg)
+        }
+    }
 }
 
 #[tauri::command]
 pub fn get_update_completion_status(
     app: tauri::AppHandle,
+    state: State<'_, AppState>,
 ) -> Result<crate::updater::UpdateCompletionStatus, String> {
+    if let Some(existing) = state.updater_state.snapshot().completion_status {
+        return Ok(existing);
+    }
     let app_data_dir = app
         .path()
         .app_local_data_dir()
         .map_err(|e| format!("Failed to resolve app data directory: {e}"))?;
-    Ok(crate::updater::AppUpdater::evaluate_update_completion(
+    let evaluated = crate::updater::AppUpdater::evaluate_update_completion(
         &app_data_dir,
         env!("CARGO_PKG_VERSION"),
-    ))
+    );
+    if evaluated.status != "none" {
+        let next_snap = state.updater_state.record_completion(&evaluated);
+        emit_updater_state(&app, &next_snap);
+    }
+    Ok(evaluated)
 }
 
 static UPDATE_IN_FLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -3302,10 +3428,32 @@ async fn perform_staged_install(
     state: &State<'_, AppState>,
     installer_path: &std::path::Path,
     target_version: &str,
+    expected_signature: Option<&str>,
 ) -> Result<crate::updater::UpdateInstallResult, String> {
     if !installer_path.exists() {
-        return Err("Verified update package not found at staged path.".to_string());
+        let msg = "Verified update package not found at staged path.".to_string();
+        let err_snap = state.updater_state.record_install_failed(&msg);
+        emit_updater_state(app, &err_snap);
+        return Err(msg);
     }
+
+    // Re-verify cryptographic signature immediately prior to installation if signature metadata is available
+    let effective_sig = expected_signature
+        .map(|s| s.to_string())
+        .or_else(|| state.updater_state.snapshot().signature);
+    if let Some(ref sig) = effective_sig {
+        let bytes = std::fs::read(installer_path)
+            .map_err(|e| format!("Failed to read staged update package for verification: {e}"))?;
+        if let Err(ver_err) = crate::updater::AppUpdater::verify_installer_signature(&bytes, sig) {
+            let msg = ver_err.to_string();
+            let err_snap = state.updater_state.record_install_failed(&msg);
+            emit_updater_state(app, &err_snap);
+            return Err(msg);
+        }
+    }
+
+    let (installing_snap, _) = state.updater_state.try_begin_install(target_version)?;
+    emit_updater_state(app, &installing_snap);
 
     let _ = app.emit(
         "updater://progress",
@@ -3315,7 +3463,7 @@ async fn perform_staged_install(
             downloaded_bytes: 0,
             total_bytes: None,
             percent: Some(100),
-            message: "Preparing local database and launching installer...".to_string(),
+            message: "Stopping background sync, checkpointing SQLite WAL, and preparing installer...".to_string(),
         },
     );
 
@@ -3327,8 +3475,16 @@ async fn perform_staged_install(
         let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
     }
 
+    let app_data_dir = app
+        .path()
+        .app_local_data_dir()
+        .unwrap_or_else(|_| state.app_data_dir.clone());
     let install_dir = crate::updater::AppUpdater::detect_existing_install_dir();
-    if let Err(err) = crate::updater::AppUpdater::launch_silent_in_place_installer(
+
+    if let Err(err) = crate::updater::AppUpdater::launch_coordinated_in_place_update(
+        &app_data_dir,
+        env!("CARGO_PKG_VERSION"),
+        target_version,
         installer_path,
         install_dir.as_deref(),
     ) {
@@ -3350,6 +3506,15 @@ async fn perform_staged_install(
 
         let is_cancelled = matches!(err, crate::updater::UpdaterError::UserCancelled(_));
         let msg = err.to_string();
+        let next_snap = if is_cancelled {
+            state
+                .updater_state
+                .record_install_cancelled(installer_path, &msg)
+        } else {
+            state.updater_state.record_install_failed(&msg)
+        };
+        emit_updater_state(app, &next_snap);
+
         let _ = app.emit(
             "updater://progress",
             crate::updater::UpdateProgressEvent {
@@ -3364,17 +3529,6 @@ async fn perform_staged_install(
         return Err(msg);
     }
 
-    if let Ok(app_data_dir) = app.path().app_local_data_dir() {
-        if let Err(e) = crate::updater::AppUpdater::record_pending_update(
-            &app_data_dir,
-            env!("CARGO_PKG_VERSION"),
-            target_version,
-            installer_path,
-        ) {
-            log::warn!("Failed to persist pending update marker: {e}");
-        }
-    }
-
     let _ = app.emit(
         "updater://progress",
         crate::updater::UpdateProgressEvent {
@@ -3384,17 +3538,17 @@ async fn perform_staged_install(
             total_bytes: None,
             percent: Some(100),
             message: format!(
-                "Closing Cliniqo to apply v{} silently and restart automatically...",
+                "Closing Cliniqo to install v{} cleanly and relaunch automatically...",
                 target_version
             ),
         },
     );
 
-    // Give IPC response a brief moment to reach WebView2, then exit cleanly so NSIS can replace binaries
+    // Give IPC response a brief moment to reach WebView2, then exit cleanly so installer can replace binaries
     let app_for_exit = app.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(200)).await;
-        log::info!("Exiting Cliniqo desktop process cleanly for silent in-place update...");
+        log::info!("Exiting Cliniqo desktop process cleanly for coordinated in-place update...");
         app_for_exit.exit(0);
         tokio::time::sleep(Duration::from_millis(1500)).await;
         std::process::exit(0);
@@ -3405,7 +3559,7 @@ async fn perform_staged_install(
         target_version: target_version.to_string(),
         installer_path: installer_path.to_string_lossy().to_string(),
         status_message: format!(
-            "Installer verified and launched. Closing Cliniqo to install v{} silently and restart...",
+            "Installer verified and authorized. Closing Cliniqo to install v{} and relaunch...",
             target_version
         ),
         install_initiated: true,
@@ -3417,37 +3571,58 @@ async fn perform_staged_install(
 #[tauri::command]
 pub async fn download_and_verify_update(
     app: tauri::AppHandle,
+    state: State<'_, AppState>,
     download_url: String,
     target_version: String,
     signature: Option<String>,
 ) -> Result<crate::updater::UpdateInstallResult, String> {
     let _guard = UpdateInFlightGuard::acquire()?;
+    let dl_snap = state.updater_state.try_begin_download(
+        &download_url,
+        &target_version,
+        signature.as_deref(),
+    )?;
+    emit_updater_state(&app, &dl_snap);
+
     let app_for_progress = app.clone();
+    let coord_for_progress = Arc::clone(&state.updater_state);
     match crate::updater::AppUpdater::download_and_verify_update_with_progress(
         &download_url,
         &target_version,
         signature.as_deref(),
         None,
         move |evt| {
+            let snap = coord_for_progress.record_progress_event(&evt);
+            let _ = app_for_progress.emit("updater://state", &snap);
             let _ = app_for_progress.emit("updater://progress", evt);
         },
     )
     .await
     {
-        Ok(installer_path) => Ok(crate::updater::UpdateInstallResult {
-            success: true,
-            target_version: target_version.clone(),
-            installer_path: installer_path.to_string_lossy().to_string(),
-            status_message: format!(
-                "Update v{} downloaded and cryptographically verified.",
-                target_version
-            ),
-            install_initiated: false,
-            requires_restart: false,
-            cancelled: false,
-        }),
+        Ok(installer_path) => {
+            let ready_snap = state.updater_state.mark_ready_to_install(
+                &target_version,
+                &installer_path,
+                signature.as_deref(),
+            );
+            emit_updater_state(&app, &ready_snap);
+            Ok(crate::updater::UpdateInstallResult {
+                success: true,
+                target_version: target_version.clone(),
+                installer_path: installer_path.to_string_lossy().to_string(),
+                status_message: format!(
+                    "Update v{} downloaded and cryptographically verified. Click Update Now to install.",
+                    target_version
+                ),
+                install_initiated: false,
+                requires_restart: false,
+                cancelled: false,
+            })
+        }
         Err(e) => {
             let msg = e.to_string();
+            let err_snap = state.updater_state.record_download_failure(&msg);
+            emit_updater_state(&app, &err_snap);
             let _ = app.emit(
                 "updater://progress",
                 crate::updater::UpdateProgressEvent {
@@ -3471,8 +3646,21 @@ pub async fn install_staged_update(
     target_version: String,
 ) -> Result<crate::updater::UpdateInstallResult, String> {
     let _guard = UpdateInFlightGuard::acquire()?;
-    let expected_path = crate::updater::AppUpdater::staged_installer_path(&target_version);
-    perform_staged_install(&app, &state, &expected_path, &target_version).await
+    let snap = state.updater_state.snapshot();
+    let expected_path = snap
+        .installer_path
+        .as_deref()
+        .filter(|_| snap.target_version.as_deref() == Some(target_version.as_str()))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| crate::updater::AppUpdater::staged_installer_path(&target_version));
+    perform_staged_install(
+        &app,
+        &state,
+        &expected_path,
+        &target_version,
+        snap.signature.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -3484,21 +3672,41 @@ pub async fn download_and_launch_update(
     signature: Option<String>,
 ) -> Result<crate::updater::UpdateInstallResult, String> {
     let _guard = UpdateInFlightGuard::acquire()?;
+    let dl_snap = state.updater_state.try_begin_download(
+        &download_url,
+        &target_version,
+        signature.as_deref(),
+    )?;
+    emit_updater_state(&app, &dl_snap);
+
     let app_for_progress = app.clone();
+    let coord_for_progress = Arc::clone(&state.updater_state);
     let installer_path = match crate::updater::AppUpdater::download_and_verify_update_with_progress(
         &download_url,
         &target_version,
         signature.as_deref(),
         None,
         move |evt| {
+            let snap = coord_for_progress.record_progress_event(&evt);
+            let _ = app_for_progress.emit("updater://state", &snap);
             let _ = app_for_progress.emit("updater://progress", evt);
         },
     )
     .await
     {
-        Ok(p) => p,
+        Ok(p) => {
+            let ready_snap = state.updater_state.mark_ready_to_install(
+                &target_version,
+                &p,
+                signature.as_deref(),
+            );
+            emit_updater_state(&app, &ready_snap);
+            p
+        }
         Err(e) => {
             let msg = e.to_string();
+            let err_snap = state.updater_state.record_download_failure(&msg);
+            emit_updater_state(&app, &err_snap);
             let _ = app.emit(
                 "updater://progress",
                 crate::updater::UpdateProgressEvent {
@@ -3514,7 +3722,14 @@ pub async fn download_and_launch_update(
         }
     };
 
-    perform_staged_install(&app, &state, &installer_path, &target_version).await
+    perform_staged_install(
+        &app,
+        &state,
+        &installer_path,
+        &target_version,
+        signature.as_deref(),
+    )
+    .await
 }
 
 

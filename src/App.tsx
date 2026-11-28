@@ -111,8 +111,7 @@ import {
   getInventoryStockSummary,
   importInventoryStock,
   getLocalConsultations,
-  saveLocalConsultation,
-  updateLocalConsultation,
+  finalizeConsultationWithPrescription,
   updateLocalPrescription,
   reviseLocalPrescription,
   getLatestPatientMedicalHistory,
@@ -121,7 +120,9 @@ import {
   downloadAndVerifyUpdate,
   installStagedUpdate,
   getUpdateCompletionStatus,
+  getUpdaterState,
   onUpdaterProgress,
+  onUpdaterState,
   setConsultationActiveState,
   type DesktopSessionContext,
   type LocalInvoiceRecord,
@@ -131,6 +132,7 @@ import {
   type UpdateCheckResult,
   type UpdateProgressEvent,
   type UpdateCompletionStatus,
+  type UpdaterStateSnapshot,
 } from "./desktop/desktop-bridge"
 import {
   resolvePrescriptionPreviewNavigation,
@@ -287,9 +289,12 @@ export default function App({
     useState<boolean>(isTauriDesktop)
   const [startupError, setStartupError] = useState<string | null>(null)
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0)
+  const [updaterState, setUpdaterState] =
+    useState<UpdaterStateSnapshot | null>(null)
   const [availableUpdate, setAvailableUpdate] =
     useState<UpdateCheckResult | null>(null)
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false)
+  const [isDownloadingAppUpdate, setIsDownloadingAppUpdate] = useState(false)
   const [isInstallingAppUpdate, setIsInstallingAppUpdate] = useState(false)
   const [appUpdateProgress, setAppUpdateProgress] =
     useState<UpdateProgressEvent | null>(null)
@@ -356,6 +361,8 @@ export default function App({
     useState<ViewingHistoricalPrescriptionState | null>(
       initialViewingHistoricalPrescription,
     )
+  const [committedFinalizedPreview, setCommittedFinalizedPreview] =
+    useState<ViewingHistoricalPrescriptionState | null>(null)
   const [patientProfileTab, setPatientProfileTab] = useState(
     initialPatientProfileTab,
   )
@@ -1021,33 +1028,124 @@ export default function App({
     }
   }, [bootstrapAttempt])
 
+  const applyAuthoritativeUpdaterState = useCallback(
+    (snap: UpdaterStateSnapshot) => {
+      setUpdaterState(snap)
+      if (snap.completion_status && snap.completion_status.status !== "none") {
+        setUpdateCompletionNotice(snap.completion_status)
+      }
+
+      const busyDownload =
+        snap.stage === "downloading" ||
+        snap.stage === "downloaded" ||
+        snap.stage === "verifying" ||
+        snap.stage === "verified"
+      setIsDownloadingAppUpdate(busyDownload)
+      setIsInstallingAppUpdate(
+        snap.stage === "installing" || snap.stage === "installed",
+      )
+
+      if (
+        snap.target_version &&
+        snap.download_url &&
+        snap.stage !== "up-to-date" &&
+        snap.stage !== "relaunched" &&
+        snap.stage !== "idle"
+      ) {
+        setAvailableUpdate((prev) => ({
+          available: true,
+          current_version: snap.current_version,
+          target_version: snap.target_version,
+          release_notes: snap.release_notes,
+          pub_date: snap.pub_date,
+          download_url: snap.download_url,
+          signature: snap.signature,
+          endpoint: prev?.endpoint || "",
+          checked_at: prev?.checked_at || new Date().toISOString(),
+        }))
+      } else if (snap.stage === "up-to-date" || snap.stage === "relaunched") {
+        setAvailableUpdate(null)
+      }
+
+      if (snap.error) {
+        setAppUpdateError(snap.error)
+      } else if (
+        snap.stage === "downloading" ||
+        snap.stage === "ready-to-install" ||
+        snap.stage === "installing" ||
+        snap.stage === "up-to-date" ||
+        snap.stage === "relaunched"
+      ) {
+        setAppUpdateError(null)
+      }
+    },
+    [],
+  )
+
   // Startup auto-update check and post-update completion/recovery detection (desktop only)
   useEffect(() => {
     if (!isTauriDesktop()) return
     let mounted = true
-    let unlistenFn: (() => void) | null = null
+    let unlistenProgress: (() => void) | null = null
+    let unlistenState: (() => void) | null = null
 
     onUpdaterProgress((evt) => {
       if (!mounted) return
       setAppUpdateProgress(evt)
+      if (evt.stage === "ready-to-install" || evt.stage === "verified") {
+        setIsDownloadingAppUpdate(false)
+      }
       if (evt.stage === "error" || evt.stage === "cancelled") {
+        setIsDownloadingAppUpdate(false)
         setIsInstallingAppUpdate(false)
       }
     }).then((fn) => {
       if (mounted) {
-        unlistenFn = fn
+        unlistenProgress = fn
+      } else {
+        fn()
+      }
+    })
+
+    onUpdaterState((snap) => {
+      if (!mounted) return
+      applyAuthoritativeUpdaterState(snap)
+    }).then((fn) => {
+      if (mounted) {
+        unlistenState = fn
       } else {
         fn()
       }
     })
 
     const runStartupUpdateChecks = async () => {
+      let currentStage: string | undefined
+      try {
+        const initialSnap = await getUpdaterState()
+        if (mounted && initialSnap) {
+          currentStage = initialSnap.stage
+          applyAuthoritativeUpdaterState(initialSnap)
+        }
+      } catch {}
+
       try {
         const completion = await getUpdateCompletionStatus()
         if (mounted && completion && completion.status !== "none") {
           setUpdateCompletionNotice(completion)
         }
       } catch {}
+
+      // Do not interrupt an already active/staged update flow
+      if (
+        currentStage === "downloading" ||
+        currentStage === "downloaded" ||
+        currentStage === "verifying" ||
+        currentStage === "verified" ||
+        currentStage === "ready-to-install" ||
+        currentStage === "installing"
+      ) {
+        return
+      }
 
       try {
         const update = await checkAppUpdate()
@@ -1063,42 +1161,63 @@ export default function App({
     return () => {
       mounted = false
       clearTimeout(timer)
-      if (unlistenFn) unlistenFn()
+      if (unlistenProgress) unlistenProgress()
+      if (unlistenState) unlistenState()
     }
-  }, [])
+  }, [applyAuthoritativeUpdaterState])
 
-  const handleTriggerStartupUpdate = useCallback(async () => {
-    if (!availableUpdate?.download_url || !availableUpdate?.target_version) return
-    setIsInstallingAppUpdate(true)
+  const handleDownloadAppUpdate = useCallback(async () => {
+    const dlUrl = updaterState?.download_url || availableUpdate?.download_url
+    const targetVer = updaterState?.target_version || availableUpdate?.target_version
+    const sig = updaterState?.signature ?? availableUpdate?.signature
+    if (!dlUrl || !targetVer || isDownloadingAppUpdate || isInstallingAppUpdate) return
+
+    setIsDownloadingAppUpdate(true)
     setAppUpdateError(null)
     setAppUpdateProgress({
       stage: "downloading",
-      target_version: availableUpdate.target_version,
+      target_version: targetVer,
       downloaded_bytes: 0,
       total_bytes: null,
       percent: 0,
-      message: `Downloading Cliniqo v${availableUpdate.target_version}...`,
+      message: `Downloading Cliniqo v${targetVer}...`,
     })
     try {
-      // Flush active consultation or patient draft before downloading
+      await downloadAndVerifyUpdate(dlUrl, targetVer, sig)
+    } catch (err: unknown) {
+      setAppUpdateError(err instanceof Error ? err.message : String(err))
+      setAppUpdateProgress(null)
+    } finally {
+      setIsDownloadingAppUpdate(false)
+    }
+  }, [
+    availableUpdate,
+    updaterState,
+    isDownloadingAppUpdate,
+    isInstallingAppUpdate,
+  ])
+
+  const handleTriggerStartupUpdate = useCallback(async () => {
+    const targetVer = updaterState?.target_version || availableUpdate?.target_version
+    if (!targetVer || isDownloadingAppUpdate || isInstallingAppUpdate) return
+    setIsInstallingAppUpdate(true)
+    setAppUpdateError(null)
+    setAppUpdateProgress({
+      stage: "installing",
+      target_version: targetVer,
+      downloaded_bytes: 0,
+      total_bytes: null,
+      percent: 100,
+      message: `Stopping background sync and installing Cliniqo v${targetVer}...`,
+    })
+    try {
+      // Flush active consultation or patient draft before terminating process
       if (navigationInterceptorRef.current) {
         await navigationInterceptorRef.current("dashboard")
       }
 
-      // Phase 1: Download & verify cryptographic signature (app remains responsive)
-      await downloadAndVerifyUpdate(
-        availableUpdate.download_url,
-        availableUpdate.target_version,
-        availableUpdate.signature,
-      )
-
-      // Flush again immediately before terminating process so edits made during download are saved to SQLite
-      if (navigationInterceptorRef.current) {
-        await navigationInterceptorRef.current("dashboard")
-      }
-
-      // Phase 2: Stop workers, checkpoint WAL, elevate via UAC, exit cleanly & install silently
-      const res = await installStagedUpdate(availableUpdate.target_version)
+      // Stop workers, checkpoint WAL, elevate via UAC, exit cleanly & relaunch automatically
+      const res = await installStagedUpdate(targetVer)
       if (!res.install_initiated) {
         setIsInstallingAppUpdate(false)
       }
@@ -1107,7 +1226,12 @@ export default function App({
       setAppUpdateProgress(null)
       setIsInstallingAppUpdate(false)
     }
-  }, [availableUpdate])
+  }, [
+    availableUpdate,
+    updaterState,
+    isDownloadingAppUpdate,
+    isInstallingAppUpdate,
+  ])
 
   // Proactive background session renewal before access token expiry
   useEffect(() => {
@@ -1196,6 +1320,7 @@ export default function App({
     }
     if (next !== "preview") {
       hasFinalizedActiveConsultationRef.current = false
+      setCommittedFinalizedPreview(null)
     }
     if (shouldClearHistoricalPrescriptionOnNavigation(next)) {
       setViewingHistoricalPrescription(null)
@@ -1306,6 +1431,7 @@ export default function App({
       weight: "",
     })
     setViewingHistoricalPrescription(null)
+    setCommittedFinalizedPreview(null)
     setActiveConsultationPrescriptionRecord(null)
     setPatientProfileTab("Overview")
     go("patient-profile")
@@ -1323,6 +1449,7 @@ export default function App({
       setPatientSaveFeedback(null)
       setActiveDraftConsultationId(null)
       setViewingHistoricalPrescription(null)
+      setCommittedFinalizedPreview(null)
       setActiveConsultationPrescriptionRecord(null)
 
       let initialConditions = patient.conditions || []
@@ -1372,6 +1499,7 @@ export default function App({
     setSelectedPatient(patient)
     setPatientSaveFeedback(null)
     setViewingHistoricalPrescription(null)
+    setCommittedFinalizedPreview(null)
     setActiveConsultationPrescriptionRecord(null)
 
     let restoredData = createEmptyConsultationData()
@@ -1468,19 +1596,32 @@ export default function App({
     const targetPatient = patient || selectedPatient
     setSelectedPatient(targetPatient)
 
-    // Fetch associated consultation to restore diagnosis, chief complaint, vitals, advice
+    // Fetch exact associated consultation using verified clinic_id & consultation_id
     let matchedConsultation: LocalConsultationRecord | undefined
-    if (isTauriDesktop() && desktopSession?.clinic_id) {
+    const effectiveClinicId = rx.clinic_id || desktopSession?.clinic_id
+    if (isTauriDesktop() && effectiveClinicId) {
       try {
+        const findExactMatch = (list: LocalConsultationRecord[]) =>
+          list.find(
+            (c) =>
+              c.clinic_id === rx.clinic_id &&
+              (c.id === rx.consultation_id ||
+                (Boolean(c.server_id) && c.server_id === rx.consultation_id)),
+          )
+
         const cList = await getLocalConsultations(
-          desktopSession.clinic_id,
+          effectiveClinicId,
           targetPatient.id,
         )
-        matchedConsultation = cList.find(
-          (c) =>
-            c.id === rx.consultation_id ||
-            (c.server_id && c.server_id === rx.consultation_id),
-        )
+        matchedConsultation = findExactMatch(cList)
+
+        if (!matchedConsultation && rx.patient_id && rx.patient_id !== targetPatient.id) {
+          const rxPatientConsults = await getLocalConsultations(
+            effectiveClinicId,
+            rx.patient_id,
+          )
+          matchedConsultation = findExactMatch(rxPatientConsults)
+        }
       } catch (err) {
         console.error("Failed to fetch consultations for prescription:", err)
       }
@@ -1492,6 +1633,9 @@ export default function App({
       itemsError,
     } = reconstructHistoricalPrescription(rx, matchedConsultation)
 
+    setCommittedFinalizedPreview(null)
+    setActiveConsultationPrescriptionRecord(null)
+    setActiveDraftConsultationId(null)
     setViewingHistoricalPrescription({
       record: rx,
       consultationData: reconstructedConsultation,
@@ -1527,14 +1671,16 @@ export default function App({
       ? medicinesOrData.reasonForRevision || "Prescription revision"
       : reasonForRevision || "Prescription revision"
 
-    let newConsultationId: string | null = null
-
     const updatedVitals: Vitals = isFullData
       ? medicinesOrData.vitals
-      : viewingHistoricalPrescription?.vitals || vitals
+      : viewingHistoricalPrescription?.vitals ||
+        committedFinalizedPreview?.vitals ||
+        vitals
 
     const baseConsultationData =
-      viewingHistoricalPrescription?.consultationData || consultationData
+      viewingHistoricalPrescription?.consultationData ||
+      committedFinalizedPreview?.consultationData ||
+      consultationData
 
     const updatedConsultationData: ConsultationData = isFullData
       ? {
@@ -1554,7 +1700,17 @@ export default function App({
           medicines,
         }
 
-    // If full data was provided, persist a new consultation record for this revision
+    let newConsultationSnapshot:
+      | {
+          consultation_date: string
+          chief_complaint: string
+          diagnosis: string
+          clinical_snapshot_json?: string | null
+        }
+      | undefined
+
+    // If full data was provided, include consultation snapshot atomically in revise_local_prescription
+    // so SQLite creates it directly as FINALIZED without leaving an unrelated consultation DRAFT.
     if (isFullData) {
       const consultDatePart = medicinesOrData.consultationDate
       const consultTimePart = medicinesOrData.consultationTime
@@ -1563,9 +1719,7 @@ export default function App({
           ? consultDatePart
           : `${consultDatePart}T${consultTimePart}`
 
-      newConsultationId = await saveLocalConsultation({
-        clinic_id: desktopSession.clinic_id,
-        patient_id: selectedPatient.id,
+      newConsultationSnapshot = {
         consultation_date: combinedConsultationDate,
         chief_complaint: medicinesOrData.chiefComplaint,
         diagnosis: medicinesOrData.diagnosis,
@@ -1580,7 +1734,7 @@ export default function App({
           allergies: medicinesOrData.allergies,
           conditions: medicinesOrData.conditions,
         }),
-      })
+      }
 
       // Persist any new custom complaints & diagnoses
       if (medicinesOrData.chiefComplaint?.trim()) {
@@ -1687,21 +1841,29 @@ export default function App({
       patientId: selectedPatient?.id || targetRecord.patient_id,
       medicines,
       reasonForRevision: effectiveReason,
-      newConsultationId,
+      newConsultationSnapshot,
     })
 
-    // Update active prescription states
-    if (viewingHistoricalPrescription) {
-      setViewingHistoricalPrescription({
-        record: newRecord,
-        consultationData: updatedConsultationData,
-        vitals: updatedVitals,
-        itemsError: null,
-      })
+    // Update preview state cleanly: historical Patient Info revisions must never mutate
+    // active consultation state or initialize a consultation draft.
+    const revisedSnapshotState: ViewingHistoricalPrescriptionState = {
+      record: newRecord,
+      consultationData: updatedConsultationData,
+      vitals: updatedVitals,
+      itemsError: null,
     }
-    setActiveConsultationPrescriptionRecord(newRecord)
-    setConsultationData(updatedConsultationData)
-    setVitals(updatedVitals)
+    if (viewingHistoricalPrescription) {
+      setViewingHistoricalPrescription(revisedSnapshotState)
+      setActiveConsultationPrescriptionRecord(null)
+      setActiveDraftConsultationId(null)
+    } else {
+      if (committedFinalizedPreview) {
+        setCommittedFinalizedPreview(revisedSnapshotState)
+      }
+      setActiveConsultationPrescriptionRecord(newRecord)
+      setConsultationData(updatedConsultationData)
+      setVitals(updatedVitals)
+    }
   }
 
   const handleUpdateActivePrescription = async (
@@ -1720,8 +1882,9 @@ export default function App({
 
     const updatedVitals: Vitals = isFullData
       ? medicinesOrData.vitals
-      : vitals
+      : committedFinalizedPreview?.vitals || vitals
 
+    const baseData = committedFinalizedPreview?.consultationData || consultationData
     const updatedConsultationData: ConsultationData = isFullData
       ? {
           date: medicinesOrData.consultationDate,
@@ -1736,19 +1899,16 @@ export default function App({
           conditions: medicinesOrData.conditions,
         }
       : {
-          ...consultationData,
+          ...baseData,
           medicines,
         }
 
-    if (isTauriDesktop() && desktopSession?.clinic_id) {
-      // 1. In-place update of prescription items (keeps revision_number: 1, status: ACTIVE)
-      await updateLocalPrescription({
-        clinic_id: desktopSession.clinic_id,
-        prescription_id: targetRecord.id,
-        items_json: JSON.stringify(medicines),
-      })
+    let committedRecord: LocalPrescriptionRecord = {
+      ...targetRecord,
+      items_json: JSON.stringify(medicines),
+    }
 
-      // 2. In-place update of consultation record
+    if (isTauriDesktop() && desktopSession?.clinic_id) {
       if (isFullData && targetRecord.consultation_id) {
         const consultDatePart = medicinesOrData.consultationDate
         const consultTimePart = medicinesOrData.consultationTime
@@ -1757,9 +1917,10 @@ export default function App({
             ? consultDatePart
             : `${consultDatePart}T${consultTimePart}`
 
-        await updateLocalConsultation({
+        const updatedRes = await finalizeConsultationWithPrescription({
           clinic_id: desktopSession.clinic_id,
-          consultation_id: targetRecord.consultation_id,
+          patient_id: selectedPatient?.id || targetRecord.patient_id,
+          draft_consultation_id: targetRecord.consultation_id,
           consultation_date: combinedConsultationDate,
           chief_complaint: medicinesOrData.chiefComplaint,
           diagnosis: medicinesOrData.diagnosis,
@@ -1774,6 +1935,38 @@ export default function App({
             allergies: medicinesOrData.allergies,
             conditions: medicinesOrData.conditions,
           }),
+          prescription_number: targetRecord.prescription_number,
+          items_json: JSON.stringify(medicines),
+          active_prescription_id: targetRecord.id,
+        })
+        if (!updatedRes?.prescription || !updatedRes?.consultation) {
+          throw new Error("Failed to commit updated prescription atomically.")
+        }
+        committedRecord = updatedRes.prescription
+        const reconstructed = reconstructHistoricalPrescription(
+          updatedRes.prescription,
+          updatedRes.consultation,
+        )
+        setCommittedFinalizedPreview({
+          record: updatedRes.prescription,
+          consultationData: {
+            ...reconstructed.consultationData,
+            prescriptionNumber: updatedRes.prescription.prescription_number,
+          },
+          vitals: reconstructed.vitals,
+          itemsError: reconstructed.itemsError,
+        })
+      } else {
+        await updateLocalPrescription({
+          clinic_id: desktopSession.clinic_id,
+          prescription_id: targetRecord.id,
+          items_json: JSON.stringify(medicines),
+        })
+        setCommittedFinalizedPreview({
+          record: committedRecord,
+          consultationData: updatedConsultationData,
+          vitals: updatedVitals,
+          itemsError: null,
         })
       }
 
@@ -1876,12 +2069,15 @@ export default function App({
       }
     }
 
-    const updatedRecord: LocalPrescriptionRecord = {
-      ...targetRecord,
-      items_json: JSON.stringify(medicines),
-      updated_at: new Date().toISOString(),
+    setActiveConsultationPrescriptionRecord(committedRecord)
+    if (!isTauriDesktop()) {
+      setCommittedFinalizedPreview({
+        record: committedRecord,
+        consultationData: updatedConsultationData,
+        vitals: updatedVitals,
+        itemsError: null,
+      })
     }
-    setActiveConsultationPrescriptionRecord(updatedRecord)
     setConsultationData(updatedConsultationData)
     setVitals(updatedVitals)
   }
@@ -2812,15 +3008,21 @@ export default function App({
         onAddCustomChiefComplaint={handleAddCustomChiefComplaint}
         customDiagnoses={customDiagnoses}
         onAddCustomDiagnosis={handleAddCustomDiagnosis}
-        onFinalized={(_consultationId, finalizedTimestamp, rxRecord) => {
+        onFinalized={(_consultationId, finalizedTimestamp, rxRecord, consultationRecord) => {
           setActiveDraftConsultationId(null)
           hasFinalizedActiveConsultationRef.current = true
           setPrescriptionPreviewReturnPage("patient-profile")
-          if (consultationData.chiefComplaint?.trim()) {
-            handleAddCustomChiefComplaint(consultationData.chiefComplaint)
+
+          const effectiveComplaint =
+            consultationRecord?.chief_complaint ?? consultationData.chiefComplaint
+          const effectiveDiagnosis =
+            consultationRecord?.diagnosis ?? consultationData.diagnosis
+
+          if (effectiveComplaint?.trim()) {
+            handleAddCustomChiefComplaint(effectiveComplaint)
           }
-          if (consultationData.diagnosis?.trim()) {
-            handleAddCustomDiagnosis(consultationData.diagnosis)
+          if (effectiveDiagnosis?.trim()) {
+            handleAddCustomDiagnosis(effectiveDiagnosis)
           }
           const visitTimestamp = finalizedTimestamp || new Date().toISOString()
           setSelectedPatient((prev) => {
@@ -2849,6 +3051,32 @@ export default function App({
           )
           if (rxRecord) {
             setActiveConsultationPrescriptionRecord(rxRecord)
+            if (consultationRecord) {
+              const committedReconstructed = reconstructHistoricalPrescription(
+                rxRecord,
+                consultationRecord,
+              )
+              setCommittedFinalizedPreview({
+                record: rxRecord,
+                consultationData: {
+                  ...committedReconstructed.consultationData,
+                  prescriptionNumber: rxRecord.prescription_number,
+                },
+                vitals: committedReconstructed.vitals,
+                itemsError: committedReconstructed.itemsError,
+              })
+            } else {
+              setCommittedFinalizedPreview({
+                record: rxRecord,
+                consultationData: {
+                  ...consultationData,
+                  medicines: JSON.parse(JSON.stringify(consultationData.medicines || [])),
+                  prescriptionNumber: rxRecord.prescription_number,
+                },
+                vitals: { ...vitals },
+                itemsError: null,
+              })
+            }
           }
 
           // Sync custom medicine values to clinic's clinical library
@@ -2941,6 +3169,9 @@ export default function App({
       prescriptionPreviewReturnPage,
       viewingHistoricalPrescription,
     )
+    const activePreviewSnapshot = !isSamplePreview && !isHistorical
+      ? committedFinalizedPreview
+      : null
     content = (
       <PrescriptionPreview
         go={go}
@@ -2950,14 +3181,18 @@ export default function App({
             ? SAMPLE_PREVIEW_VITALS
             : isHistorical
               ? viewingHistoricalPrescription!.vitals
-              : vitals
+              : activePreviewSnapshot
+                ? activePreviewSnapshot.vitals
+                : vitals
         }
         data={
           isSamplePreview
             ? SAMPLE_PREVIEW_CONSULTATION
             : isHistorical
               ? viewingHistoricalPrescription!.consultationData
-              : consultationData
+              : activePreviewSnapshot
+                ? activePreviewSnapshot.consultationData
+                : consultationData
         }
         bannerVisible={prescriptionBannerVisible}
         bannerImage={prescriptionBannerImage}
@@ -2971,7 +3206,9 @@ export default function App({
         prescriptionRecord={
           isHistorical
             ? viewingHistoricalPrescription!.record
-            : activeConsultationPrescriptionRecord
+            : activePreviewSnapshot
+              ? activePreviewSnapshot.record
+              : activeConsultationPrescriptionRecord
         }
         isHistorical={isHistorical}
         isNewlyFinalized={isNewlyFinalized}
@@ -2983,7 +3220,11 @@ export default function App({
               : undefined
         }
         itemsError={
-          isHistorical ? viewingHistoricalPrescription!.itemsError : null
+          isHistorical
+            ? viewingHistoricalPrescription!.itemsError
+            : activePreviewSnapshot
+              ? activePreviewSnapshot.itemsError
+              : null
         }
         onAddPatient={openNewPatientForm}
         clinicalLibrary={clinicalLibrary}
@@ -3202,16 +3443,35 @@ export default function App({
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                <Button
-                  size="sm"
-                  variant="primary"
-                  onClick={handleTriggerStartupUpdate}
-                  loading={isInstallingAppUpdate}
-                  disabled={isInstallingAppUpdate}
-                >
-                  {isInstallingAppUpdate ? "Updating..." : "Update Now"}
-                </Button>
-                {!isInstallingAppUpdate && (
+                {updaterState?.stage === "ready-to-install" ||
+                updaterState?.stage === "installing" ||
+                updaterState?.stage === "installed" ||
+                isInstallingAppUpdate ? (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={handleTriggerStartupUpdate}
+                    loading={isInstallingAppUpdate}
+                    disabled={isInstallingAppUpdate || isDownloadingAppUpdate}
+                  >
+                    {isInstallingAppUpdate ? "Updating..." : "Update Now"}
+                  </Button>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={handleDownloadAppUpdate}
+                    loading={isDownloadingAppUpdate}
+                    disabled={isDownloadingAppUpdate || isInstallingAppUpdate}
+                  >
+                    {isDownloadingAppUpdate
+                      ? updaterState?.stage === "verifying"
+                        ? "Verifying..."
+                        : "Downloading..."
+                      : "Download & Verify"}
+                  </Button>
+                )}
+                {!isInstallingAppUpdate && !isDownloadingAppUpdate && (
                   <Button
                     size="sm"
                     variant="ghost"
@@ -3222,7 +3482,7 @@ export default function App({
                 )}
               </div>
             </div>
-            {isInstallingAppUpdate && appUpdateProgress && (
+            {(isDownloadingAppUpdate || isInstallingAppUpdate) && appUpdateProgress && (
               <div className="space-y-1">
                 <div className="flex items-center justify-between text-[11px]">
                   <span>{appUpdateProgress.message}</span>

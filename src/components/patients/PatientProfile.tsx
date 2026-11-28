@@ -412,6 +412,7 @@ export function PatientProfile({
             onEditPatient={onEditPatient}
             onStartConsultation={onStartConsultation}
             onResumeConsultation={onResumeConsultation}
+            onViewPrescription={onViewPrescription}
           />
         )}
         {tab === "Medical History" && <HistoryTab patient={patient} />}
@@ -421,10 +422,12 @@ export function PatientProfile({
             patient={patient}
             hasHistory={hasHistory}
             consultations={consultations}
+            prescriptions={prescriptions}
             loading={loadingHistory}
             desktopSession={desktopSession}
             onStartConsultation={onStartConsultation}
             onResumeConsultation={onResumeConsultation}
+            onViewPrescription={onViewPrescription}
           />
         )}
         {tab === "Prescriptions" && (

@@ -8,7 +8,7 @@ use super::schema::{
     PatientDemographics, CREATE_MIGRATIONS_TABLE, MIGRATION_V1_SQL, MIGRATION_V2_SQL,
     MIGRATION_V3_SQL, MIGRATION_V4_SQL, MIGRATION_V5_SQL, MIGRATION_V6_SQL, MIGRATION_V7_SQL,
     MIGRATION_V8_SQL, MIGRATION_V9_SQL, MIGRATION_V10_SQL, MIGRATION_V11_SQL, MIGRATION_V12_SQL,
-    MIGRATION_V13_SQL, MIGRATION_V14_SQL,
+    MIGRATION_V13_SQL, MIGRATION_V14_SQL, MIGRATION_V15_TRIGGERS_SQL,
 };
 
 #[derive(Error, Debug)]
@@ -77,7 +77,7 @@ impl MigrationRunner {
             )
             .unwrap_or(0);
 
-        if max_version > 14 {
+        if max_version > 15 {
             return Err(MigrationError::UnsupportedSchemaVersion(max_version));
         }
 
@@ -307,6 +307,21 @@ impl MigrationRunner {
             log::info!("Applying local offline SQLite migration v14 (Composite indexes, phone_hmac blind index, FTS5)...");
             Self::migrate_to_v14(conn, dek)?;
             log::info!("Migration v14 applied successfully. High-scale query optimizations active.");
+        }
+
+        // 17. Check if v15 (Clinic-scoped prescription identity uniqueness & sequential counters) has been applied
+        let v15_applied: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 15)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+
+        if !v15_applied {
+            log::info!("Applying local offline SQLite migration v15 (Prescription identity integrity & uniqueness)...");
+            Self::migrate_to_v15(conn)?;
+            log::info!("Migration v15 applied successfully. Clinic-scoped prescription uniqueness active.");
         }
 
         Ok(())
@@ -942,6 +957,76 @@ impl MigrationRunner {
         tx.commit()?;
         Ok(())
     }
+
+    fn migrate_to_v15(conn: &mut Connection) -> Result<(), MigrationError> {
+        let tx = conn.transaction()?;
+
+        // Only create strict unique indexes when no pre-existing legacy collisions exist,
+        // avoiding any destructive mutation or deletion of historical user records.
+        let dup_num_rev_count: i64 = tx.query_row(
+            r#"
+            SELECT COUNT(*) FROM (
+                SELECT 1
+                FROM local_prescriptions
+                GROUP BY clinic_id, prescription_number, revision_number
+                HAVING COUNT(*) > 1
+            )
+            "#,
+            [],
+            |r| r.get(0),
+        )?;
+        if dup_num_rev_count == 0 {
+            tx.execute_batch(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_prescriptions_v15_unique_num_rev ON local_prescriptions(clinic_id, prescription_number, revision_number);",
+            )?;
+        }
+
+        // Always install BEFORE INSERT trigger so every future write enforces clinic-scoped uniqueness.
+        tx.execute_batch(MIGRATION_V15_TRIGGERS_SQL)?;
+
+        // Seed sequential prescription counters per clinic & year from any existing RX-YYYY-NNNN rows.
+        let mut max_rx_seq: std::collections::HashMap<(String, String), u32> = std::collections::HashMap::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT clinic_id, prescription_number FROM local_prescriptions WHERE prescription_number LIKE 'RX-%-%'",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for row in rows {
+                let (cid, rx_num) = row?;
+                let parts: Vec<&str> = rx_num.split('-').collect();
+                if parts.len() == 3 && parts[0] == "RX" && parts[1].len() == 4 && parts[1].chars().all(|c| c.is_ascii_digit()) {
+                    if let Ok(seq) = parts[2].parse::<u32>() {
+                        let key = (cid, format!("prescription_{}", parts[1]));
+                        let entry = max_rx_seq.entry(key).or_insert(0);
+                        if seq > *entry {
+                            *entry = seq;
+                        }
+                    }
+                }
+            }
+        }
+        {
+            let mut seq_stmt = tx.prepare(
+                r#"
+                INSERT INTO local_seq_counters (clinic_id, sequence_name, last_seq)
+                VALUES (?1, ?2, ?3)
+                ON CONFLICT(clinic_id, sequence_name) DO UPDATE SET
+                    last_seq = MAX(local_seq_counters.last_seq, excluded.last_seq)
+                "#,
+            )?;
+            for ((cid, seq_name), max_seq) in max_rx_seq {
+                seq_stmt.execute(params![cid, seq_name, max_seq])?;
+            }
+        }
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, checksum) VALUES (?1, ?2, ?3)",
+            params![15, "prescription_identity_uniqueness_v15", "v15_cliniqo_rx_integrity"],
+        )?;
+
+        tx.commit()?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1376,7 +1461,11 @@ mod tests {
         let max_ver: i32 = conn
             .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(max_ver, 14);
+        assert_eq!(max_ver, 15);
+        let v14_recorded: bool = conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 14)", [], |r| r.get(0))
+            .unwrap();
+        assert!(v14_recorded);
 
         // Verify phone_hmac, has_allergy, condition_count, and last_visit_at were backfilled
         let (hmac_blob, last_visit, has_allergy, cond_count): (Option<Vec<u8>>, Option<String>, i64, i64) = conn

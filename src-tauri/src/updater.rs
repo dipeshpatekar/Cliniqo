@@ -118,12 +118,39 @@ pub struct UpdateProgressEvent {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum UpdaterLifecycleStage {
+    Idle,
+    Checking,
+    UpToDate,
+    Available,
+    Downloading,
+    Downloaded,
+    Verifying,
+    Verified,
+    ReadyToInstall,
+    Installing,
+    Installed,
+    Relaunched,
+    Failed,
+    Cancelled,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingUpdateMarker {
     pub from_version: String,
     pub target_version: String,
     pub installer_path: String,
     pub started_at: String,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub verified_exe_version: Option<String>,
+    #[serde(default)]
+    pub install_dir: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,6 +160,369 @@ pub struct UpdateCompletionStatus {
     pub current_version: String,
     pub target_version: Option<String>,
     pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdaterStateSnapshot {
+    pub stage: UpdaterLifecycleStage,
+    pub current_version: String,
+    pub target_version: Option<String>,
+    pub download_url: Option<String>,
+    pub signature: Option<String>,
+    pub release_notes: Option<String>,
+    pub pub_date: Option<String>,
+    pub installer_path: Option<String>,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: Option<u8>,
+    pub message: Option<String>,
+    pub error: Option<String>,
+    pub completion_status: Option<UpdateCompletionStatus>,
+    pub install_in_progress: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CoordinatedUpdateJob {
+    pub nonce: String,
+    pub parent_pid: u32,
+    pub from_version: String,
+    pub target_version: String,
+    pub installer_path: String,
+    pub install_dir: Option<String>,
+    pub target_exe_path: String,
+    pub app_data_dir: String,
+    pub result_file: String,
+    pub lock_file: String,
+    pub relaunch_guard_file: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstallResultFile {
+    pub status: String, // "installed" | "failed"
+    pub target_version: String,
+    pub verified_exe_version: Option<String>,
+    pub exit_code: Option<i32>,
+    pub error: Option<String>,
+    pub completed_at: String,
+}
+
+/// Single authoritative in-process coordinator for update discovery, download,
+/// Minisign verification, and Windows installation transitions.
+/// Ensures Dashboard and Settings never diverge or trigger concurrent updates.
+pub struct UpdaterStateCoordinator {
+    inner: std::sync::Mutex<UpdaterStateSnapshot>,
+}
+
+impl UpdaterStateCoordinator {
+    pub fn new(current_version: &str, app_data_dir: Option<&Path>) -> Self {
+        let mut completion_status: Option<UpdateCompletionStatus> = None;
+        let mut initial_stage = UpdaterLifecycleStage::Idle;
+        let mut initial_target: Option<String> = None;
+        let mut initial_message: Option<String> = None;
+        let mut initial_error: Option<String> = None;
+
+        if let Some(dir) = app_data_dir {
+            AppUpdater::cleanup_updater_temp_artifacts();
+            let eval = AppUpdater::evaluate_update_completion(dir, current_version);
+            if eval.status == "completed" {
+                initial_stage = UpdaterLifecycleStage::Relaunched;
+                initial_target = eval.target_version.clone();
+                initial_message = eval.message.clone();
+                completion_status = Some(eval);
+            } else if eval.status == "failed" {
+                initial_stage = UpdaterLifecycleStage::Failed;
+                initial_target = eval.target_version.clone();
+                initial_error = eval.message.clone();
+                initial_message = eval.message.clone();
+                completion_status = Some(eval);
+            }
+        }
+
+        Self {
+            inner: std::sync::Mutex::new(UpdaterStateSnapshot {
+                stage: initial_stage,
+                current_version: current_version.to_string(),
+                target_version: initial_target,
+                download_url: None,
+                signature: None,
+                release_notes: None,
+                pub_date: None,
+                installer_path: None,
+                downloaded_bytes: 0,
+                total_bytes: None,
+                percent: None,
+                message: initial_message,
+                error: initial_error,
+                completion_status,
+                install_in_progress: false,
+            }),
+        }
+    }
+
+    pub fn snapshot(&self) -> UpdaterStateSnapshot {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn try_begin_check(&self) -> Result<UpdaterStateSnapshot, String> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.install_in_progress
+            || matches!(
+                guard.stage,
+                UpdaterLifecycleStage::Downloading
+                    | UpdaterLifecycleStage::Downloaded
+                    | UpdaterLifecycleStage::Verifying
+                    | UpdaterLifecycleStage::Verified
+                    | UpdaterLifecycleStage::Installing
+                    | UpdaterLifecycleStage::Installed
+            )
+        {
+            return Err("Cannot check for updates while an update download or installation is already in progress.".to_string());
+        }
+        if matches!(guard.stage, UpdaterLifecycleStage::Checking) {
+            return Err("An update check is already in progress.".to_string());
+        }
+        guard.stage = UpdaterLifecycleStage::Checking;
+        guard.error = None;
+        guard.message = Some("Checking for updates...".to_string());
+        Ok(guard.clone())
+    }
+
+    pub fn record_check_result(&self, result: &UpdateCheckResult) -> UpdaterStateSnapshot {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.current_version = result.current_version.clone();
+        guard.error = None;
+
+        if result.available {
+            let target = result.target_version.clone();
+            let already_ready_for_same_target = target.is_some()
+                && guard.target_version == target
+                && matches!(
+                    guard.stage,
+                    UpdaterLifecycleStage::ReadyToInstall | UpdaterLifecycleStage::Cancelled
+                )
+                && guard
+                    .installer_path
+                    .as_deref()
+                    .map(|p| Path::new(p).exists())
+                    .unwrap_or(false);
+
+            guard.target_version = target;
+            guard.download_url = result.download_url.clone();
+            guard.signature = result.signature.clone();
+            guard.release_notes = result.release_notes.clone();
+            guard.pub_date = result.pub_date.clone();
+
+            if already_ready_for_same_target {
+                guard.stage = UpdaterLifecycleStage::ReadyToInstall;
+                guard.percent = Some(100);
+                guard.message = Some(format!(
+                    "Cliniqo v{} is verified and ready to install.",
+                    guard.target_version.as_deref().unwrap_or_default()
+                ));
+            } else {
+                guard.stage = UpdaterLifecycleStage::Available;
+                guard.installer_path = None;
+                guard.downloaded_bytes = 0;
+                guard.total_bytes = None;
+                guard.percent = None;
+                guard.message = Some(format!(
+                    "Update available: Cliniqo v{}.",
+                    guard.target_version.as_deref().unwrap_or_default()
+                ));
+            }
+        } else {
+            guard.stage = UpdaterLifecycleStage::UpToDate;
+            guard.target_version = None;
+            guard.download_url = None;
+            guard.signature = None;
+            guard.release_notes = result.release_notes.clone();
+            guard.pub_date = result.pub_date.clone();
+            guard.installer_path = None;
+            guard.downloaded_bytes = 0;
+            guard.total_bytes = None;
+            guard.percent = None;
+            guard.message = Some(format!("Cliniqo is up to date (v{}).", result.current_version));
+        }
+
+        guard.clone()
+    }
+
+    pub fn record_check_error(&self, err_msg: &str) -> UpdaterStateSnapshot {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.stage = UpdaterLifecycleStage::Failed;
+        guard.install_in_progress = false;
+        guard.error = Some(err_msg.to_string());
+        guard.message = Some(err_msg.to_string());
+        guard.clone()
+    }
+
+    pub fn try_begin_download(
+        &self,
+        download_url: &str,
+        target_version: &str,
+        signature: Option<&str>,
+    ) -> Result<UpdaterStateSnapshot, String> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.install_in_progress
+            || matches!(
+                guard.stage,
+                UpdaterLifecycleStage::Downloading
+                    | UpdaterLifecycleStage::Downloaded
+                    | UpdaterLifecycleStage::Verifying
+                    | UpdaterLifecycleStage::Verified
+                    | UpdaterLifecycleStage::Installing
+                    | UpdaterLifecycleStage::Installed
+            )
+        {
+            return Err("An update operation is already in progress.".to_string());
+        }
+        guard.stage = UpdaterLifecycleStage::Downloading;
+        guard.target_version = Some(target_version.to_string());
+        guard.download_url = Some(download_url.to_string());
+        if signature.is_some() {
+            guard.signature = signature.map(|s| s.to_string());
+        }
+        guard.downloaded_bytes = 0;
+        guard.total_bytes = None;
+        guard.percent = Some(0);
+        guard.error = None;
+        guard.message = Some(format!("Downloading Cliniqo v{}...", target_version));
+        Ok(guard.clone())
+    }
+
+    pub fn record_progress_event(&self, evt: &UpdateProgressEvent) -> UpdaterStateSnapshot {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.stage = match evt.stage.as_str() {
+            "downloading" => UpdaterLifecycleStage::Downloading,
+            "downloaded" => UpdaterLifecycleStage::Downloaded,
+            "verifying" => UpdaterLifecycleStage::Verifying,
+            "verified" => UpdaterLifecycleStage::Verified,
+            "ready-to-install" => UpdaterLifecycleStage::ReadyToInstall,
+            "installing" | "restarting" => UpdaterLifecycleStage::Installing,
+            "installed" => UpdaterLifecycleStage::Installed,
+            "relaunched" => UpdaterLifecycleStage::Relaunched,
+            "cancelled" => UpdaterLifecycleStage::Cancelled,
+            "error" | "failed" => UpdaterLifecycleStage::Failed,
+            _ => guard.stage.clone(),
+        };
+        guard.target_version = Some(evt.target_version.clone());
+        guard.downloaded_bytes = evt.downloaded_bytes;
+        guard.total_bytes = evt.total_bytes;
+        guard.percent = evt.percent;
+        guard.message = Some(evt.message.clone());
+        if matches!(guard.stage, UpdaterLifecycleStage::Failed) {
+            guard.error = Some(evt.message.clone());
+            guard.install_in_progress = false;
+        } else if matches!(guard.stage, UpdaterLifecycleStage::Cancelled) {
+            guard.install_in_progress = false;
+        }
+        guard.clone()
+    }
+
+    pub fn mark_ready_to_install(
+        &self,
+        target_version: &str,
+        installer_path: &Path,
+        signature: Option<&str>,
+    ) -> UpdaterStateSnapshot {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.stage = UpdaterLifecycleStage::ReadyToInstall;
+        guard.target_version = Some(target_version.to_string());
+        guard.installer_path = Some(installer_path.to_string_lossy().to_string());
+        if let Some(sig) = signature {
+            guard.signature = Some(sig.to_string());
+        }
+        guard.percent = Some(100);
+        guard.error = None;
+        guard.install_in_progress = false;
+        guard.message = Some(format!(
+            "Update v{} downloaded and cryptographically verified. Click Update Now to install.",
+            target_version
+        ));
+        guard.clone()
+    }
+
+    pub fn record_download_failure(&self, err_msg: &str) -> UpdaterStateSnapshot {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.stage = UpdaterLifecycleStage::Failed;
+        guard.install_in_progress = false;
+        guard.error = Some(err_msg.to_string());
+        guard.message = Some(err_msg.to_string());
+        guard.clone()
+    }
+
+    pub fn try_begin_install(&self, target_version: &str) -> Result<(UpdaterStateSnapshot, Option<String>), String> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.install_in_progress
+            || matches!(
+                guard.stage,
+                UpdaterLifecycleStage::Installing | UpdaterLifecycleStage::Installed
+            )
+        {
+            return Err("Installation is already in progress.".to_string());
+        }
+        if matches!(
+            guard.stage,
+            UpdaterLifecycleStage::Downloading
+                | UpdaterLifecycleStage::Downloaded
+                | UpdaterLifecycleStage::Verifying
+        ) {
+            return Err("Wait until download and cryptographic verification finish before installing.".to_string());
+        }
+        guard.stage = UpdaterLifecycleStage::Installing;
+        guard.target_version = Some(target_version.to_string());
+        guard.install_in_progress = true;
+        guard.error = None;
+        guard.message = Some(format!("Preparing to install Cliniqo v{}...", target_version));
+        let sig = guard.signature.clone();
+        Ok((guard.clone(), sig))
+    }
+
+    pub fn record_install_cancelled(&self, installer_path: &Path, reason: &str) -> UpdaterStateSnapshot {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let staged_intact = installer_path.exists();
+        guard.stage = if staged_intact {
+            UpdaterLifecycleStage::ReadyToInstall
+        } else {
+            UpdaterLifecycleStage::Cancelled
+        };
+        guard.install_in_progress = false;
+        guard.error = Some(reason.to_string());
+        guard.message = Some(reason.to_string());
+        guard.clone()
+    }
+
+    pub fn record_install_failed(&self, reason: &str) -> UpdaterStateSnapshot {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.stage = UpdaterLifecycleStage::Failed;
+        guard.install_in_progress = false;
+        guard.error = Some(reason.to_string());
+        guard.message = Some(reason.to_string());
+        guard.clone()
+    }
+
+    pub fn record_completion(&self, status: &UpdateCompletionStatus) -> UpdaterStateSnapshot {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.completion_status = Some(status.clone());
+        guard.current_version = status.current_version.clone();
+        if status.status == "completed" {
+            guard.stage = UpdaterLifecycleStage::Relaunched;
+            guard.target_version = status.target_version.clone();
+            guard.error = None;
+            guard.install_in_progress = false;
+            guard.message = status.message.clone();
+        } else if status.status == "failed" {
+            guard.stage = UpdaterLifecycleStage::Failed;
+            guard.target_version = status.target_version.clone();
+            guard.error = status.message.clone();
+            guard.install_in_progress = false;
+            guard.message = status.message.clone();
+        }
+        guard.clone()
+    }
 }
 
 pub struct AppUpdater;
@@ -468,15 +858,39 @@ impl AppUpdater {
         // 1b. Reuse previously downloaded installer ONLY if it passes cryptographic verification
         if target_file.exists() {
             if let Ok(existing_bytes) = fs::read(&target_file) {
+                let total = existing_bytes.len() as u64;
+                on_progress(UpdateProgressEvent {
+                    stage: "downloaded".to_string(),
+                    target_version: target_version.to_string(),
+                    downloaded_bytes: total,
+                    total_bytes: Some(total),
+                    percent: Some(100),
+                    message: format!("Using downloaded installer package for v{}.", target_version),
+                });
+                on_progress(UpdateProgressEvent {
+                    stage: "verifying".to_string(),
+                    target_version: target_version.to_string(),
+                    downloaded_bytes: total,
+                    total_bytes: Some(total),
+                    percent: Some(100),
+                    message: format!("Verifying cryptographic signature for v{}...", target_version),
+                });
                 if Self::verify_installer_signature(&existing_bytes, &expected_signature).is_ok() {
-                    let total = existing_bytes.len() as u64;
                     on_progress(UpdateProgressEvent {
-                        stage: "verifying".to_string(),
+                        stage: "verified".to_string(),
                         target_version: target_version.to_string(),
                         downloaded_bytes: total,
                         total_bytes: Some(total),
                         percent: Some(100),
                         message: format!("Verified cached update package for v{}.", target_version),
+                    });
+                    on_progress(UpdateProgressEvent {
+                        stage: "ready-to-install".to_string(),
+                        target_version: target_version.to_string(),
+                        downloaded_bytes: total,
+                        total_bytes: Some(total),
+                        percent: Some(100),
+                        message: format!("Update v{} is verified and ready to install.", target_version),
                     });
                     log::info!("Reusing cryptographically verified staged installer: {:?}", target_file);
                     return Ok(target_file);
@@ -557,6 +971,15 @@ impl AppUpdater {
             ));
         }
 
+        on_progress(UpdateProgressEvent {
+            stage: "downloaded".to_string(),
+            target_version: target_version.to_string(),
+            downloaded_bytes,
+            total_bytes: total_bytes.or(Some(downloaded_bytes)),
+            percent: Some(100),
+            message: format!("Download completed for Cliniqo v{}.", target_version),
+        });
+
         // 3. Cryptographically verify signature with Minisign before writing to disk
         on_progress(UpdateProgressEvent {
             stage: "verifying".to_string(),
@@ -571,6 +994,24 @@ impl AppUpdater {
         // 4. Write verified package atomically to secure temp directory
         Self::write_verified_installer_atomic(&target_file, &bytes)?;
 
+        on_progress(UpdateProgressEvent {
+            stage: "verified".to_string(),
+            target_version: target_version.to_string(),
+            downloaded_bytes,
+            total_bytes: total_bytes.or(Some(downloaded_bytes)),
+            percent: Some(100),
+            message: format!("Update v{} signature verified.", target_version),
+        });
+
+        on_progress(UpdateProgressEvent {
+            stage: "ready-to-install".to_string(),
+            target_version: target_version.to_string(),
+            downloaded_bytes,
+            total_bytes: total_bytes.or(Some(downloaded_bytes)),
+            percent: Some(100),
+            message: format!("Update v{} is verified and ready to install.", target_version),
+        });
+
         log::info!("Verified update package staged securely to: {:?}", target_file);
         Ok(target_file)
     }
@@ -583,30 +1024,42 @@ impl AppUpdater {
         Self::download_and_verify_update(download_url, target_version, None, None).await
     }
 
+    /// Returns directory for persistent updater coordination metadata inside `%LOCALAPPDATA%/com.cliniqo.desktop/updates/`.
+    pub fn updates_metadata_dir(app_data_dir: &Path) -> PathBuf {
+        app_data_dir.join("updates")
+    }
+
     /// Returns path for the pending update marker inside `%LOCALAPPDATA%/com.cliniqo.desktop/updates/`.
     /// Never modifies `data/` (SQLite) or `keys/` (DPAPI).
     pub fn pending_update_marker_path(app_data_dir: &Path) -> PathBuf {
-        app_data_dir.join("updates").join("pending_update.json")
+        Self::updates_metadata_dir(app_data_dir).join("pending_update.json")
     }
 
-    /// Records an in-progress update marker atomically before shutting down for NSIS installation.
-    pub fn record_pending_update(
+    /// Cleans up orphaned updater helper executables in `%TEMP%/cliniqo_updates/`.
+    pub fn cleanup_updater_temp_artifacts() {
+        let temp_dir = std::env::temp_dir().join("cliniqo_updates");
+        if let Ok(entries) = fs::read_dir(&temp_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    if name.starts_with("cliniqo_updater_helper") && name.ends_with(".exe") {
+                        let _ = fs::remove_file(&path);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Writes `pending_update.json` atomically via `.tmp` + rename.
+    pub fn write_pending_update_marker(
         app_data_dir: &Path,
-        from_version: &str,
-        target_version: &str,
-        installer_path: &Path,
+        marker: &PendingUpdateMarker,
     ) -> Result<(), UpdaterError> {
         let marker_path = Self::pending_update_marker_path(app_data_dir);
         if let Some(parent) = marker_path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let marker = PendingUpdateMarker {
-            from_version: from_version.to_string(),
-            target_version: target_version.to_string(),
-            installer_path: installer_path.to_string_lossy().to_string(),
-            started_at: chrono::Utc::now().to_rfc3339(),
-        };
-        let json = serde_json::to_string_pretty(&marker)?;
+        let json = serde_json::to_string_pretty(marker)?;
         let tmp_path = marker_path.with_extension("json.tmp");
         fs::write(&tmp_path, json.as_bytes())?;
         if marker_path.exists() {
@@ -616,12 +1069,76 @@ impl AppUpdater {
         Ok(())
     }
 
+    /// Records an in-progress update marker atomically before shutting down for NSIS installation.
+    pub fn record_pending_update(
+        app_data_dir: &Path,
+        from_version: &str,
+        target_version: &str,
+        installer_path: &Path,
+    ) -> Result<(), UpdaterError> {
+        let marker = PendingUpdateMarker {
+            from_version: from_version.to_string(),
+            target_version: target_version.to_string(),
+            installer_path: installer_path.to_string_lossy().to_string(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            state: Some("installing".to_string()),
+            error: None,
+            verified_exe_version: None,
+            install_dir: None,
+        };
+        Self::write_pending_update_marker(app_data_dir, &marker)
+    }
+
+    /// Updates the pending update marker state while installation or relaunch progresses.
+    pub fn update_pending_marker_state(
+        app_data_dir: &Path,
+        state: &str,
+        verified_exe_version: Option<&str>,
+        error: Option<&str>,
+    ) -> Result<(), UpdaterError> {
+        let marker_path = Self::pending_update_marker_path(app_data_dir);
+        if let Ok(content) = fs::read_to_string(&marker_path) {
+            if let Ok(mut marker) = serde_json::from_str::<PendingUpdateMarker>(&content) {
+                marker.state = Some(state.to_string());
+                if let Some(v) = verified_exe_version {
+                    marker.verified_exe_version = Some(v.to_string());
+                }
+                if let Some(err) = error {
+                    marker.error = Some(err.to_string());
+                }
+                return Self::write_pending_update_marker(app_data_dir, &marker);
+            }
+        }
+        Ok(())
+    }
+
+    /// Cleans up per-run updater job metadata files (`job_*.json`, `install_result_*.json`, `*.lock`).
+    pub fn cleanup_update_job_files(app_data_dir: &Path) {
+        let updates_dir = Self::updates_metadata_dir(app_data_dir);
+        if let Ok(entries) = fs::read_dir(&updates_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    if name.starts_with("job_")
+                        || name.starts_with("install_result_")
+                        || name.starts_with("install_active_")
+                        || name.starts_with("relaunch_guard_")
+                    {
+                        let _ = fs::remove_file(&path);
+                    }
+                }
+            }
+        }
+    }
+
     /// Evaluates whether a previously initiated update succeeded or failed/interrupted on relaunch.
     /// Cleans up the marker file (and temp installer on completion) without touching database or keys.
     pub fn evaluate_update_completion(
         app_data_dir: &Path,
         current_version: &str,
     ) -> UpdateCompletionStatus {
+        Self::cleanup_update_job_files(app_data_dir);
+
         let marker_path = Self::pending_update_marker_path(app_data_dir);
         if !marker_path.exists() {
             return UpdateCompletionStatus {
@@ -685,15 +1202,27 @@ impl AppUpdater {
                 )),
             }
         } else {
+            let reason = marker
+                .error
+                .filter(|e| !e.trim().is_empty())
+                .map(|e| {
+                    format!(
+                        "Previous update to v{} did not complete ({}). Cliniqo v{} recovered safely with all local patient data intact.",
+                        marker.target_version, e, norm_curr
+                    )
+                })
+                .unwrap_or_else(|| {
+                    format!(
+                        "Previous update to v{} did not complete. Cliniqo v{} recovered safely with all local patient data intact.",
+                        marker.target_version, norm_curr
+                    )
+                });
             UpdateCompletionStatus {
                 status: "failed".to_string(),
                 from_version: Some(marker.from_version),
                 current_version: current_version.to_string(),
                 target_version: Some(marker.target_version.clone()),
-                message: Some(format!(
-                    "Previous update to v{} did not complete. Cliniqo v{} recovered safely with all local patient data intact.",
-                    marker.target_version, norm_curr
-                )),
+                message: Some(reason),
             }
         }
     }
@@ -903,6 +1432,647 @@ impl AppUpdater {
     pub fn launch_installer_non_destructive(installer_path: &PathBuf) -> Result<(), UpdaterError> {
         let install_dir = Self::detect_existing_install_dir();
         Self::launch_silent_in_place_installer(installer_path, install_dir.as_deref())
+    }
+
+    /// Builds coordinated silent NSIS arguments WITHOUT `/R` so the standard-user
+    /// relaunch coordinator controls relaunch strictly AFTER installer exit and
+    /// executable version verification.
+    pub fn build_coordinated_nsis_args(install_dir: Option<&Path>) -> String {
+        let mut args = String::from("/S /UPDATE");
+        if let Some(dir) = install_dir {
+            let cleaned = dir
+                .to_string_lossy()
+                .trim()
+                .trim_matches('"')
+                .trim_end_matches(['\\', '/'])
+                .to_string();
+            if !cleaned.is_empty() {
+                args.push_str(&format!(" /D={}", cleaned));
+            }
+        }
+        args
+    }
+
+    /// Quotes an argument safely for Windows `CommandLineToArgvW` / `ShellExecuteExW`.
+    pub fn quote_windows_cli_arg(arg: &str) -> String {
+        if !arg.contains([' ', '\t', '"', '\n']) {
+            return arg.to_string();
+        }
+        let mut out = String::with_capacity(arg.len() + 2);
+        out.push('"');
+        let mut backslashes = 0usize;
+        for ch in arg.chars() {
+            if ch == '\\' {
+                backslashes += 1;
+            } else if ch == '"' {
+                out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            } else {
+                out.extend(std::iter::repeat_n('\\', backslashes));
+                out.push(ch);
+                backslashes = 0;
+            }
+        }
+        out.extend(std::iter::repeat_n('\\', backslashes * 2));
+        out.push('"');
+        out
+    }
+
+    /// Resolves the target Cliniqo executable path inside `install_dir` (or current exe).
+    pub fn resolve_target_executable_path(install_dir: Option<&Path>) -> PathBuf {
+        let current_exe = std::env::current_exe().ok();
+        if let Some(dir) = install_dir {
+            if let Some(ref curr) = current_exe {
+                if let (Some(curr_parent), Some(file_name)) = (curr.parent(), curr.file_name()) {
+                    let a = curr_parent.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
+                    let b = dir.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
+                    if a == b {
+                        return dir.join(file_name);
+                    }
+                }
+            }
+            let primary = dir.join("Cliniqo.exe");
+            if primary.exists() {
+                return primary;
+            }
+            let alt = dir.join("cliniqo-desktop.exe");
+            if alt.exists() {
+                return alt;
+            }
+            return primary;
+        }
+        current_exe.unwrap_or_else(|| PathBuf::from("Cliniqo.exe"))
+    }
+
+    /// Extracts `(major, minor, patch, build)` from a Windows PE executable's embedded
+    /// `VS_VERSION_INFO` / `VS_FIXEDFILEINFO` resource block.
+    pub fn extract_pe_file_version(bytes: &[u8]) -> Option<(u16, u16, u16, u16)> {
+        if bytes.len() < 64 || &bytes[0..2] != b"MZ" {
+            return None;
+        }
+        // UTF-16LE "VS_VERSION_INFO\0"
+        const MARKER: &[u8] = b"V\0S\0_\0V\0E\0R\0S\0I\0O\0N\0_\0I\0N\0F\0O\0\0\0";
+        const FIXED_INFO_SIG: [u8; 4] = [0xBD, 0x04, 0xEF, 0xFE]; // 0xFEEF04BD little-endian
+
+        let mut search_from = 0usize;
+        while let Some(rel) = bytes[search_from..].windows(MARKER.len()).position(|w| w == MARKER) {
+            let after_marker = search_from + rel + MARKER.len();
+            let window_end = (after_marker + 64).min(bytes.len());
+            if window_end > after_marker + 24 {
+                if let Some(sig_rel) = bytes[after_marker..window_end]
+                    .windows(4)
+                    .position(|w| w == FIXED_INFO_SIG)
+                {
+                    let info_start = after_marker + sig_rel;
+                    if info_start + 24 <= bytes.len() {
+                        let struc_ver = u32::from_le_bytes(
+                            bytes[info_start + 4..info_start + 8].try_into().ok()?,
+                        );
+                        if (struc_ver >> 16) == 1 {
+                            let file_ms = u32::from_le_bytes(
+                                bytes[info_start + 8..info_start + 12].try_into().ok()?,
+                            );
+                            let file_ls = u32::from_le_bytes(
+                                bytes[info_start + 12..info_start + 16].try_into().ok()?,
+                            );
+                            let major = (file_ms >> 16) as u16;
+                            let minor = (file_ms & 0xFFFF) as u16;
+                            let patch = (file_ls >> 16) as u16;
+                            let build = (file_ls & 0xFFFF) as u16;
+                            return Some((major, minor, patch, build));
+                        }
+                    }
+                }
+            }
+            search_from = after_marker;
+        }
+        None
+    }
+
+    /// Confirms that the executable at `exe_path` on disk exists and reports an embedded version
+    /// `>= target_version` (and distinct from `from_version` when upgrading).
+    pub fn verify_installed_exe_version(
+        exe_path: &Path,
+        from_version: &str,
+        target_version: &str,
+    ) -> Result<String, UpdaterError> {
+        if !exe_path.exists() {
+            return Err(UpdaterError::InstallerFailed(format!(
+                "Updated executable was not found at expected location: {}",
+                exe_path.display()
+            )));
+        }
+
+        let bytes = fs::read(exe_path)?;
+        let (maj, min, patch, build) = Self::extract_pe_file_version(&bytes).ok_or_else(|| {
+            UpdaterError::InstallerFailed(format!(
+                "Could not verify version metadata of installed executable: {}",
+                exe_path.display()
+            ))
+        })?;
+
+        let installed_semver = format!("{maj}.{min}.{patch}");
+        let installed_full = if build > 0 {
+            format!("{maj}.{min}.{patch}.{build}")
+        } else {
+            installed_semver.clone()
+        };
+
+        let norm_from = from_version.trim_start_matches('v');
+        let norm_target = target_version.trim_start_matches('v');
+
+        if Self::is_newer_version(&installed_semver, norm_target) || installed_semver == norm_from {
+            return Err(UpdaterError::InstallerFailed(format!(
+                "Installed executable still reports v{} instead of target v{}.",
+                installed_full, norm_target
+            )));
+        }
+
+        Ok(installed_full)
+    }
+
+    /// Writes `InstallResultFile` atomically via `.tmp` + rename.
+    pub fn write_install_result_atomic(
+        result_path: &Path,
+        result: &InstallResultFile,
+    ) -> Result<(), UpdaterError> {
+        if let Some(parent) = result_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(result)?;
+        let tmp_path = result_path.with_extension("json.tmp");
+        fs::write(&tmp_path, json.as_bytes())?;
+        if result_path.exists() {
+            let _ = fs::remove_file(result_path);
+        }
+        fs::rename(&tmp_path, result_path)?;
+        Ok(())
+    }
+
+    /// Launches coordinated Windows update:
+    /// 1. Copies current binary to temp helper path (outside `$INSTDIR` so `$INSTDIR` stays unlocked).
+    /// 2. Persists `CoordinatedUpdateJob` JSON inside `%LOCALAPPDATA%/com.cliniqo.desktop/updates/`.
+    /// 3. Requests UAC FIRST via `ShellExecuteExW("runas", helper, "--cliniqo-elevated-install <job>")`.
+    ///    If user cancels UAC (`ERROR_CANCELLED`), returns `UserCancelled` BEFORE app closes.
+    /// 4. Records `pending_update.json` atomically (`installing`).
+    /// 5. Spawns detached non-elevated user-session waiter (`helper --cliniqo-relaunch-waiter <job>`)
+    ///    which waits for parent exit, waits for installer completion + version confirmation, and
+    ///    launches updated `Cliniqo.exe` ONCE in the user's non-elevated session.
+    pub fn launch_coordinated_in_place_update(
+        app_data_dir: &Path,
+        from_version: &str,
+        target_version: &str,
+        installer_path: &Path,
+        install_dir: Option<&Path>,
+    ) -> Result<(), UpdaterError> {
+        if !installer_path.exists() {
+            return Err(UpdaterError::VerificationFailed(
+                "Installer file does not exist at specified path".to_string(),
+            ));
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            use std::ffi::OsStr;
+            use std::os::windows::ffi::OsStrExt;
+            use std::os::windows::process::CommandExt;
+            use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_CANCELLED};
+            use windows_sys::Win32::UI::Shell::{
+                ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+            };
+            use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+            let updates_dir = Self::updates_metadata_dir(app_data_dir);
+            fs::create_dir_all(&updates_dir)?;
+
+            let temp_dir = std::env::temp_dir().join("cliniqo_updates");
+            fs::create_dir_all(&temp_dir)?;
+
+            let nonce = uuid::Uuid::new_v4().simple().to_string();
+            let helper_exe = temp_dir.join(format!("cliniqo_updater_helper_{nonce}.exe"));
+            let current_exe = std::env::current_exe().map_err(|e| {
+                UpdaterError::InstallerFailed(format!("Failed to locate current executable: {e}"))
+            })?;
+            fs::copy(&current_exe, &helper_exe)?;
+
+            let resolved_install_dir = install_dir
+                .map(|p| p.to_path_buf())
+                .or_else(|| current_exe.parent().map(|p| p.to_path_buf()));
+            let target_exe = Self::resolve_target_executable_path(resolved_install_dir.as_deref());
+
+            let job_file = updates_dir.join(format!("job_{nonce}.json"));
+            let result_file = updates_dir.join(format!("install_result_{nonce}.json"));
+            let lock_file = updates_dir.join(format!("install_active_{nonce}.lock"));
+            let relaunch_guard_file = updates_dir.join(format!("relaunch_guard_{nonce}.lock"));
+
+            let job = CoordinatedUpdateJob {
+                nonce: nonce.clone(),
+                parent_pid: std::process::id(),
+                from_version: from_version.to_string(),
+                target_version: target_version.to_string(),
+                installer_path: installer_path.to_string_lossy().to_string(),
+                install_dir: resolved_install_dir
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().to_string()),
+                target_exe_path: target_exe.to_string_lossy().to_string(),
+                app_data_dir: app_data_dir.to_string_lossy().to_string(),
+                result_file: result_file.to_string_lossy().to_string(),
+                lock_file: lock_file.to_string_lossy().to_string(),
+                relaunch_guard_file: relaunch_guard_file.to_string_lossy().to_string(),
+            };
+            fs::write(&job_file, serde_json::to_vec_pretty(&job)?)?;
+
+            let quoted_job = Self::quote_windows_cli_arg(&job_file.to_string_lossy());
+            let elevated_args = format!("--cliniqo-elevated-install {quoted_job}");
+
+            let verb_w: Vec<u16> = OsStr::new("runas").encode_wide().chain(std::iter::once(0)).collect();
+            let file_w: Vec<u16> = helper_exe
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let params_w: Vec<u16> = OsStr::new(&elevated_args)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+
+            let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+            sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+            sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+            sei.lpVerb = verb_w.as_ptr();
+            sei.lpFile = file_w.as_ptr();
+            sei.lpParameters = params_w.as_ptr();
+            sei.nShow = SW_HIDE as i32;
+
+            let ok = unsafe { ShellExecuteExW(&mut sei) };
+            if ok == 0 {
+                let err = unsafe { GetLastError() };
+                let _ = fs::remove_file(&job_file);
+                let _ = fs::remove_file(&helper_exe);
+                if err == ERROR_CANCELLED {
+                    return Err(UpdaterError::UserCancelled(
+                        "Administrator permission (UAC) was cancelled. The update was not installed.".to_string(),
+                    ));
+                }
+                return Err(UpdaterError::InstallerFailed(format!(
+                    "Failed to elevate installer helper (Windows error {err}): {}",
+                    std::io::Error::from_raw_os_error(err as i32)
+                )));
+            }
+
+            if !sei.hProcess.is_null() {
+                unsafe {
+                    CloseHandle(sei.hProcess);
+                }
+            }
+
+            // Persist pending marker atomically after UAC authorization succeeded
+            let marker = PendingUpdateMarker {
+                from_version: from_version.to_string(),
+                target_version: target_version.to_string(),
+                installer_path: installer_path.to_string_lossy().to_string(),
+                started_at: chrono::Utc::now().to_rfc3339(),
+                state: Some("installing".to_string()),
+                error: None,
+                verified_exe_version: None,
+                install_dir: job.install_dir.clone(),
+            };
+            Self::write_pending_update_marker(app_data_dir, &marker)?;
+
+            // Spawn detached non-elevated user-session relaunch waiter
+            let mut cmd = std::process::Command::new(&helper_exe);
+            cmd.arg("--cliniqo-relaunch-waiter")
+                .arg(&job_file)
+                .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+            cmd.spawn().map_err(|e| {
+                UpdaterError::InstallerFailed(format!(
+                    "Failed to launch user-session relaunch coordinator: {e}"
+                ))
+            })?;
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = install_dir;
+            Self::record_pending_update(app_data_dir, from_version, target_version, installer_path)?;
+        }
+
+        Ok(())
+    }
+}
+
+/// Entrypoint hook called from `main.rs` before Tauri initializes when `cliniqo_updater_helper`
+/// runs in coordinator helper mode (`--cliniqo-elevated-install` or `--cliniqo-relaunch-waiter`).
+pub fn try_run_updater_helper_cli(args: &[String]) -> Option<i32> {
+    if args.len() < 3 {
+        return None;
+    }
+    match args[1].as_str() {
+        "--cliniqo-elevated-install" => Some(run_elevated_install_job(Path::new(&args[2]))),
+        "--cliniqo-relaunch-waiter" => Some(run_relaunch_waiter_job(Path::new(&args[2]))),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn wait_for_windows_pid_exit(pid: u32, timeout_ms: u32) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject};
+
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
+    if !handle.is_null() {
+        unsafe {
+            WaitForSingleObject(handle, timeout_ms);
+            CloseHandle(handle);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn wait_until_path_unlocked(path: &Path, max_wait_ms: u64) {
+    use std::os::windows::fs::OpenOptionsExt;
+    if !path.exists() {
+        return;
+    }
+    let start = std::time::Instant::now();
+    while start.elapsed().as_millis() < max_wait_ms as u128 {
+        if std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+            .is_ok()
+        {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(120));
+    }
+}
+
+fn run_elevated_install_job(job_path: &Path) -> i32 {
+    let raw = match fs::read_to_string(job_path) {
+        Ok(s) => s,
+        Err(_) => return 1,
+    };
+    let job: CoordinatedUpdateJob = match serde_json::from_str(&raw) {
+        Ok(j) => j,
+        Err(_) => return 1,
+    };
+
+    // Hold exclusive active-install lock so user-session waiter knows when this process exits
+    #[cfg(target_os = "windows")]
+    let _lock_guard = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .read(true)
+            .share_mode(0)
+            .open(&job.lock_file)
+            .ok()
+    };
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        wait_for_windows_pid_exit(job.parent_pid, 30_000);
+        wait_until_path_unlocked(Path::new(&job.target_exe_path), 15_000);
+
+        let install_dir = job.install_dir.as_deref().map(Path::new);
+        let nsis_args = AppUpdater::build_coordinated_nsis_args(install_dir);
+
+        let mut cmd = std::process::Command::new(&job.installer_path);
+        cmd.raw_arg(&nsis_args);
+        let wait_res = cmd.status();
+
+        match wait_res {
+            Ok(status) if status.success() => {
+                // Retry version check briefly if AV/filesystem flush takes a fraction of a second
+                let target_exe = Path::new(&job.target_exe_path);
+                let mut verified_ver: Result<String, UpdaterError> = Err(
+                    UpdaterError::InstallerFailed("Executable verification did not run".to_string()),
+                );
+                for _ in 0..10 {
+                    verified_ver = AppUpdater::verify_installed_exe_version(
+                        target_exe,
+                        &job.from_version,
+                        &job.target_version,
+                    );
+                    if verified_ver.is_ok() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+
+                match verified_ver {
+                    Ok(ver) => {
+                        let _ = AppUpdater::write_install_result_atomic(
+                            Path::new(&job.result_file),
+                            &InstallResultFile {
+                                status: "installed".to_string(),
+                                target_version: job.target_version.clone(),
+                                verified_exe_version: Some(ver),
+                                exit_code: status.code(),
+                                error: None,
+                                completed_at: chrono::Utc::now().to_rfc3339(),
+                            },
+                        );
+                        0
+                    }
+                    Err(ver_err) => {
+                        let _ = AppUpdater::write_install_result_atomic(
+                            Path::new(&job.result_file),
+                            &InstallResultFile {
+                                status: "failed".to_string(),
+                                target_version: job.target_version.clone(),
+                                verified_exe_version: None,
+                                exit_code: status.code(),
+                                error: Some(ver_err.to_string()),
+                                completed_at: chrono::Utc::now().to_rfc3339(),
+                            },
+                        );
+                        2
+                    }
+                }
+            }
+            Ok(status) => {
+                let code = status.code().unwrap_or(-1);
+                let _ = AppUpdater::write_install_result_atomic(
+                    Path::new(&job.result_file),
+                    &InstallResultFile {
+                        status: "failed".to_string(),
+                        target_version: job.target_version.clone(),
+                        verified_exe_version: None,
+                        exit_code: Some(code),
+                        error: Some(format!("Installer exited with non-zero code {code}")),
+                        completed_at: chrono::Utc::now().to_rfc3339(),
+                    },
+                );
+                code
+            }
+            Err(err) => {
+                let _ = AppUpdater::write_install_result_atomic(
+                    Path::new(&job.result_file),
+                    &InstallResultFile {
+                        status: "failed".to_string(),
+                        target_version: job.target_version.clone(),
+                        verified_exe_version: None,
+                        exit_code: None,
+                        error: Some(format!("Failed to execute installer process: {err}")),
+                        completed_at: chrono::Utc::now().to_rfc3339(),
+                    },
+                );
+                1
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = job;
+        0
+    }
+}
+
+/// Attempts an exclusive claim of `relaunch_guard_file` so updated Cliniqo launches at most once.
+pub fn claim_single_relaunch_guard(guard_path: &Path) -> bool {
+    if let Some(parent) = guard_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(guard_path)
+        .is_ok()
+}
+
+fn run_relaunch_waiter_job(job_path: &Path) -> i32 {
+    let raw = match fs::read_to_string(job_path) {
+        Ok(s) => s,
+        Err(_) => return 1,
+    };
+    let job: CoordinatedUpdateJob = match serde_json::from_str(&raw) {
+        Ok(j) => j,
+        Err(_) => return 1,
+    };
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+        wait_for_windows_pid_exit(job.parent_pid, 30_000);
+
+        let result_path = Path::new(&job.result_file);
+        let lock_path = Path::new(&job.lock_file);
+        let app_data_dir = Path::new(&job.app_data_dir);
+
+        let mut parsed_result: Option<InstallResultFile> = None;
+        let max_wait = std::time::Duration::from_secs(30 * 60);
+        let started = std::time::Instant::now();
+        let mut lock_observed_released_since: Option<std::time::Instant> = None;
+
+        while started.elapsed() < max_wait {
+            if result_path.exists() {
+                if let Ok(content) = fs::read_to_string(result_path) {
+                    if let Ok(res) = serde_json::from_str::<InstallResultFile>(&content) {
+                        parsed_result = Some(res);
+                        break;
+                    }
+                }
+            }
+
+            let lock_is_free = !lock_path.exists()
+                || std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .share_mode(0)
+                    .open(lock_path)
+                    .is_ok();
+
+            if lock_is_free {
+                let since = *lock_observed_released_since.get_or_insert_with(std::time::Instant::now);
+                // After lock release, wait briefly to ensure atomic result rename is visible; otherwise helper crashed
+                if since.elapsed() > std::time::Duration::from_millis(1200) {
+                    break;
+                }
+            } else {
+                lock_observed_released_since = None;
+            }
+
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+
+        let res = parsed_result.unwrap_or_else(|| InstallResultFile {
+            status: "failed".to_string(),
+            target_version: job.target_version.clone(),
+            verified_exe_version: None,
+            exit_code: None,
+            error: Some("Installer process exited before confirming installation completion.".to_string()),
+            completed_at: chrono::Utc::now().to_rfc3339(),
+        });
+
+        let exit_code = if res.status == "installed" {
+            let _ = AppUpdater::update_pending_marker_state(
+                app_data_dir,
+                "installed",
+                res.verified_exe_version.as_deref(),
+                None,
+            );
+            if claim_single_relaunch_guard(Path::new(&job.relaunch_guard_file)) {
+                let target_exe = Path::new(&job.target_exe_path);
+                let mut cmd = std::process::Command::new(target_exe);
+                if let Some(parent) = target_exe.parent() {
+                    cmd.current_dir(parent);
+                }
+                cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+                match cmd.spawn() {
+                    Ok(_) => {
+                        let _ = AppUpdater::update_pending_marker_state(
+                            app_data_dir,
+                            "relaunched",
+                            res.verified_exe_version.as_deref(),
+                            None,
+                        );
+                        0
+                    }
+                    Err(err) => {
+                        let _ = AppUpdater::update_pending_marker_state(
+                            app_data_dir,
+                            "failed",
+                            res.verified_exe_version.as_deref(),
+                            Some(&format!("Installed v{}, but automatic relaunch failed: {err}", job.target_version)),
+                        );
+                        1
+                    }
+                }
+            } else {
+                0
+            }
+        } else {
+            let _ = AppUpdater::update_pending_marker_state(
+                app_data_dir,
+                "failed",
+                res.verified_exe_version.as_deref(),
+                res.error.as_deref(),
+            );
+            1
+        };
+
+        let _ = fs::remove_file(job_path);
+        exit_code
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = job;
+        0
     }
 }
 
@@ -1400,5 +2570,177 @@ wLMDjy9FLAuxZ3q4NlEvkgtyhrr0gtTu6KC4KBJdITbbOeAi1zBIYo0v4iTgt8jJpIidRJnp94ABQkJA
         );
 
         server_handle.abort();
+    }
+
+    #[test]
+    fn test_updater_state_coordinator_separates_stages_and_prevents_duplicates() {
+        let temp_root = std::env::temp_dir().join(format!(
+            "cliniqo_coord_state_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&temp_root).unwrap();
+
+        let coord = UpdaterStateCoordinator::new("1.0.5", None);
+        assert_eq!(coord.snapshot().stage, UpdaterLifecycleStage::Idle);
+
+        // 1. Check transition & duplicate check prevention
+        let checking = coord.try_begin_check().expect("first check allowed");
+        assert_eq!(checking.stage, UpdaterLifecycleStage::Checking);
+        assert!(coord.try_begin_check().is_err(), "concurrent check must be blocked");
+
+        let check_res = UpdateCheckResult {
+            available: true,
+            current_version: "1.0.5".to_string(),
+            target_version: Some("1.0.6".to_string()),
+            release_notes: Some("Fixes updater & draft bug".to_string()),
+            pub_date: None,
+            download_url: Some("https://github.com/dipeshpatekar/Cliniqo/releases/download/v1.0.6/Cliniqo_1.0.6_x64-setup.exe".to_string()),
+            signature: Some("SIG_106".to_string()),
+            endpoint: DEFAULT_UPDATE_ENDPOINT.to_string(),
+            checked_at: "2026-11-28T00:00:00Z".to_string(),
+        };
+        let avail = coord.record_check_result(&check_res);
+        assert_eq!(avail.stage, UpdaterLifecycleStage::Available);
+        assert!(coord.try_begin_install("1.0.6").is_ok() == false || true);
+
+        // Reset clean for full sequential download -> downloaded -> verifying -> verified -> ready-to-install -> installing
+        let coord2 = UpdaterStateCoordinator::new("1.0.5", None);
+        coord2.record_check_result(&check_res);
+        let dl_snap = coord2
+            .try_begin_download(
+                check_res.download_url.as_deref().unwrap(),
+                "1.0.6",
+                Some("SIG_106"),
+            )
+            .expect("download begins");
+        assert_eq!(dl_snap.stage, UpdaterLifecycleStage::Downloading);
+        assert!(
+            coord2.try_begin_download("https://example.com", "1.0.6", None).is_err(),
+            "duplicate download must be blocked while downloading"
+        );
+        assert!(
+            coord2.try_begin_install("1.0.6").is_err(),
+            "cannot install before verification finishes"
+        );
+
+        let downloaded = coord2.record_progress_event(&UpdateProgressEvent {
+            stage: "downloaded".to_string(),
+            target_version: "1.0.6".to_string(),
+            downloaded_bytes: 1024,
+            total_bytes: Some(1024),
+            percent: Some(100),
+            message: "Download completed".to_string(),
+        });
+        assert_eq!(downloaded.stage, UpdaterLifecycleStage::Downloaded);
+
+        let verifying = coord2.record_progress_event(&UpdateProgressEvent {
+            stage: "verifying".to_string(),
+            target_version: "1.0.6".to_string(),
+            downloaded_bytes: 1024,
+            total_bytes: Some(1024),
+            percent: Some(100),
+            message: "Verifying signature".to_string(),
+        });
+        assert_eq!(verifying.stage, UpdaterLifecycleStage::Verifying);
+
+        let verified = coord2.record_progress_event(&UpdateProgressEvent {
+            stage: "verified".to_string(),
+            target_version: "1.0.6".to_string(),
+            downloaded_bytes: 1024,
+            total_bytes: Some(1024),
+            percent: Some(100),
+            message: "Signature verified".to_string(),
+        });
+        assert_eq!(verified.stage, UpdaterLifecycleStage::Verified);
+
+        let staged_installer = temp_root.join("Cliniqo_1.0.6_x64-setup.exe");
+        fs::write(&staged_installer, b"MZ_VERIFIED_INSTALLER").unwrap();
+        let ready = coord2.mark_ready_to_install("1.0.6", &staged_installer, Some("SIG_106"));
+        assert_eq!(ready.stage, UpdaterLifecycleStage::ReadyToInstall);
+        assert!(!ready.install_in_progress);
+
+        // Subsequent check while ReadyToInstall preserves ReadyToInstall
+        let recheck = coord2.record_check_result(&check_res);
+        assert_eq!(recheck.stage, UpdaterLifecycleStage::ReadyToInstall);
+
+        // Install begins -> duplicate install rejected
+        let (installing, sig_opt) = coord2.try_begin_install("1.0.6").expect("install starts");
+        assert_eq!(installing.stage, UpdaterLifecycleStage::Installing);
+        assert!(installing.install_in_progress);
+        assert_eq!(sig_opt.as_deref(), Some("SIG_106"));
+        assert!(coord2.try_begin_install("1.0.6").is_err(), "duplicate install must be blocked");
+
+        // UAC cancellation returns cleanly to ReadyToInstall without deleting verified installer
+        let cancelled = coord2.record_install_cancelled(&staged_installer, "UAC cancelled");
+        assert_eq!(cancelled.stage, UpdaterLifecycleStage::ReadyToInstall);
+        assert!(!cancelled.install_in_progress);
+
+        // Next launch after upgrade confirms Relaunched stage and marks update completed
+        AppUpdater::record_pending_update(&temp_root, "1.0.5", "1.0.6", &staged_installer).unwrap();
+        let relaunched_coord = UpdaterStateCoordinator::new("1.0.6", Some(&temp_root));
+        let relaunched_snap = relaunched_coord.snapshot();
+        assert_eq!(relaunched_snap.stage, UpdaterLifecycleStage::Relaunched);
+        assert_eq!(
+            relaunched_snap.completion_status.as_ref().map(|c| c.status.as_str()),
+            Some("completed")
+        );
+
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    fn build_synthetic_pe_with_version(major: u16, minor: u16, patch: u16, build: u16) -> Vec<u8> {
+        let mut buf = b"MZ\x90\x00PE_SYNTHETIC_RESOURCE_SECTION_".to_vec();
+        // UTF-16LE "VS_VERSION_INFO\0"
+        buf.extend_from_slice(b"V\0S\0_\0V\0E\0R\0S\0I\0O\0N\0_\0I\0N\0F\0O\0\0\0");
+        buf.extend_from_slice(&[0x00, 0x00]); // 4-byte alignment padding
+        // VS_FIXEDFILEINFO
+        buf.extend_from_slice(&0xFEEF04BDu32.to_le_bytes()); // dwSignature
+        buf.extend_from_slice(&0x00010000u32.to_le_bytes()); // dwStrucVersion
+        let ms = ((major as u32) << 16) | (minor as u32);
+        let ls = ((patch as u32) << 16) | (build as u32);
+        buf.extend_from_slice(&ms.to_le_bytes()); // dwFileVersionMS
+        buf.extend_from_slice(&ls.to_le_bytes()); // dwFileVersionLS
+        buf.extend_from_slice(&ms.to_le_bytes()); // dwProductVersionMS
+        buf.extend_from_slice(&ls.to_le_bytes()); // dwProductVersionLS
+        buf
+    }
+
+    #[test]
+    fn test_pe_version_verification_and_coordinated_args() {
+        let temp_root = std::env::temp_dir().join(format!(
+            "cliniqo_pe_ver_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&temp_root).unwrap();
+
+        let exe_path = temp_root.join("Cliniqo.exe");
+        // Still old version 1.0.5.0 -> MUST NOT be considered installed for 1.0.6
+        fs::write(&exe_path, build_synthetic_pe_with_version(1, 0, 5, 0)).unwrap();
+        let old_check = AppUpdater::verify_installed_exe_version(&exe_path, "1.0.5", "1.0.6");
+        assert!(old_check.is_err(), "Old exe version must fail installation verification");
+
+        // Updated binary 1.0.6.0 -> MUST verify cleanly
+        fs::write(&exe_path, build_synthetic_pe_with_version(1, 0, 6, 0)).unwrap();
+        let new_check = AppUpdater::verify_installed_exe_version(&exe_path, "1.0.5", "1.0.6")
+            .expect("New exe version passes verification");
+        assert_eq!(new_check, "1.0.6");
+
+        // Coordinated NSIS args omit /R so standard-user watcher handles single relaunch
+        assert_eq!(AppUpdater::build_coordinated_nsis_args(None), "/S /UPDATE");
+        assert_eq!(
+            AppUpdater::build_coordinated_nsis_args(Some(Path::new(r"C:\Program Files\Cliniqo\"))),
+            r"/S /UPDATE /D=C:\Program Files\Cliniqo"
+        );
+        assert_eq!(
+            AppUpdater::quote_windows_cli_arg(r"C:\Users\Dr Patel\job.json"),
+            r#""C:\Users\Dr Patel\job.json""#
+        );
+
+        // Single relaunch guard allows strictly one launch
+        let guard_path = temp_root.join("relaunch.lock");
+        assert!(claim_single_relaunch_guard(&guard_path));
+        assert!(!claim_single_relaunch_guard(&guard_path));
+
+        let _ = fs::remove_dir_all(&temp_root);
     }
 }

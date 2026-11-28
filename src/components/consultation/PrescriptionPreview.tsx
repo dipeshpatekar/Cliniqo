@@ -571,7 +571,9 @@ export function PrescriptionPreview({
             const medicalHistoryText =
               medicalHistoryList.length > 0
                 ? medicalHistoryList.join(", ")
-                : (patient as any).medical_conditions?.trim() || null
+                : isViewingHistorical || prescriptionRecord
+                  ? null
+                  : (patient as any).medical_conditions?.trim() || null
             const diagnosisText = data.diagnosis?.trim() || null
 
             if (!chiefComplaintText && !medicalHistoryText && !diagnosisText) {
@@ -703,7 +705,13 @@ export function PrescriptionPreview({
             <div className="rx-footer-left">
               {showAllergyWarning &&
                 (() => {
-                  const genuine = getGenuineAllergies(patient.allergies)
+                  const allergySource =
+                    data.allergies !== undefined
+                      ? data.allergies
+                      : isViewingHistorical
+                        ? []
+                        : patient.allergies
+                  const genuine = getGenuineAllergies(allergySource)
                   if (genuine.length === 0) return null
                   return (
                     <div className="rx-allergy">

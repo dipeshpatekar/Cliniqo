@@ -467,7 +467,13 @@ export function Consultation({
   }
 
   useEffect(() => {
-    if (!isInitialDraftLoadedRef.current || isFinalizingRef.current) return
+    if (
+      !isInitialDraftLoadedRef.current ||
+      isFinalizingRef.current ||
+      finalizedSessionRef.current !== null
+    ) {
+      return
+    }
     if (autoSaveTimerRef.current) {
       clearTimeout(autoSaveTimerRef.current)
     }
@@ -482,7 +488,13 @@ export function Consultation({
   }, [data, vitals])
 
   const handleBlurCapture = () => {
-    if (!isInitialDraftLoadedRef.current || isFinalizingRef.current) return
+    if (
+      !isInitialDraftLoadedRef.current ||
+      isFinalizingRef.current ||
+      finalizedSessionRef.current !== null
+    ) {
+      return
+    }
     if (autoSaveTimerRef.current) {
       clearTimeout(autoSaveTimerRef.current)
     }
@@ -492,7 +504,13 @@ export function Consultation({
   useEffect(() => {
     if (!registerNavigationInterceptor) return
     const unregister = registerNavigationInterceptor(async (nextPage) => {
-      if (isFinalizingRef.current || nextPage === "preview") return
+      if (
+        isFinalizingRef.current ||
+        finalizedSessionRef.current !== null ||
+        nextPage === "preview"
+      ) {
+        return
+      }
       if (autoSaveTimerRef.current) {
         clearTimeout(autoSaveTimerRef.current)
       }
@@ -509,12 +527,16 @@ export function Consultation({
 
   useEffect(() => {
     const handleVisibilityChange = () => {
-      if (document.visibilityState === "hidden" && !isFinalizingRef.current) {
+      if (
+        document.visibilityState === "hidden" &&
+        !isFinalizingRef.current &&
+        finalizedSessionRef.current === null
+      ) {
         executeAutoSave()
       }
     }
     const handleBeforeUnload = () => {
-      if (!isFinalizingRef.current) {
+      if (!isFinalizingRef.current && finalizedSessionRef.current === null) {
         executeAutoSave()
       }
     }

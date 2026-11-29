@@ -42,6 +42,15 @@ import { PrescriptionEditModal } from "./PrescriptionEditModal"
 
 export const BookmarkSuccessIcon = SavedBookmarkIcon
 
+export function performPrescriptionPrintOnly(e?: {
+  preventDefault?: () => void
+}) {
+  e?.preventDefault?.()
+  if (typeof window !== "undefined") {
+    window.print()
+  }
+}
+
 export interface PrescriptionPreviewProps {
   go: (page: Page) => void
   patient: Patient
@@ -148,10 +157,7 @@ export function PrescriptionPreview({
   }, [])
 
   const handlePrint = (e?: React.MouseEvent) => {
-    e?.preventDefault()
-    if (typeof window !== "undefined") {
-      window.print()
-    }
+    performPrescriptionPrintOnly(e)
   }
 
   useEffect(() => {
@@ -169,6 +175,7 @@ export function PrescriptionPreview({
         e.key.toLowerCase() === "p" &&
         !e.shiftKey
       ) {
+        if (e.defaultPrevented) return
         e.preventDefault()
         e.stopPropagation()
         handlePrint()

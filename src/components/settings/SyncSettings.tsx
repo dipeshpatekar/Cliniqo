@@ -76,7 +76,7 @@ export function SyncSettings({ onOpenConflictModal }: SyncSettingsProps) {
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   // Updater state (synchronized with authoritative backend state machine)
-  const [appVersion, setAppVersion] = useState<string>("1.0.5")
+  const [appVersion, setAppVersion] = useState<string>("1.0.6")
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false)
   const [updaterState, setUpdaterState] = useState<UpdaterStateSnapshot | null>(null)
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null)

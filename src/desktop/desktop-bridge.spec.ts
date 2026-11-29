@@ -1261,10 +1261,10 @@ describe("Desktop Bridge (Tauri 2 Frontend Integration)", () => {
       win.__TAURI_INTERNALS__ = {}
       const invokeMock = vi.fn().mockResolvedValueOnce({
         status: "completed",
-        from_version: "1.0.4",
-        current_version: "1.0.5",
-        target_version: "1.0.5",
-        message: "Cliniqo successfully updated to v1.0.5.",
+        from_version: "1.0.5",
+        current_version: "1.0.6",
+        target_version: "1.0.6",
+        message: "Cliniqo successfully updated to v1.0.6.",
       })
       vi.doMock("@tauri-apps/api/core", () => ({
         invoke: invokeMock,
@@ -1275,7 +1275,7 @@ describe("Desktop Bridge (Tauri 2 Frontend Integration)", () => {
       const desktopStatus = await desktopCheck()
       expect(invokeMock).toHaveBeenCalledWith("get_update_completion_status", undefined)
       expect(desktopStatus.status).toBe("completed")
-      expect(desktopStatus.current_version).toBe("1.0.5")
+      expect(desktopStatus.current_version).toBe("1.0.6")
       vi.doUnmock("@tauri-apps/api/core")
       vi.resetModules()
     })

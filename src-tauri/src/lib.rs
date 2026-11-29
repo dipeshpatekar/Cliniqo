@@ -80,6 +80,10 @@ pub fn run() {
                 refresh_coordinator.clone(),
             ));
             let consultation_active = Arc::new(AtomicBool::new(false));
+            let updater_state = Arc::new(crate::updater::UpdaterStateCoordinator::new(
+                env!("CARGO_PKG_VERSION"),
+                Some(&app_data_dir),
+            ));
 
             // Background local encrypted auto-backup scheduler (100% local, zero cloud upload)
             {
@@ -132,6 +136,7 @@ pub fn run() {
                 http_client,
                 consultation_active,
                 app_data_dir,
+                updater_state,
             });
 
             Ok(())
@@ -161,6 +166,8 @@ pub fn run() {
             commands::save_local_consultation_draft,
             commands::update_local_consultation,
             commands::get_local_consultations,
+            commands::finalize_consultation_with_prescription,
+            commands::get_next_prescription_number,
             commands::save_local_prescription,
             commands::update_local_prescription,
             commands::revise_local_prescription,
@@ -205,6 +212,7 @@ pub fn run() {
             commands::run_auto_backup_now,
             commands::run_database_diagnostics,
             commands::check_app_update,
+            commands::get_updater_state,
             commands::download_and_verify_update,
             commands::install_staged_update,
             commands::download_and_launch_update,

@@ -118,6 +118,20 @@ export function reconstructHistoricalPrescription(
   let parsedMedicines: Medicine[] = []
   let itemsError: string | null = null
 
+  // Verify relational identity when a matched consultation is provided
+  let verifiedConsultation: LocalConsultationRecord | null | undefined = matchedConsultation
+  if (matchedConsultation) {
+    const clinicMatches = matchedConsultation.clinic_id === rx.clinic_id
+    const consultMatches =
+      matchedConsultation.id === rx.consultation_id ||
+      (Boolean(matchedConsultation.server_id) &&
+        matchedConsultation.server_id === rx.consultation_id)
+    if (!clinicMatches || !consultMatches) {
+      verifiedConsultation = null
+      itemsError = `Consultation link mismatch for prescription ${rx.prescription_number || rx.id}: refusing to mix clinical records.`
+    }
+  }
+
   try {
     if (rx.items_json && rx.items_json.trim().length > 0) {
       const parsed = JSON.parse(rx.items_json)
@@ -129,13 +143,19 @@ export function reconstructHistoricalPrescription(
       } else if (Array.isArray(parsed)) {
         parsedMedicines = parsed
       } else {
-        itemsError = `Prescription record ${rx.prescription_number || rx.id} contains invalid medicine structure (expected a list).`
+        itemsError =
+          itemsError ||
+          `Prescription record ${rx.prescription_number || rx.id} contains invalid medicine structure (expected a list).`
       }
     } else {
-      itemsError = `Prescription record ${rx.prescription_number || rx.id} has no medicine data recorded.`
+      itemsError =
+        itemsError ||
+        `Prescription record ${rx.prescription_number || rx.id} has no medicine data recorded.`
     }
   } catch (e) {
-    itemsError = `Failed to parse medicines for prescription ${rx.prescription_number || rx.id}: invalid JSON.`
+    itemsError =
+      itemsError ||
+      `Failed to parse medicines for prescription ${rx.prescription_number || rx.id}: invalid JSON.`
   }
 
   let parsedVitals: Vitals = {
@@ -155,9 +175,9 @@ export function reconstructHistoricalPrescription(
   let consultationDate = ""
   let consultationTime = ""
 
-  if (matchedConsultation?.clinical_snapshot_json) {
+  if (verifiedConsultation?.clinical_snapshot_json) {
     try {
-      const snapshot = JSON.parse(matchedConsultation.clinical_snapshot_json)
+      const snapshot = JSON.parse(verifiedConsultation.clinical_snapshot_json)
       if (snapshot.vitals) {
         parsedVitals = { ...parsedVitals, ...snapshot.vitals }
       }
@@ -175,16 +195,17 @@ export function reconstructHistoricalPrescription(
 
   const effectiveDate =
     consultationDate ||
-    (matchedConsultation?.consultation_date
-      ? matchedConsultation.consultation_date.split("T")[0]
+    (verifiedConsultation?.consultation_date
+      ? verifiedConsultation.consultation_date.split("T")[0]
       : rx.created_at
         ? rx.created_at.slice(0, 10)
         : new Date().toISOString().slice(0, 10))
 
   const effectiveTime =
     consultationTime ||
-    (matchedConsultation?.consultation_date && matchedConsultation.consultation_date.includes("T")
-      ? matchedConsultation.consultation_date.split("T")[1].slice(0, 5)
+    (verifiedConsultation?.consultation_date &&
+    verifiedConsultation.consultation_date.includes("T")
+      ? verifiedConsultation.consultation_date.split("T")[1].slice(0, 5)
       : rx.created_at
         ? new Date(rx.created_at).toLocaleTimeString([], {
             hour: "2-digit",
@@ -196,9 +217,9 @@ export function reconstructHistoricalPrescription(
   const reconstructedConsultation: ConsultationData = {
     date: effectiveDate,
     time: effectiveTime,
-    chiefComplaint: matchedConsultation?.chief_complaint || "",
+    chiefComplaint: verifiedConsultation?.chief_complaint || "",
     symptomDuration,
-    diagnosis: matchedConsultation?.diagnosis || "",
+    diagnosis: verifiedConsultation?.diagnosis || "",
     medicines: parsedMedicines,
     followUpDate,
     followUpInstructions,
@@ -239,6 +260,7 @@ export async function executePrescriptionRevision({
   medicines,
   reasonForRevision,
   newConsultationId,
+  newConsultationSnapshot,
   reviseBridge = reviseLocalPrescription,
   fetchPrescriptionsBridge = getLocalPrescriptions,
 }: {
@@ -248,6 +270,12 @@ export async function executePrescriptionRevision({
   medicines: Medicine[]
   reasonForRevision?: string
   newConsultationId?: string | null
+  newConsultationSnapshot?: {
+    consultation_date: string
+    chief_complaint: string
+    diagnosis: string
+    clinical_snapshot_json?: string | null
+  }
   reviseBridge?: typeof reviseLocalPrescription
   fetchPrescriptionsBridge?: typeof getLocalPrescriptions
 }): Promise<LocalPrescriptionRecord> {
@@ -270,6 +298,15 @@ export async function executePrescriptionRevision({
     items_json: JSON.stringify(medicines),
     reason_for_revision: reasonForRevision?.trim() || "Prescription revision",
     ...(newConsultationId ? { new_consultation_id: newConsultationId } : {}),
+    ...(newConsultationSnapshot
+      ? {
+          new_consultation_date: newConsultationSnapshot.consultation_date,
+          new_chief_complaint: newConsultationSnapshot.chief_complaint,
+          new_diagnosis: newConsultationSnapshot.diagnosis,
+          new_clinical_snapshot_json:
+            newConsultationSnapshot.clinical_snapshot_json ?? null,
+        }
+      : {}),
   })
 
   if (!newPrescriptionId) {

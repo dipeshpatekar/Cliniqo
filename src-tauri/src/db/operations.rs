@@ -9,8 +9,9 @@ use super::schema::{
     has_genuine_allergy_entries, CatalogueCacheStats, ClinicalData, ClinicalImportBatchInput,
     ClinicalImportBatchRecord, ClinicalImportSummary, ClinicalMedicineRecord, ClinicProfileRecord,
     ConflictStatus, ConsultationRecord, DashboardRecentConsultation, DashboardSummaryRecord,
-    DecryptedOutboxItem, DoctorProfileRecord, EncryptedBillingData, FormularyRecord, InvoiceItem,
-    InvoiceRecord, LocalCatalogueItem, PatientDemographics, PatientRecord, PatientsPageQueryArgs,
+    DecryptedOutboxItem, DoctorProfileRecord, EncryptedBillingData,
+    FinalizedConsultationPrescriptionResult, FormularyRecord, InvoiceItem, InvoiceRecord,
+    LocalCatalogueItem, PatientDemographics, PatientRecord, PatientsPageQueryArgs,
     PatientsPageResult, PrescriptionRecord, SaveCatalogueCacheItemArgs, SaveClinicalMedicineArgs,
     SaveFormularyArgs, SaveInvoiceArgs, StockImportSummary, StockItemInput, StockItemRecord,
     StockSummaryRecord, SyncConflictRecord, SyncFeedChangeItem, SyncOutboxSummary, SyncStateRecord,
@@ -1335,7 +1336,8 @@ impl DbOperations {
     }
 
     /// Inserts or updates a consultation draft with encrypted clinical data.
-    /// Ensures that finalized consultations cannot be silently modified by auto-save.
+    /// Ensures that finalized consultations cannot be silently modified by auto-save
+    /// and that draft IDs cannot silently collide across different patients.
     pub fn upsert_consultation_draft(
         conn: &mut Connection,
         dek: &DatabaseEncryptionKey,
@@ -1348,11 +1350,14 @@ impl DbOperations {
         diagnosis: &str,
         clinical_snapshot_json: Option<&str>,
     ) -> Result<String, DatabaseOpError> {
-        let existing: Option<String> = conn
+        let tx = conn.transaction()?;
+        let patient_keys = Self::resolve_patient_lookup_keys(&tx, clinic_id, patient_id)?;
+
+        let existing: Option<(String, String)> = tx
             .query_row(
-                "SELECT status FROM local_consultations WHERE clinic_id = ?1 AND id = ?2",
+                "SELECT status, patient_id FROM local_consultations WHERE clinic_id = ?1 AND id = ?2",
                 params![clinic_id, consultation_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
 
@@ -1364,14 +1369,19 @@ impl DbOperations {
         let clinical_bytes = serde_json::to_vec(&clinical_data)?;
         let (encrypted_clinical, clinical_nonce) = encrypt_payload(&dek.key, &clinical_bytes)?;
 
-        if let Some(status) = existing {
+        if let Some((status, existing_patient_id)) = existing {
             if status != "DRAFT" {
                 return Err(DatabaseOpError::ConflictResolution(
                     "Cannot modify finalized consultation via draft auto-save".to_string(),
                 ));
             }
+            if !Self::ids_refer_to_same_patient(&patient_keys, &existing_patient_id, patient_id) {
+                return Err(DatabaseOpError::ConflictResolution(
+                    "Consultation draft ID belongs to a different patient".to_string(),
+                ));
+            }
 
-            conn.execute(
+            tx.execute(
                 r#"
                 UPDATE local_consultations
                 SET consultation_date = ?1,
@@ -1384,7 +1394,7 @@ impl DbOperations {
                 params![consultation_date, encrypted_clinical, clinical_nonce, clinic_id, consultation_id],
             )?;
         } else {
-            conn.execute(
+            tx.execute(
                 r#"
                 INSERT INTO local_consultations (
                     id, clinic_id, patient_id, doctor_id, consultation_date, status,
@@ -1403,10 +1413,11 @@ impl DbOperations {
             )?;
         }
 
+        tx.commit()?;
         Ok(consultation_id.to_string())
     }
 
-    /// Updates an existing consultation's clinical details in-place.
+    /// Updates an existing consultation's clinical details in-place atomically.
     pub fn update_consultation(
         conn: &mut Connection,
         dek: &DatabaseEncryptionKey,
@@ -1417,7 +1428,8 @@ impl DbOperations {
         diagnosis: Option<&str>,
         clinical_snapshot_json: Option<&str>,
     ) -> Result<String, DatabaseOpError> {
-        let (existing_date, existing_enc, existing_nonce): (String, Vec<u8>, Vec<u8>) = conn.query_row(
+        let tx = conn.transaction()?;
+        let (existing_date, existing_enc, existing_nonce): (String, Vec<u8>, Vec<u8>) = tx.query_row(
             "SELECT consultation_date, encrypted_clinical_data, nonce FROM local_consultations WHERE clinic_id = ?1 AND id = ?2",
             params![clinic_id, consultation_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -1444,7 +1456,7 @@ impl DbOperations {
 
         let date_to_set = consultation_date.unwrap_or(&existing_date);
 
-        conn.execute(
+        tx.execute(
             r#"
             UPDATE local_consultations
             SET consultation_date = ?1,
@@ -1457,6 +1469,7 @@ impl DbOperations {
             params![date_to_set, encrypted_clinical, clinical_nonce, clinic_id, consultation_id],
         )?;
 
+        tx.commit()?;
         Ok(consultation_id.to_string())
     }
 
@@ -1609,9 +1622,329 @@ impl DbOperations {
         Ok(results)
     }
 
-    /// Inserts a prescription with encrypted medication items and encrypted outbox mutation.
-    pub fn insert_prescription(
-        conn: &mut Connection,
+    fn ids_refer_to_same_patient(
+        canonical_keys: &[String],
+        existing_patient_id: &str,
+        requested_patient_id: &str,
+    ) -> bool {
+        existing_patient_id == requested_patient_id
+            || canonical_keys.iter().any(|k| k == existing_patient_id)
+    }
+
+    /// Parses sequential index from prescription numbers matching `RX-YYYY-NNNN` for a given year.
+    pub fn parse_prescription_sequence(rx_num: &str, year: &str) -> Option<u32> {
+        let parts: Vec<&str> = rx_num.split('-').collect();
+        if parts.len() == 3 && parts[0] == "RX" && parts[1] == year {
+            return parts[2].parse::<u32>().ok();
+        }
+        None
+    }
+
+    /// Allocates and increments a collision-resistant, clinic-scoped prescription number
+    /// (`RX-YYYY-NNNN`) within an active SQLite write transaction.
+    pub fn allocate_next_prescription_number_tx(
+        tx: &rusqlite::Transaction,
+        clinic_id: &str,
+    ) -> Result<String, DatabaseOpError> {
+        let current_year = chrono::Utc::now().format("%Y").to_string();
+        let seq_name = format!("prescription_{}", current_year);
+
+        let counter_seq: u32 = match tx.query_row(
+            "SELECT last_seq FROM local_seq_counters WHERE clinic_id = ?1 AND sequence_name = ?2",
+            params![clinic_id, &seq_name],
+            |row| row.get(0),
+        ) {
+            Ok(seq) => seq,
+            Err(rusqlite::Error::QueryReturnedNoRows) => 0,
+            Err(e) => return Err(DatabaseOpError::Sqlite(e)),
+        };
+
+        let mut max_seq = counter_seq;
+        let prefix = format!("RX-{}-%", current_year);
+        {
+            let mut stmt = tx.prepare(
+                "SELECT prescription_number FROM local_prescriptions WHERE clinic_id = ?1 AND prescription_number LIKE ?2",
+            )?;
+            let rows = stmt.query_map(params![clinic_id, &prefix], |row| row.get::<_, String>(0))?;
+            for r in rows {
+                let num = r?;
+                if let Some(parsed) = Self::parse_prescription_sequence(&num, &current_year) {
+                    if parsed > max_seq {
+                        max_seq = parsed;
+                    }
+                }
+            }
+        }
+
+        let mut next_seq = max_seq + 1;
+        let candidate = loop {
+            let formatted = format!("RX-{}-{:04}", current_year, next_seq);
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM local_prescriptions WHERE clinic_id = ?1 AND prescription_number = ?2)",
+                params![clinic_id, &formatted],
+                |r| r.get(0),
+            )?;
+            if !exists {
+                break formatted;
+            }
+            next_seq += 1;
+        };
+
+        tx.execute(
+            r#"
+            INSERT INTO local_seq_counters (clinic_id, sequence_name, last_seq)
+            VALUES (?1, ?2, ?3)
+            ON CONFLICT(clinic_id, sequence_name) DO UPDATE SET
+                last_seq = MAX(local_seq_counters.last_seq, excluded.last_seq)
+            "#,
+            params![clinic_id, &seq_name, next_seq],
+        )?;
+
+        Ok(candidate)
+    }
+
+    /// Reads the next available sequential prescription number for preview without consuming it.
+    pub fn get_next_prescription_number(
+        conn: &Connection,
+        clinic_id: &str,
+    ) -> Result<String, DatabaseOpError> {
+        let current_year = chrono::Utc::now().format("%Y").to_string();
+        let seq_name = format!("prescription_{}", current_year);
+        let counter_seq: u32 = conn
+            .query_row(
+                "SELECT last_seq FROM local_seq_counters WHERE clinic_id = ?1 AND sequence_name = ?2",
+                params![clinic_id, &seq_name],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+
+        let mut max_seq = counter_seq;
+        let prefix = format!("RX-{}-%", current_year);
+        let mut stmt = conn.prepare(
+            "SELECT prescription_number FROM local_prescriptions WHERE clinic_id = ?1 AND prescription_number LIKE ?2",
+        )?;
+        let rows = stmt.query_map(params![clinic_id, &prefix], |row| row.get::<_, String>(0))?;
+        for r in rows {
+            let num = r?;
+            if let Some(parsed) = Self::parse_prescription_sequence(&num, &current_year) {
+                if parsed > max_seq {
+                    max_seq = parsed;
+                }
+            }
+        }
+        Ok(format!("RX-{}-{:04}", current_year, max_seq + 1))
+    }
+
+    fn insert_finalized_consultation_tx(
+        tx: &rusqlite::Transaction,
+        clinic_id: &str,
+        patient_id: &str,
+        doctor_id: &str,
+        consultation_date: &str,
+        encrypted_clinical: &[u8],
+        clinical_nonce: &[u8],
+    ) -> Result<String, DatabaseOpError> {
+        let fresh_cid = Uuid::new_v4().to_string();
+        tx.execute(
+            r#"
+            INSERT INTO local_consultations (
+                id, clinic_id, patient_id, doctor_id, consultation_date, status,
+                encrypted_clinical_data, nonce, sync_status, local_version
+            ) VALUES (?1, ?2, ?3, ?4, ?5, 'FINALIZED', ?6, ?7, 'LOCAL_ONLY', 1)
+            "#,
+            params![
+                &fresh_cid,
+                clinic_id,
+                patient_id,
+                doctor_id,
+                consultation_date,
+                encrypted_clinical,
+                clinical_nonce,
+            ],
+        )?;
+        Ok(fresh_cid)
+    }
+
+    fn read_consultation_record_in_conn(
+        conn: &Connection,
+        dek: &DatabaseEncryptionKey,
+        clinic_id: &str,
+        consultation_id: &str,
+    ) -> Result<ConsultationRecord, DatabaseOpError> {
+        let (
+            id,
+            server_id,
+            clinic_id,
+            patient_id,
+            doctor_id,
+            consultation_date,
+            status,
+            enc_bytes,
+            nonce,
+            sync_status,
+            server_version,
+            local_version,
+            updated_at,
+        ): (
+            String,
+            Option<String>,
+            String,
+            String,
+            String,
+            String,
+            String,
+            Vec<u8>,
+            Vec<u8>,
+            String,
+            i32,
+            i32,
+            String,
+        ) = conn.query_row(
+            r#"
+            SELECT id, server_id, clinic_id, patient_id, doctor_id, consultation_date,
+                   status, encrypted_clinical_data, nonce, sync_status,
+                   server_version, local_version, updated_at
+            FROM local_consultations
+            WHERE clinic_id = ?1 AND id = ?2
+            LIMIT 1
+            "#,
+            params![clinic_id, consultation_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
+                    row.get(10)?,
+                    row.get(11)?,
+                    row.get(12)?,
+                ))
+            },
+        )?;
+
+        let decrypted_bytes = decrypt_payload(&dek.key, &enc_bytes, &nonce)
+            .map_err(|e| DatabaseOpError::DecryptionFailed(format!("Consultation {id}: {e}")))?;
+        let clinical: ClinicalData = serde_json::from_slice(&decrypted_bytes)?;
+
+        Ok(ConsultationRecord {
+            id,
+            server_id,
+            clinic_id,
+            patient_id,
+            doctor_id,
+            consultation_date,
+            status,
+            chief_complaint: clinical.chief_complaint,
+            diagnosis: clinical.diagnosis,
+            clinical_snapshot_json: clinical.clinical_snapshot_json,
+            sync_status,
+            server_version,
+            local_version,
+            updated_at,
+        })
+    }
+
+    fn read_prescription_record_in_conn(
+        conn: &Connection,
+        dek: &DatabaseEncryptionKey,
+        clinic_id: &str,
+        prescription_id: &str,
+    ) -> Result<PrescriptionRecord, DatabaseOpError> {
+        let (
+            id,
+            server_id,
+            clinic_id,
+            consultation_id,
+            patient_id,
+            doctor_id,
+            prescription_number,
+            revision_number,
+            status,
+            enc_items,
+            nonce,
+            sync_status,
+            server_version,
+            local_version,
+            created_at,
+        ): (
+            String,
+            Option<String>,
+            String,
+            String,
+            String,
+            String,
+            String,
+            i32,
+            String,
+            Vec<u8>,
+            Vec<u8>,
+            String,
+            i32,
+            i32,
+            String,
+        ) = conn.query_row(
+            r#"
+            SELECT id, server_id, clinic_id, consultation_id, patient_id, doctor_id,
+                   prescription_number, revision_number, status, encrypted_items, nonce,
+                   sync_status, server_version, local_version, created_at
+            FROM local_prescriptions
+            WHERE clinic_id = ?1 AND id = ?2
+            LIMIT 1
+            "#,
+            params![clinic_id, prescription_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
+                    row.get(10)?,
+                    row.get(11)?,
+                    row.get(12)?,
+                    row.get(13)?,
+                    row.get(14)?,
+                ))
+            },
+        )?;
+
+        let decrypted_bytes = decrypt_payload(&dek.key, &enc_items, &nonce)
+            .map_err(|e| DatabaseOpError::DecryptionFailed(format!("Prescription {id}: {e}")))?;
+        let items_str = String::from_utf8(decrypted_bytes)
+            .map_err(|e| DatabaseOpError::DecryptionFailed(format!("UTF-8 decode error: {e}")))?;
+
+        Ok(PrescriptionRecord {
+            id,
+            server_id,
+            clinic_id,
+            consultation_id,
+            patient_id,
+            doctor_id,
+            prescription_number,
+            revision_number,
+            status,
+            items_json: Some(items_str),
+            sync_status,
+            server_version,
+            local_version,
+            created_at,
+        })
+    }
+
+    fn insert_prescription_in_tx(
+        tx: &rusqlite::Transaction,
         dek: &DatabaseEncryptionKey,
         clinic_id: &str,
         consultation_id: &str,
@@ -1620,37 +1953,76 @@ impl DbOperations {
         prescription_number: &str,
         items_json: &str,
     ) -> Result<String, DatabaseOpError> {
-        // Idempotency: Prevent duplicate active prescriptions for the same consultation on retry
-        let existing_rx_id: Option<String> = conn
+        let patient_keys = Self::resolve_patient_lookup_keys(tx, clinic_id, patient_id)?;
+
+        // Verify referenced consultation, if present, belongs to the same clinic & patient
+        if let Some(consult_patient_id) = tx
             .query_row(
-                "SELECT id FROM local_prescriptions WHERE clinic_id = ?1 AND consultation_id = ?2 AND status = 'ACTIVE' LIMIT 1",
+                "SELECT patient_id FROM local_consultations WHERE clinic_id = ?1 AND id = ?2 LIMIT 1",
                 params![clinic_id, consultation_id],
-                |row| row.get(0),
+                |r| r.get::<_, String>(0),
             )
-            .optional()?;
-
-        if let Some(existing_id) = existing_rx_id {
-            return Ok(existing_id);
+            .optional()?
+        {
+            if !Self::ids_refer_to_same_patient(&patient_keys, &consult_patient_id, patient_id) {
+                return Err(DatabaseOpError::ConflictResolution(format!(
+                    "Consultation '{consultation_id}' belongs to a different patient"
+                )));
+            }
         }
 
-        // Idempotency: Prevent duplicate prescriptions with identical prescription number in the same clinic
-        let existing_by_number: Option<String> = conn
+        let trimmed_number = prescription_number.trim();
+        let is_auto_number = trimmed_number.is_empty() || trimmed_number.eq_ignore_ascii_case("AUTO");
+
+        // Idempotency by (clinic_id, consultation_id) when retry matches exact clinic + patient + number
+        if let Some((existing_id, existing_patient_id, existing_rx_num)) = tx
             .query_row(
-                "SELECT id FROM local_prescriptions WHERE clinic_id = ?1 AND prescription_number = ?2 LIMIT 1",
-                params![clinic_id, prescription_number],
-                |row| row.get(0),
+                "SELECT id, patient_id, prescription_number FROM local_prescriptions WHERE clinic_id = ?1 AND consultation_id = ?2 AND status = 'ACTIVE' LIMIT 1",
+                params![clinic_id, consultation_id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
             )
-            .optional()?;
-
-        if let Some(existing_id) = existing_by_number {
+            .optional()?
+        {
+            if !Self::ids_refer_to_same_patient(&patient_keys, &existing_patient_id, patient_id) {
+                return Err(DatabaseOpError::ConflictResolution(format!(
+                    "Consultation '{consultation_id}' already has an active prescription for a different patient"
+                )));
+            }
+            if !is_auto_number && existing_rx_num != trimmed_number {
+                return Err(DatabaseOpError::ConflictResolution(format!(
+                    "Consultation '{consultation_id}' already finalized under prescription '{existing_rx_num}', cannot reassign to '{trimmed_number}'"
+                )));
+            }
             return Ok(existing_id);
         }
+
+        let effective_rx_number = if is_auto_number {
+            Self::allocate_next_prescription_number_tx(tx, clinic_id)?
+        } else {
+            // Strict identity verification: NEVER return an existing prescription ID if
+            // clinic_id + consultation_id + patient_id do not ALL match!
+            if let Some((existing_id, existing_consult_id, existing_patient_id)) = tx
+                .query_row(
+                    "SELECT id, consultation_id, patient_id FROM local_prescriptions WHERE clinic_id = ?1 AND prescription_number = ?2 LIMIT 1",
+                    params![clinic_id, trimmed_number],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+                )
+                .optional()?
+            {
+                if existing_consult_id == consultation_id
+                    && Self::ids_refer_to_same_patient(&patient_keys, &existing_patient_id, patient_id)
+                {
+                    return Ok(existing_id);
+                }
+                return Err(DatabaseOpError::ConflictResolution(format!(
+                    "Duplicate prescription number '{trimmed_number}' already exists for a different consultation or patient"
+                )));
+            }
+            trimmed_number.to_string()
+        };
 
         let prescription_id = Uuid::new_v4().to_string();
-
         let (encrypted_items, nonce) = encrypt_payload(&dek.key, items_json.as_bytes())?;
-
-        let tx = conn.transaction()?;
 
         tx.execute(
             r#"
@@ -1675,14 +2047,296 @@ impl DbOperations {
                 consultation_id,
                 patient_id,
                 doctor_id,
-                prescription_number,
+                effective_rx_number,
                 encrypted_items,
                 nonce,
             ],
         )?;
 
+        Ok(prescription_id)
+    }
+
+    /// Inserts a prescription with encrypted medication items and marks its consultation FINALIZED atomically.
+    pub fn insert_prescription(
+        conn: &mut Connection,
+        dek: &DatabaseEncryptionKey,
+        clinic_id: &str,
+        consultation_id: &str,
+        patient_id: &str,
+        doctor_id: &str,
+        prescription_number: &str,
+        items_json: &str,
+    ) -> Result<String, DatabaseOpError> {
+        let tx = conn.transaction()?;
+        let prescription_id = Self::insert_prescription_in_tx(
+            &tx,
+            dek,
+            clinic_id,
+            consultation_id,
+            patient_id,
+            doctor_id,
+            prescription_number,
+            items_json,
+        )?;
         tx.commit()?;
         Ok(prescription_id)
+    }
+
+    /// Atomically finalizes a consultation snapshot and creates or updates its linked active
+    /// prescription inside a single SQLite transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub fn finalize_consultation_with_prescription(
+        conn: &mut Connection,
+        dek: &DatabaseEncryptionKey,
+        clinic_id: &str,
+        patient_id: &str,
+        doctor_id: &str,
+        draft_consultation_id: Option<&str>,
+        consultation_date: &str,
+        chief_complaint: &str,
+        diagnosis: &str,
+        clinical_snapshot_json: Option<&str>,
+        prescription_number: Option<&str>,
+        items_json: &str,
+        active_prescription_id: Option<&str>,
+        client_mutation_id: Option<&str>,
+    ) -> Result<FinalizedConsultationPrescriptionResult, DatabaseOpError> {
+        if clinic_id.trim().is_empty() || patient_id.trim().is_empty() || doctor_id.trim().is_empty() {
+            return Err(DatabaseOpError::ConflictResolution(
+                "clinic_id, patient_id, and doctor_id are required for prescription finalization".to_string(),
+            ));
+        }
+        let parsed_items: serde_json::Value = serde_json::from_str(items_json)
+            .map_err(|e| DatabaseOpError::ConflictResolution(format!("Invalid items JSON: {e}")))?;
+        if !parsed_items.is_array() {
+            return Err(DatabaseOpError::ConflictResolution(
+                "Prescription items must be a JSON array".to_string(),
+            ));
+        }
+
+        let tx = conn.transaction()?;
+        let patient_keys = Self::resolve_patient_lookup_keys(&tx, clinic_id, patient_id)?;
+
+        // Idempotent retry lookup for this exact finalization mutation
+        let idem_key = client_mutation_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|k| format!("rx_fin:{k}"));
+
+        if let Some(ref key) = idem_key {
+            if let Some((saved_rx_id, saved_consult_id)) = tx
+                .query_row(
+                    "SELECT entity_id, patient_code FROM local_mutation_idempotency WHERE clinic_id = ?1 AND idempotency_key = ?2",
+                    params![clinic_id, key],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()?
+            {
+                let rx_exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM local_prescriptions WHERE clinic_id = ?1 AND id = ?2)",
+                    params![clinic_id, &saved_rx_id],
+                    |r| r.get(0),
+                )?;
+                let c_exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM local_consultations WHERE clinic_id = ?1 AND id = ?2)",
+                    params![clinic_id, &saved_consult_id],
+                    |r| r.get(0),
+                )?;
+                if rx_exists && c_exists {
+                    let consultation = Self::read_consultation_record_in_conn(&tx, dek, clinic_id, &saved_consult_id)?;
+                    let prescription = Self::read_prescription_record_in_conn(&tx, dek, clinic_id, &saved_rx_id)?;
+                    tx.commit()?;
+                    return Ok(FinalizedConsultationPrescriptionResult {
+                        consultation,
+                        prescription,
+                    });
+                }
+            }
+        }
+
+        let clinical_data = ClinicalData {
+            chief_complaint: chief_complaint.to_string(),
+            diagnosis: diagnosis.to_string(),
+            clinical_snapshot_json: clinical_snapshot_json.map(|s| s.to_string()),
+        };
+        let clinical_bytes = serde_json::to_vec(&clinical_data)?;
+        let (encrypted_clinical, clinical_nonce) = encrypt_payload(&dek.key, &clinical_bytes)?;
+
+        let (final_consultation_id, final_prescription_id) = if let Some(rx_id) = active_prescription_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            // Updating an already-finalized active prescription from the same consultation session atomically
+            let (rx_consult_id, rx_patient_id, rx_status): (String, String, String) = tx
+                .query_row(
+                    "SELECT consultation_id, patient_id, status FROM local_prescriptions WHERE clinic_id = ?1 AND id = ?2",
+                    params![clinic_id, rx_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?
+                .ok_or_else(|| {
+                    DatabaseOpError::ConflictResolution(format!("Active prescription '{rx_id}' not found in clinic"))
+                })?;
+
+            if rx_status != "ACTIVE" {
+                return Err(DatabaseOpError::ConflictResolution(format!(
+                    "Cannot overwrite non-active prescription '{rx_id}' (status: {rx_status})"
+                )));
+            }
+            if !Self::ids_refer_to_same_patient(&patient_keys, &rx_patient_id, patient_id) {
+                return Err(DatabaseOpError::ConflictResolution(format!(
+                    "Prescription '{rx_id}' belongs to a different patient"
+                )));
+            }
+            if let Some(expected_cid) = draft_consultation_id.map(str::trim).filter(|s| !s.is_empty()) {
+                if expected_cid != rx_consult_id {
+                    return Err(DatabaseOpError::ConflictResolution(format!(
+                        "Prescription '{rx_id}' consultation link mismatch"
+                    )));
+                }
+            }
+
+            let updated_c = tx.execute(
+                r#"
+                UPDATE local_consultations
+                SET consultation_date = ?1,
+                    encrypted_clinical_data = ?2,
+                    nonce = ?3,
+                    status = 'FINALIZED',
+                    updated_at = CURRENT_TIMESTAMP,
+                    local_version = local_version + 1
+                WHERE clinic_id = ?4 AND id = ?5
+                "#,
+                params![consultation_date, encrypted_clinical, clinical_nonce, clinic_id, &rx_consult_id],
+            )?;
+            if updated_c != 1 {
+                return Err(DatabaseOpError::ConflictResolution(format!(
+                    "Linked consultation '{rx_consult_id}' not found in clinic"
+                )));
+            }
+
+            let (encrypted_items, rx_nonce) = encrypt_payload(&dek.key, items_json.as_bytes())?;
+            let updated_rx = tx.execute(
+                r#"
+                UPDATE local_prescriptions
+                SET encrypted_items = ?1,
+                    nonce = ?2,
+                    updated_at = CURRENT_TIMESTAMP,
+                    local_version = local_version + 1
+                WHERE clinic_id = ?3 AND id = ?4 AND status = 'ACTIVE'
+                "#,
+                params![encrypted_items, rx_nonce, clinic_id, rx_id],
+            )?;
+            if updated_rx != 1 {
+                return Err(DatabaseOpError::ConflictResolution(format!(
+                    "Failed to update active prescription '{rx_id}' atomically"
+                )));
+            }
+
+            (rx_consult_id, rx_id.to_string())
+        } else {
+            // New finalization: resolve/create consultation as FINALIZED, then insert prescription in SAME tx
+            let target_consultation_id = if let Some(candidate_cid) = draft_consultation_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if let Some((existing_status, existing_patient_id)) = tx
+                    .query_row(
+                        "SELECT status, patient_id FROM local_consultations WHERE clinic_id = ?1 AND id = ?2",
+                        params![clinic_id, candidate_cid],
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                    )
+                    .optional()?
+                {
+                    if !Self::ids_refer_to_same_patient(&patient_keys, &existing_patient_id, patient_id) {
+                        return Err(DatabaseOpError::ConflictResolution(format!(
+                            "Consultation '{candidate_cid}' belongs to a different patient"
+                        )));
+                    }
+                    if existing_status == "DRAFT" {
+                        tx.execute(
+                            r#"
+                            UPDATE local_consultations
+                            SET consultation_date = ?1,
+                                encrypted_clinical_data = ?2,
+                                nonce = ?3,
+                                status = 'FINALIZED',
+                                updated_at = CURRENT_TIMESTAMP,
+                                local_version = local_version + 1
+                            WHERE clinic_id = ?4 AND id = ?5 AND status = 'DRAFT'
+                            "#,
+                            params![consultation_date, encrypted_clinical, clinical_nonce, clinic_id, candidate_cid],
+                        )?;
+                        candidate_cid.to_string()
+                    } else {
+                        // Never overwrite an already-finalized consultation when creating a new prescription!
+                        Self::insert_finalized_consultation_tx(
+                            &tx,
+                            clinic_id,
+                            patient_id,
+                            doctor_id,
+                            consultation_date,
+                            &encrypted_clinical,
+                            &clinical_nonce,
+                        )?
+                    }
+                } else {
+                    Self::insert_finalized_consultation_tx(
+                        &tx,
+                        clinic_id,
+                        patient_id,
+                        doctor_id,
+                        consultation_date,
+                        &encrypted_clinical,
+                        &clinical_nonce,
+                    )?
+                }
+            } else {
+                Self::insert_finalized_consultation_tx(
+                    &tx,
+                    clinic_id,
+                    patient_id,
+                    doctor_id,
+                    consultation_date,
+                    &encrypted_clinical,
+                    &clinical_nonce,
+                )?
+            };
+
+            let requested_rx_number = prescription_number.unwrap_or("AUTO");
+            let rx_id = Self::insert_prescription_in_tx(
+                &tx,
+                dek,
+                clinic_id,
+                &target_consultation_id,
+                patient_id,
+                doctor_id,
+                requested_rx_number,
+                items_json,
+            )?;
+
+            (target_consultation_id, rx_id)
+        };
+
+        if let Some(ref key) = idem_key {
+            tx.execute(
+                r#"
+                INSERT OR IGNORE INTO local_mutation_idempotency (clinic_id, idempotency_key, entity_id, patient_code)
+                VALUES (?1, ?2, ?3, ?4)
+                "#,
+                params![clinic_id, key, &final_prescription_id, &final_consultation_id],
+            )?;
+        }
+
+        // Read back decrypted records before committing so unreadable/corrupt encryption aborts cleanly
+        let consultation = Self::read_consultation_record_in_conn(&tx, dek, clinic_id, &final_consultation_id)?;
+        let prescription = Self::read_prescription_record_in_conn(&tx, dek, clinic_id, &final_prescription_id)?;
+
+        tx.commit()?;
+        Ok(FinalizedConsultationPrescriptionResult {
+            consultation,
+            prescription,
+        })
     }
 
     /// Updates an active prescription's medication items in-place without creating a new revision.
@@ -1832,9 +2486,38 @@ impl DbOperations {
     }
 
     /// Appends an immutable revision to an active prescription.
-    /// Preserves existing prescription records, creates a new immutable revision row
-    /// with an incremented revision_number and local_version, and records an outbox mutation.
+    /// Preserves existing prescription records and creates a new immutable revision row
+    /// with an incremented revision_number and local_version.
+    #[allow(clippy::too_many_arguments)]
     pub fn revise_prescription(
+        conn: &mut Connection,
+        dek: &DatabaseEncryptionKey,
+        clinic_id: &str,
+        prescription_id: &str,
+        expected_revision_number: i32,
+        items_json: &str,
+        reason_for_revision: &str,
+        verified_doctor_id: &str,
+        new_consultation_id: Option<&str>,
+    ) -> Result<String, DatabaseOpError> {
+        Self::revise_prescription_with_snapshot(
+            conn,
+            dek,
+            clinic_id,
+            prescription_id,
+            expected_revision_number,
+            items_json,
+            reason_for_revision,
+            verified_doctor_id,
+            new_consultation_id,
+            None,
+        )
+    }
+
+    /// Atomically appends an immutable revision to an active prescription, optionally creating
+    /// its associated finalized consultation snapshot directly as `FINALIZED` (never `DRAFT`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn revise_prescription_with_snapshot(
         conn: &mut Connection,
         dek: &DatabaseEncryptionKey,
         clinic_id: &str,
@@ -1844,6 +2527,7 @@ impl DbOperations {
         _reason_for_revision: &str,
         verified_doctor_id: &str,
         new_consultation_id: Option<&str>,
+        new_consultation_snapshot: Option<(&str, &str, &str, Option<&str>)>,
     ) -> Result<String, DatabaseOpError> {
         // Validate items JSON format and at least 1 item
         let parsed_items: serde_json::Value = serde_json::from_str(items_json)
@@ -1953,7 +2637,48 @@ impl DbOperations {
             )));
         }
 
-        let target_consultation_id = new_consultation_id.unwrap_or(&consultation_id);
+        let target_consultation_id: String = if let Some((c_date, complaint, diag, snap_json)) = new_consultation_snapshot {
+            let clinical_data = ClinicalData {
+                chief_complaint: complaint.to_string(),
+                diagnosis: diag.to_string(),
+                clinical_snapshot_json: snap_json.map(|s| s.to_string()),
+            };
+            let clinical_bytes = serde_json::to_vec(&clinical_data)?;
+            let (enc_c, nonce_c) = encrypt_payload(&dek.key, &clinical_bytes)?;
+            Self::insert_finalized_consultation_tx(
+                &tx,
+                clinic_id,
+                &patient_id,
+                verified_doctor_id,
+                c_date,
+                &enc_c,
+                &nonce_c,
+            )?
+        } else if let Some(cid) = new_consultation_id {
+            // Ensure an explicitly provided revision consultation belongs to the same patient and is FINALIZED
+            let patient_keys = Self::resolve_patient_lookup_keys(&tx, clinic_id, &patient_id)?;
+            if let Some(existing_pat) = tx
+                .query_row(
+                    "SELECT patient_id FROM local_consultations WHERE clinic_id = ?1 AND id = ?2 LIMIT 1",
+                    params![clinic_id, cid],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+            {
+                if !Self::ids_refer_to_same_patient(&patient_keys, &existing_pat, &patient_id) {
+                    return Err(DatabaseOpError::ConflictResolution(format!(
+                        "Revision consultation '{cid}' belongs to a different patient"
+                    )));
+                }
+                tx.execute(
+                    "UPDATE local_consultations SET status = 'FINALIZED', updated_at = CURRENT_TIMESTAMP WHERE clinic_id = ?1 AND id = ?2",
+                    params![clinic_id, cid],
+                )?;
+            }
+            cid.to_string()
+        } else {
+            consultation_id
+        };
 
         // 2. Insert new immutable revision row with ACTIVE status
         tx.execute(
@@ -11242,5 +11967,669 @@ mod tests {
 
         drop(conn);
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_p0_prescription_identity_uniqueness_and_collision_rejection() {
+        let (mut conn, dek) = setup_test_db();
+        let clinic = "clinic_p0_identity";
+        let doctor = "doc_p0";
+
+        let pat_a = DbOperations::insert_patient(
+            &mut conn,
+            &dek,
+            clinic,
+            "P-ID-A",
+            "Patient Alpha",
+            "9800000001",
+            "Female",
+            None,
+            30,
+            &["Penicillin".to_string()],
+            &["Asthma".to_string()],
+            None,
+        )
+        .unwrap();
+
+        let pat_b = DbOperations::insert_patient(
+            &mut conn,
+            &dek,
+            clinic,
+            "P-ID-B",
+            "Patient Beta",
+            "9800000002",
+            "Male",
+            None,
+            45,
+            &["Sulfa".to_string()],
+            &["Diabetes".to_string()],
+            None,
+        )
+        .unwrap();
+
+        // Scenario 1: Two consultations created within the same timestamp window get distinct RX numbers
+        let same_ts = "2026-11-28T10:15";
+        let fin_a = DbOperations::finalize_consultation_with_prescription(
+            &mut conn,
+            &dek,
+            clinic,
+            &pat_a,
+            doctor,
+            None,
+            same_ts,
+            "Fever",
+            "Viral Fever",
+            Some(r#"{"vitals":{"temperature":"101"}}"#),
+            None,
+            r#"[{"id":1,"name":"Paracetamol","formulation":"Tablet","dose":"500 mg"}]"#,
+            None,
+            Some("mut-same-ts-a"),
+        )
+        .unwrap();
+
+        let fin_b = DbOperations::finalize_consultation_with_prescription(
+            &mut conn,
+            &dek,
+            clinic,
+            &pat_b,
+            doctor,
+            None,
+            same_ts,
+            "Cough",
+            "Acute Bronchitis",
+            Some(r#"{"vitals":{"spo2":"97"}}"#),
+            None,
+            r#"[{"id":1,"name":"Azithromycin","formulation":"Tablet","dose":"500 mg"}]"#,
+            None,
+            Some("mut-same-ts-b"),
+        )
+        .unwrap();
+
+        assert_ne!(
+            fin_a.prescription.prescription_number,
+            fin_b.prescription.prescription_number,
+            "Sequential allocator must generate distinct RX numbers even in the same timestamp window"
+        );
+        assert_ne!(fin_a.prescription.id, fin_b.prescription.id);
+        assert_ne!(fin_a.consultation.id, fin_b.consultation.id);
+
+        // Scenario 2: Duplicate explicit RX number across different patients MUST error (never return Patient A's ID!)
+        let c_b2 = DbOperations::insert_consultation(
+            &mut conn,
+            &dek,
+            clinic,
+            &pat_b,
+            doctor,
+            "2026-11-28T10:20",
+            "Headache",
+            "Migraine",
+            None,
+        )
+        .unwrap();
+
+        let dup_other_patient = DbOperations::insert_prescription(
+            &mut conn,
+            &dek,
+            clinic,
+            &c_b2,
+            &pat_b,
+            doctor,
+            &fin_a.prescription.prescription_number,
+            r#"[{"id":1,"name":"Sumatriptan","formulation":"Tablet"}]"#,
+        );
+        assert!(
+            dup_other_patient.is_err(),
+            "Duplicate RX number belonging to Patient A MUST NEVER return Patient A's ID to Patient B"
+        );
+
+        // Scenario 3: Duplicate RX number within SAME patient but different consultation MUST error
+        let c_a2 = DbOperations::insert_consultation(
+            &mut conn,
+            &dek,
+            clinic,
+            &pat_a,
+            doctor,
+            "2026-11-28T10:25",
+            "Back pain",
+            "Lumbar strain",
+            None,
+        )
+        .unwrap();
+
+        let dup_same_patient_other_consult = DbOperations::insert_prescription(
+            &mut conn,
+            &dek,
+            clinic,
+            &c_a2,
+            &pat_a,
+            doctor,
+            &fin_a.prescription.prescription_number,
+            r#"[{"id":1,"name":"Ibuprofen","formulation":"Tablet"}]"#,
+        );
+        assert!(
+            dup_same_patient_other_consult.is_err(),
+            "Duplicate RX number within the same patient but another consultation MUST be rejected"
+        );
+
+        // SQLite trigger also rejects duplicate (clinic_id, prescription_number, revision_number) directly at engine level
+        let raw_dup = conn.execute(
+            r#"
+            INSERT INTO local_prescriptions (
+                id, clinic_id, consultation_id, patient_id, doctor_id,
+                prescription_number, revision_number, status, encrypted_items, nonce, sync_status, local_version
+            ) VALUES ('rx_raw_dup', ?1, ?2, ?3, ?4, ?5, 1, 'ACTIVE', X'00', X'00', 'LOCAL_ONLY', 1)
+            "#,
+            params![clinic, &c_b2, &pat_b, doctor, &fin_a.prescription.prescription_number],
+        );
+        assert!(raw_dup.is_err(), "SQLite schema trigger/index must block duplicate (clinic_id, prescription_number, revision_number)");
+    }
+
+    #[test]
+    fn test_p0_atomic_finalization_retry_restart_persistence_and_field_by_field_parity() {
+        let temp_dir = std::env::temp_dir().join(format!("cliniqo_p0_restart_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let db_path = temp_dir.join("p0_integrity.db");
+        let dek = DatabaseEncryptionKey::new([0x77u8; 32]);
+
+        let clinic = "clinic_p0_full";
+        let doctor = "doc_p0_full";
+
+        // Exact snapshot structures to compare field-by-field before close vs after reopen
+        let expected_snapshot_a = serde_json::json!({
+            "vitals": {
+                "systolic": "132",
+                "diastolic": "84",
+                "heartRate": "78",
+                "spo2": "98",
+                "temperature": "100.4",
+                "height": "172",
+                "weight": "74"
+            },
+            "time": "10:15 AM",
+            "consultationTime": "10:15 AM",
+            "consultationDate": "2026-11-28",
+            "symptomDuration": "3 days",
+            "followUpDate": "2026-12-03",
+            "followUpInstructions": "Complete full antibiotic course and hydrate well.",
+            "allergies": ["Penicillin"],
+            "conditions": ["Hypertension", "Type 2 Diabetes"]
+        });
+        let expected_items_a = serde_json::json!([
+            {
+                "id": 1,
+                "formulation": "Tablet",
+                "name": "Azithromycin",
+                "strength": "500 mg",
+                "dose": "1 Tab",
+                "frequency": "1-0-0",
+                "duration": "5 Days",
+                "food": "After Food",
+                "directions": "Take with full glass of water"
+            },
+            {
+                "id": 2,
+                "formulation": "Syrup",
+                "name": "Ambroxol",
+                "strength": "30 mg/5 mL",
+                "dose": "10 mL",
+                "frequency": "1-0-1",
+                "duration": "5 Days",
+                "food": "After Meals",
+                "directions": "Shake bottle well"
+            }
+        ]);
+
+        let expected_snapshot_b = serde_json::json!({
+            "vitals": {
+                "systolic": "116",
+                "diastolic": "74",
+                "heartRate": "68",
+                "spo2": "99",
+                "temperature": "98.6",
+                "height": "160",
+                "weight": "55"
+            },
+            "time": "10:20 AM",
+            "consultationTime": "10:20 AM",
+            "consultationDate": "2026-11-28",
+            "symptomDuration": "1 day",
+            "followUpDate": "2026-12-01",
+            "followUpInstructions": "Avoid bright screens and rest.",
+            "allergies": ["Sulfa drugs"],
+            "conditions": ["Migraine"]
+        });
+        let expected_items_b = serde_json::json!([
+            {
+                "id": 1,
+                "formulation": "Tablet",
+                "name": "Naproxen",
+                "strength": "500 mg",
+                "dose": "1 Tab",
+                "frequency": "SOS",
+                "duration": "3 Days",
+                "food": "After Food",
+                "directions": "Max 2 tablets in 24 hours"
+            }
+        ]);
+
+        let (pat_a, pat_b, committed_a_rx_num, committed_a_rx_id, committed_a_c_id, committed_a2_rx_id, committed_b_rx_id);
+        {
+            let mut conn = Connection::open(&db_path).unwrap();
+            MigrationRunner::run_migrations(&mut conn, &dek).unwrap();
+
+            pat_a = DbOperations::insert_patient(
+                &mut conn,
+                &dek,
+                clinic,
+                "P-201",
+                "Aarav Sharma",
+                "9811100001",
+                "Male",
+                None,
+                42,
+                &["Penicillin".to_string()],
+                &["Hypertension".to_string(), "Type 2 Diabetes".to_string()],
+                None,
+            )
+            .unwrap();
+
+            pat_b = DbOperations::insert_patient(
+                &mut conn,
+                &dek,
+                clinic,
+                "P-202",
+                "Meera Nair",
+                "9811100002",
+                "Female",
+                None,
+                29,
+                &["Sulfa drugs".to_string()],
+                &["Migraine".to_string()],
+                None,
+            )
+            .unwrap();
+
+            // Scenario 4: Transaction failure recovery + idempotent retry
+            let invalid_err = DbOperations::finalize_consultation_with_prescription(
+                &mut conn,
+                &dek,
+                clinic,
+                &pat_a,
+                doctor,
+                Some("draft-fail-first"),
+                "2026-11-28T10:15",
+                "Productive cough",
+                "Acute bronchitis",
+                Some(&expected_snapshot_a.to_string()),
+                None,
+                "NOT_VALID_JSON_ARRAY",
+                None,
+                Some("mut-retry-1"),
+            );
+            assert!(invalid_err.is_err(), "Invalid prescription payload must abort atomically");
+            let partial_rxs = DbOperations::get_prescriptions(&conn, &dek, clinic, Some(&pat_a)).unwrap();
+            let partial_consults = DbOperations::get_consultations(&conn, &dek, clinic, Some(&pat_a)).unwrap();
+            assert_eq!(partial_rxs.len(), 0);
+            assert_eq!(partial_consults.len(), 0, "Failed finalization must not leave dangling consultation row");
+
+            // Create draft then finalize atomically
+            let draft_id = format!("c-draft-{pat_a}-initial");
+            DbOperations::upsert_consultation_draft(
+                &mut conn,
+                &dek,
+                clinic,
+                &draft_id,
+                &pat_a,
+                doctor,
+                "2026-11-28T10:10",
+                "Draft complaint",
+                "Draft diagnosis",
+                Some(r#"{"vitals":{"temperature":"99.0"}}"#),
+            )
+            .unwrap();
+
+            let res_a = DbOperations::finalize_consultation_with_prescription(
+                &mut conn,
+                &dek,
+                clinic,
+                &pat_a,
+                doctor,
+                Some(&draft_id),
+                "2026-11-28T10:15",
+                "Productive cough and fever",
+                "Acute Bronchitis",
+                Some(&expected_snapshot_a.to_string()),
+                None,
+                &expected_items_a.to_string(),
+                None,
+                Some("mut-finalize-a"),
+            )
+            .unwrap();
+
+            // Retry same client_mutation_id -> idempotent, zero duplicates
+            let res_a_retry = DbOperations::finalize_consultation_with_prescription(
+                &mut conn,
+                &dek,
+                clinic,
+                &pat_a,
+                doctor,
+                Some(&draft_id),
+                "2026-11-28T10:15",
+                "Productive cough and fever",
+                "Acute Bronchitis",
+                Some(&expected_snapshot_a.to_string()),
+                None,
+                &expected_items_a.to_string(),
+                None,
+                Some("mut-finalize-a"),
+            )
+            .unwrap();
+            assert_eq!(res_a.prescription.id, res_a_retry.prescription.id);
+            assert_eq!(res_a.consultation.id, res_a_retry.consultation.id);
+
+            // Scenario 5: Draft autosave race cannot overwrite FINALIZED consultation
+            let autosave_race_err = DbOperations::upsert_consultation_draft(
+                &mut conn,
+                &dek,
+                clinic,
+                &res_a.consultation.id,
+                &pat_a,
+                doctor,
+                "2026-11-28T11:59",
+                "STALE AUTOSAVE OVERWRITE",
+                "STALE DIAGNOSIS",
+                None,
+            );
+            assert!(autosave_race_err.is_err(), "Draft autosave MUST NEVER overwrite a FINALIZED consultation");
+
+            // Scenario 9: Multiple prescriptions for SAME patient (separate consultations, distinct data)
+            let res_a2 = DbOperations::finalize_consultation_with_prescription(
+                &mut conn,
+                &dek,
+                clinic,
+                &pat_a,
+                doctor,
+                None,
+                "2026-11-28T16:30",
+                "Follow-up gastritis",
+                "GERD",
+                Some(r#"{"vitals":{"systolic":"124","diastolic":"78","heartRate":"70","spo2":"99","temperature":"98.4","height":"172","weight":"73"},"time":"04:30 PM","consultationTime":"04:30 PM","consultationDate":"2026-11-28","symptomDuration":"2 days","followUpDate":"2026-12-08","followUpInstructions":"Take before breakfast","allergies":["Penicillin"],"conditions":["Hypertension","Type 2 Diabetes","GERD"]}"#),
+                None,
+                r#"[{"id":1,"formulation":"Capsule","name":"Pantoprazole","strength":"40 mg","dose":"1 Cap","frequency":"1-0-0","duration":"14 Days","food":"Before Breakfast","directions":"Swallow whole"}]"#,
+                None,
+                Some("mut-finalize-a2"),
+            )
+            .unwrap();
+            assert_ne!(res_a.prescription.prescription_number, res_a2.prescription.prescription_number);
+
+            // Scenario 8: Patient B completely isolated clinical data
+            let res_b = DbOperations::finalize_consultation_with_prescription(
+                &mut conn,
+                &dek,
+                clinic,
+                &pat_b,
+                doctor,
+                None,
+                "2026-11-28T10:20",
+                "Throbbing unilateral headache",
+                "Acute Migraine",
+                Some(&expected_snapshot_b.to_string()),
+                None,
+                &expected_items_b.to_string(),
+                None,
+                Some("mut-finalize-b"),
+            )
+            .unwrap();
+
+            // Scenario 10: Prescription revision with full snapshot creates FINALIZED consultation cleanly (ZERO DRAFT rows)
+            let rev2_id = DbOperations::revise_prescription_with_snapshot(
+                &mut conn,
+                &dek,
+                clinic,
+                &res_b.prescription.id,
+                1,
+                r#"[{"id":1,"formulation":"Tablet","name":"Sumatriptan","strength":"50 mg","dose":"1 Tab","frequency":"SOS","duration":"5 Days","food":"Anytime","directions":"Take at headache onset"}]"#,
+                "Switched to triptan",
+                doctor,
+                None,
+                Some((
+                    "2026-11-28T11:00",
+                    "Persistent migraine aura",
+                    "Migraine with aura",
+                    Some(r#"{"vitals":{"systolic":"118","diastolic":"76","heartRate":"72","spo2":"99","temperature":"98.5","height":"160","weight":"55"},"time":"11:00 AM","consultationTime":"11:00 AM","consultationDate":"2026-11-28","symptomDuration":"2 days","followUpDate":"2026-12-02","followUpInstructions":"Keep migraine diary","allergies":["Sulfa drugs"],"conditions":["Migraine"]}"#),
+                )),
+            )
+            .unwrap();
+            assert_ne!(rev2_id, res_b.prescription.id);
+
+            committed_a_rx_num = res_a.prescription.prescription_number;
+            committed_a_rx_id = res_a.prescription.id;
+            committed_a_c_id = res_a.consultation.id;
+            committed_a2_rx_id = res_a2.prescription.id;
+            committed_b_rx_id = rev2_id;
+        }
+
+        // Scenarios 6 & 7: Close and reopen SQLite DB on disk, compare serialized fields against DB readback
+        {
+            let conn_reopened = Connection::open(&db_path).unwrap();
+
+            // Verify ZERO DRAFT consultations exist anywhere after finalization + revision
+            let draft_count: i64 = conn_reopened
+                .query_row(
+                    "SELECT COUNT(*) FROM local_consultations WHERE clinic_id = ?1 AND status = 'DRAFT'",
+                    params![clinic],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(draft_count, 0, "Revision and finalization must leave 0 dangling DRAFT consultations");
+
+            let rxs_a = DbOperations::get_prescriptions(&conn_reopened, &dek, clinic, Some(&pat_a)).unwrap();
+            let consults_a = DbOperations::get_consultations(&conn_reopened, &dek, clinic, Some(&pat_a)).unwrap();
+            assert_eq!(rxs_a.len(), 2);
+            assert_eq!(consults_a.len(), 2);
+
+            let rx_a1 = rxs_a.iter().find(|r| r.id == committed_a_rx_id).unwrap();
+            let c_a1 = consults_a.iter().find(|c| c.id == rx_a1.consultation_id).unwrap();
+            assert_eq!(c_a1.id, committed_a_c_id);
+            assert_eq!(c_a1.status, "FINALIZED");
+            assert_eq!(rx_a1.prescription_number, committed_a_rx_num);
+            assert_eq!(c_a1.chief_complaint, "Productive cough and fever");
+            assert_eq!(c_a1.diagnosis, "Acute Bronchitis");
+
+            // Field-by-field JSON comparison on items_json and clinical_snapshot_json
+            let actual_items_a: serde_json::Value = serde_json::from_str(rx_a1.items_json.as_deref().unwrap()).unwrap();
+            assert_eq!(actual_items_a, expected_items_a);
+
+            let actual_snap_a: serde_json::Value = serde_json::from_str(c_a1.clinical_snapshot_json.as_deref().unwrap()).unwrap();
+            assert_eq!(actual_snap_a, expected_snapshot_a);
+
+            // Second prescription for same Patient A remains independent
+            let rx_a2 = rxs_a.iter().find(|r| r.id == committed_a2_rx_id).unwrap();
+            let c_a2 = consults_a.iter().find(|c| c.id == rx_a2.consultation_id).unwrap();
+            assert_eq!(c_a2.diagnosis, "GERD");
+            assert_ne!(rx_a2.consultation_id, rx_a1.consultation_id);
+
+            // Patient B historical prescriptions remain isolated from Patient A (both Rev 1 SUPERSEDED & Rev 2 ACTIVE)
+            let rxs_b = DbOperations::get_prescriptions(&conn_reopened, &dek, clinic, Some(&pat_b)).unwrap();
+            let consults_b = DbOperations::get_consultations(&conn_reopened, &dek, clinic, Some(&pat_b)).unwrap();
+            assert_eq!(rxs_b.len(), 2);
+            let rx_b_rev2 = rxs_b.iter().find(|r| r.id == committed_b_rx_id).unwrap();
+            let rx_b_rev1 = rxs_b.iter().find(|r| r.revision_number == 1).unwrap();
+            assert_eq!(rx_b_rev2.status, "ACTIVE");
+            assert_eq!(rx_b_rev1.status, "SUPERSEDED");
+            assert_ne!(rx_b_rev2.consultation_id, rx_b_rev1.consultation_id);
+
+            let c_b_rev1 = consults_b.iter().find(|c| c.id == rx_b_rev1.consultation_id).unwrap();
+            let actual_snap_b1: serde_json::Value = serde_json::from_str(c_b_rev1.clinical_snapshot_json.as_deref().unwrap()).unwrap();
+            assert_eq!(actual_snap_b1, expected_snapshot_b);
+            let actual_items_b1: serde_json::Value = serde_json::from_str(rx_b_rev1.items_json.as_deref().unwrap()).unwrap();
+            assert_eq!(actual_items_b1, expected_items_b);
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_revise_prescription_from_patient_info_creates_no_draft_consultations_and_preserves_original_data() {
+        let (mut conn, dek) = setup_test_db();
+        let clinic = "clinic_revise_no_draft";
+        let doctor = "doc_revise_1";
+
+        let patient_id = DbOperations::insert_patient(
+            &mut conn,
+            &dek,
+            clinic,
+            "P-REV-901",
+            "Patient Revision",
+            "9911223344",
+            "Female",
+            None,
+            36,
+            &[],
+            &[],
+            None,
+        )
+        .unwrap();
+
+        // 1. Normal new consultation draft & finalization
+        let c1_draft_id = DbOperations::upsert_consultation_draft(
+            &mut conn,
+            &dek,
+            clinic,
+            "c_orig_draft",
+            &patient_id,
+            doctor,
+            "2026-11-28T09:00",
+            "Dry cough",
+            "Pharyngitis",
+            Some(r#"{"vitals":{"temperature":"99.1"}}"#),
+        )
+        .unwrap();
+        let rx1_items = r#"[{"id":1,"formulation":"Tablet","name":"Azithromycin","strength":"500 mg","dose":"1 Tab","frequency":"OD","duration":"3 Days","food":"After Food","directions":"Take once daily"}]"#;
+        let orig_fin = DbOperations::finalize_consultation_with_prescription(
+            &mut conn,
+            &dek,
+            clinic,
+            &patient_id,
+            doctor,
+            Some(&c1_draft_id),
+            "2026-11-28T09:05",
+            "Dry cough",
+            "Pharyngitis",
+            Some(r#"{"vitals":{"temperature":"99.1","spo2":"98"}}"#),
+            None,
+            rx1_items,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(orig_fin.consultation.status, "FINALIZED");
+        assert_eq!(orig_fin.prescription.revision_number, 1);
+
+        // 2. Revise from Patient Info WITH updated clinical snapshot
+        let rev2_items = r#"[{"id":1,"formulation":"Tablet","name":"Amoxicillin","strength":"500 mg","dose":"1 Tab","frequency":"TID","duration":"5 Days","food":"After Food","directions":"Take 3 times daily"}]"#;
+        let rev2_id = DbOperations::revise_prescription_with_snapshot(
+            &mut conn,
+            &dek,
+            clinic,
+            &orig_fin.prescription.id,
+            1,
+            rev2_items,
+            "Updated antibiotic choice",
+            doctor,
+            None,
+            Some((
+                "2026-11-28T10:15",
+                "Persistent sore throat",
+                "Bacterial Pharyngitis",
+                Some(r#"{"vitals":{"temperature":"100.2","spo2":"98"}}"#),
+            )),
+        )
+        .unwrap();
+
+        // Verify zero DRAFT consultations exist and original consultation stays FINALIZED
+        let draft_count_after_rev2: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM local_consultations WHERE clinic_id = ?1 AND status = 'DRAFT'",
+                params![clinic],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            draft_count_after_rev2, 0,
+            "Revising finalized prescription with snapshot must never create a DRAFT consultation"
+        );
+
+        // 3. Revise again medicines-only (snapshot = None)
+        let rev3_items = r#"[{"id":1,"formulation":"Tablet","name":"Amoxicillin","strength":"500 mg","dose":"1 Tab","frequency":"BID","duration":"7 Days","food":"After Food","directions":"Twice daily"}]"#;
+        let _rev3_id = DbOperations::revise_prescription_with_snapshot(
+            &mut conn,
+            &dek,
+            clinic,
+            &rev2_id,
+            2,
+            rev3_items,
+            "Frequency adjustment",
+            doctor,
+            None,
+            None,
+        )
+        .unwrap();
+
+        let draft_count_after_rev3: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM local_consultations WHERE clinic_id = ?1 AND status = 'DRAFT'",
+                params![clinic],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            draft_count_after_rev3, 0,
+            "Medicines-only revision must also create zero DRAFT consultations"
+        );
+
+        let all_consults = DbOperations::get_consultations(&conn, &dek, clinic, Some(&patient_id)).unwrap();
+        assert_eq!(all_consults.len(), 2);
+        assert!(all_consults.iter().all(|c| c.status == "FINALIZED"));
+        let orig_c = all_consults
+            .iter()
+            .find(|c| c.id == orig_fin.consultation.id)
+            .unwrap();
+        assert_eq!(orig_c.chief_complaint, "Dry cough");
+        assert_eq!(orig_c.diagnosis, "Pharyngitis");
+
+        let all_rxs = DbOperations::get_prescriptions(&conn, &dek, clinic, Some(&patient_id)).unwrap();
+        assert_eq!(all_rxs.len(), 3);
+        let rev1 = all_rxs.iter().find(|r| r.revision_number == 1).unwrap();
+        let rev2 = all_rxs.iter().find(|r| r.revision_number == 2).unwrap();
+        let rev3 = all_rxs.iter().find(|r| r.revision_number == 3).unwrap();
+        assert_eq!(rev1.status, "SUPERSEDED");
+        assert_eq!(rev1.items_json.as_deref(), Some(rx1_items));
+        assert_eq!(rev2.status, "SUPERSEDED");
+        assert_eq!(rev3.status, "ACTIVE");
+
+        // 4. Verify normal new consultation draft flow still creates DRAFT properly
+        let next_draft_id = DbOperations::upsert_consultation_draft(
+            &mut conn,
+            &dek,
+            clinic,
+            "c_next_normal_draft",
+            &patient_id,
+            doctor,
+            "2026-11-29T09:00",
+            "Follow-up check",
+            "Recovering",
+            None,
+        )
+        .unwrap();
+        assert_eq!(next_draft_id, "c_next_normal_draft");
+        let draft_count_normal: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM local_consultations WHERE clinic_id = ?1 AND status = 'DRAFT'",
+                params![clinic],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(draft_count_normal, 1);
     }
 }

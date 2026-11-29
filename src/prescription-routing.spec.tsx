@@ -541,4 +541,185 @@ describe("Cliniqo Production Prescription Routing & Workflow (App & prescription
       expect(html).not.toContain("Back to bill settings")
     })
   })
+
+  describe("P0 Clinical Data Integrity: Snapshot Immutability, Link Verification & Non-Collision", () => {
+    it("1. Prevents Consultation.tsx from using collision-prone 6-digit timestamp RX numbers or split non-atomic finalize", async () => {
+      const fs = await import("node:fs")
+      const path = await import("node:path")
+      const consultationSrc = fs.readFileSync(
+        path.resolve(process.cwd(), "src/components/consultation/Consultation.tsx"),
+        "utf8",
+      )
+
+      expect(consultationSrc).not.toContain("Date.now().toString().slice(-6)")
+      expect(consultationSrc).toContain("finalizeConsultationWithPrescription")
+    })
+
+    it("2. reconstructHistoricalPrescription rejects mismatched consultation_id or clinic_id instead of mixing clinical records", () => {
+      const mismatchedClinicConsult: LocalConsultationRecord = {
+        ...mockConsultationRecord,
+        clinic_id: "clinic-OTHER",
+      }
+      const resClinicMismatch = reconstructHistoricalPrescription(
+        mockPrescriptionRev1,
+        mismatchedClinicConsult,
+      )
+      expect(resClinicMismatch.itemsError).toContain("Consultation link mismatch")
+      expect(resClinicMismatch.consultationData.diagnosis).toBe("")
+      expect(resClinicMismatch.vitals.systolic).toBe("")
+
+      const mismatchedConsultId: LocalConsultationRecord = {
+        ...mockConsultationRecord,
+        id: "consult-UNRELATED",
+      }
+      const resIdMismatch = reconstructHistoricalPrescription(
+        mockPrescriptionRev1,
+        mismatchedConsultId,
+      )
+      expect(resIdMismatch.itemsError).toContain("Consultation link mismatch")
+      expect(resIdMismatch.consultationData.chiefComplaint).toBe("")
+      expect(resIdMismatch.vitals.heartRate).toBe("")
+    })
+
+    it("3. Print preview and Patient Info historical view produce identical finalized clinical fields even if live patient allergies/conditions later change", () => {
+      const committedVitals = {
+        systolic: "132",
+        diastolic: "84",
+        heartRate: "78",
+        spo2: "98",
+        temperature: "100.4",
+        height: "172",
+        weight: "74",
+      }
+      const committedConsultation: LocalConsultationRecord = {
+        id: "consult-p0-match",
+        server_id: null,
+        clinic_id: "clinic-test-1",
+        patient_id: "pat-201",
+        doctor_id: "doc-1",
+        consultation_date: "2026-11-28T10:15",
+        status: "FINALIZED",
+        chief_complaint: "Productive cough and fever",
+        diagnosis: "Acute Bronchitis",
+        clinical_snapshot_json: JSON.stringify({
+          vitals: committedVitals,
+          consultationDate: "2026-11-28",
+          consultationTime: "10:15 AM",
+          symptomDuration: "3 days",
+          followUpDate: "2026-12-03",
+          followUpInstructions: "Complete full course and hydrate",
+          allergies: ["Penicillin"],
+          conditions: ["Asthma", "Hypertension"],
+        }),
+        sync_status: "PENDING",
+        server_version: 1,
+        local_version: 1,
+        updated_at: "2026-11-28T10:15:00Z",
+      }
+      const committedRx: LocalPrescriptionRecord = {
+        id: "rx-p0-match",
+        server_id: null,
+        clinic_id: "clinic-test-1",
+        consultation_id: "consult-p0-match",
+        patient_id: "pat-201",
+        doctor_id: "doc-1",
+        prescription_number: "RX-2026-0042",
+        revision_number: 1,
+        status: "ACTIVE",
+        items_json: JSON.stringify([
+          {
+            id: 1,
+            name: "Azithromycin",
+            formulation: "Tablet",
+            strength: "500 mg",
+            dose: "1 Tab",
+            frequency: "1-0-0",
+            duration: "5 Days",
+            food: "After Food",
+            directions: "Take with water",
+          },
+        ]),
+        sync_status: "PENDING",
+        server_version: 1,
+        local_version: 1,
+        created_at: "2026-11-28T10:15:00Z",
+      }
+
+      const reconstructed = reconstructHistoricalPrescription(
+        committedRx,
+        committedConsultation,
+      )
+
+      // Later mutated patient record (added new allergy & cleared conditions) must NOT bleed into historical/committed view
+      const laterMutatedPatient: Patient = {
+        ...mockPatientA,
+        allergies: ["Aspirin (ADDED LATER)"],
+        conditions: ["Unrelated New Condition"],
+      }
+
+      const printPreviewHtml = renderToString(
+        <PrescriptionPreview
+          go={vi.fn()}
+          patient={laterMutatedPatient}
+          vitals={reconstructed.vitals}
+          data={{
+            ...reconstructed.consultationData,
+            prescriptionNumber: committedRx.prescription_number,
+          }}
+          bannerVisible={true}
+          bannerImage={null}
+          signatureImage={null}
+          showClinicLogo={true}
+          showClinicEmail={true}
+          showAllergyWarning={true}
+          returnPage="patient-profile"
+          desktopSession={mockDesktopSession}
+          prescriptionRecord={committedRx}
+          isHistorical={false}
+          isNewlyFinalized={true}
+        />,
+      )
+
+      const historicalViewHtml = renderToString(
+        <App
+          initialPage="preview"
+          initialDesktopSession={mockDesktopSession}
+          initialSelectedPatient={laterMutatedPatient}
+          initialPrescriptionPreviewReturnPage="patient-profile"
+          initialViewingHistoricalPrescription={{
+            record: committedRx,
+            consultationData: reconstructed.consultationData,
+            vitals: reconstructed.vitals,
+            itemsError: reconstructed.itemsError,
+          }}
+        />,
+      )
+
+      for (const expectedField of [
+        "RX-2026-0042",
+        "Azithromycin",
+        "500 mg",
+        "1-0-0",
+        "5 Days",
+        "Take with water",
+        "Productive cough and fever",
+        "Acute Bronchitis",
+        "132/84 mmHg",
+        "78 bpm",
+        "98%",
+        "100.4 °F",
+        "172 cm",
+        "74 kg",
+        "Asthma, Hypertension",
+        "Penicillin",
+        "Complete full course and hydrate",
+      ]) {
+        expect(printPreviewHtml).toContain(expectedField)
+        expect(historicalViewHtml).toContain(expectedField)
+      }
+
+      expect(historicalViewHtml).not.toContain("Aspirin (ADDED LATER)")
+      expect(historicalViewHtml).not.toContain("Unrelated New Condition")
+    })
+  })
 })

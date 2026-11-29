@@ -654,6 +654,22 @@ BEGIN
 END;
 "#;
 
+/// Migration V15 trigger: Enforce clinic-scoped `(clinic_id, prescription_number, revision_number)`
+/// uniqueness on all future inserts while preserving any historical records unchanged.
+pub const MIGRATION_V15_TRIGGERS_SQL: &str = r#"
+CREATE TRIGGER IF NOT EXISTS trg_prescriptions_v15_prevent_duplicate_number
+BEFORE INSERT ON local_prescriptions
+WHEN EXISTS(
+    SELECT 1 FROM local_prescriptions
+    WHERE clinic_id = NEW.clinic_id
+      AND prescription_number = NEW.prescription_number
+      AND revision_number = NEW.revision_number
+)
+BEGIN
+    SELECT RAISE(ABORT, 'DUPLICATE_PRESCRIPTION_NUMBER_REVISION');
+END;
+"#;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DoctorProfileRecord {
     pub doctor_id: String,
@@ -771,6 +787,12 @@ pub struct PrescriptionRecord {
     pub server_version: i32,
     pub local_version: i32,
     pub created_at: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct FinalizedConsultationPrescriptionResult {
+    pub consultation: ConsultationRecord,
+    pub prescription: PrescriptionRecord,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

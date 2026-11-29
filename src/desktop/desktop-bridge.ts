@@ -242,6 +242,29 @@ export interface ReviseLocalPrescriptionArgs {
   items_json: string
   reason_for_revision?: string
   new_consultation_id?: string | null
+  new_consultation_date?: string | null
+  new_chief_complaint?: string | null
+  new_diagnosis?: string | null
+  new_clinical_snapshot_json?: string | null
+}
+
+export interface FinalizeConsultationWithPrescriptionArgs {
+  clinic_id: string
+  patient_id: string
+  draft_consultation_id?: string | null
+  consultation_date: string
+  chief_complaint: string
+  diagnosis: string
+  clinical_snapshot_json?: string | null
+  prescription_number?: string | null
+  items_json: string
+  active_prescription_id?: string | null
+  client_mutation_id?: string | null
+}
+
+export interface FinalizedConsultationPrescriptionResult {
+  consultation: LocalConsultationRecord
+  prescription: LocalPrescriptionRecord
 }
 
 export interface LocalPrescriptionRecord {
@@ -1051,6 +1074,21 @@ export async function saveLocalPrescription(
   args: LocalPrescriptionArgs,
 ): Promise<string | null> {
   return invokeTauri<string>("save_local_prescription", { args })
+}
+
+export async function getNextPrescriptionNumber(
+  clinicId: string,
+): Promise<string | null> {
+  return invokeTauri<string>("get_next_prescription_number", { clinicId })
+}
+
+export async function finalizeConsultationWithPrescription(
+  args: FinalizeConsultationWithPrescriptionArgs,
+): Promise<FinalizedConsultationPrescriptionResult | null> {
+  return invokeTauri<FinalizedConsultationPrescriptionResult>(
+    "finalize_consultation_with_prescription",
+    { args },
+  )
 }
 
 export async function updateLocalPrescription(
@@ -2765,12 +2803,91 @@ export interface UpdateProgressEvent {
   message: string
 }
 
+export type UpdaterLifecycleStage =
+  | "idle"
+  | "checking"
+  | "up-to-date"
+  | "available"
+  | "downloading"
+  | "downloaded"
+  | "verifying"
+  | "verified"
+  | "ready-to-install"
+  | "installing"
+  | "installed"
+  | "relaunched"
+  | "failed"
+  | "cancelled"
+
 export interface UpdateCompletionStatus {
   status: "none" | "completed" | "failed" | string
   from_version: string | null
   current_version: string
   target_version: string | null
   message: string | null
+}
+
+export interface UpdaterStateSnapshot {
+  stage: UpdaterLifecycleStage
+  current_version: string
+  target_version: string | null
+  download_url: string | null
+  signature: string | null
+  release_notes: string | null
+  pub_date: string | null
+  installer_path: string | null
+  downloaded_bytes: number
+  total_bytes: number | null
+  percent: number | null
+  message: string | null
+  error: string | null
+  completion_status: UpdateCompletionStatus | null
+  install_in_progress: boolean
+}
+
+export async function getUpdaterState(): Promise<UpdaterStateSnapshot> {
+  if (isTauriDesktop()) {
+    const res = await invokeTauri<UpdaterStateSnapshot>("get_updater_state")
+    if (res) return res
+  }
+
+  return {
+    stage: "idle",
+    current_version: "1.0.5",
+    target_version: null,
+    download_url: null,
+    signature: null,
+    release_notes: null,
+    pub_date: null,
+    installer_path: null,
+    downloaded_bytes: 0,
+    total_bytes: null,
+    percent: null,
+    message: null,
+    error: null,
+    completion_status: null,
+    install_in_progress: false,
+  }
+}
+
+export async function onUpdaterState(
+  handler: (snapshot: UpdaterStateSnapshot) => void,
+): Promise<() => void> {
+  if (!isTauriDesktop()) {
+    return () => {}
+  }
+
+  try {
+    const { listen } = await import("@tauri-apps/api/event")
+    const unlisten = await listen<UpdaterStateSnapshot>("updater://state", (event) => {
+      if (event?.payload) {
+        handler(event.payload)
+      }
+    })
+    return unlisten
+  } catch {
+    return () => {}
+  }
 }
 
 export async function checkAppUpdate(endpoint?: string): Promise<UpdateCheckResult> {

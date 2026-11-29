@@ -1332,6 +1332,45 @@ describe("Desktop Bridge (Tauri 2 Frontend Integration)", () => {
       vi.doUnmock("@tauri-apps/api/core")
       vi.resetModules()
     })
+
+    it("queries authoritative getUpdaterState in both desktop and web fallback modes", async () => {
+      const { getUpdaterState: webGetState } = await import("./desktop-bridge")
+      const webSnap = await webGetState()
+      expect(webSnap.stage).toBe("idle")
+      expect(webSnap.install_in_progress).toBe(false)
+
+      win.__TAURI_INTERNALS__ = {}
+      const invokeMock = vi.fn().mockResolvedValueOnce({
+        stage: "ready-to-install",
+        current_version: "1.0.5",
+        target_version: "1.0.6",
+        download_url: "https://github.com/dipeshpatekar/Cliniqo/releases/download/v1.0.6/Cliniqo_1.0.6_x64-setup.exe",
+        signature: "SIG_106",
+        release_notes: "Auto-updater reliability fixes",
+        pub_date: null,
+        installer_path: "C:\\Users\\Doc\\AppData\\Local\\Temp\\cliniqo_updates\\Cliniqo_1.0.6_x64-setup.exe",
+        downloaded_bytes: 102400,
+        total_bytes: 102400,
+        percent: 100,
+        message: "Update v1.0.6 verified and ready to install.",
+        error: null,
+        completion_status: null,
+        install_in_progress: false,
+      })
+      vi.doMock("@tauri-apps/api/core", () => ({
+        invoke: invokeMock,
+      }))
+      vi.resetModules()
+
+      const { getUpdaterState: desktopGetState } = await import("./desktop-bridge")
+      const desktopSnap = await desktopGetState()
+      expect(invokeMock).toHaveBeenCalledWith("get_updater_state", undefined)
+      expect(desktopSnap.stage).toBe("ready-to-install")
+      expect(desktopSnap.target_version).toBe("1.0.6")
+
+      vi.doUnmock("@tauri-apps/api/core")
+      vi.resetModules()
+    })
   })
 
   describe("Persistent Desktop Authentication Bridge", () => {

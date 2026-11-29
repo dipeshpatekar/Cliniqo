@@ -34,6 +34,7 @@ export function OverviewTab({
   onEditPatient,
   onStartConsultation,
   onResumeConsultation,
+  onViewPrescription,
 }: {
   go: (page: Page) => void
   patient: Patient
@@ -46,6 +47,7 @@ export function OverviewTab({
     patient: Patient,
     draft: LocalConsultationRecord,
   ) => void
+  onViewPrescription?: (rx: LocalPrescriptionRecord) => void
 }) {
   return (
     <div className="profile-grid">
@@ -191,11 +193,35 @@ export function OverviewTab({
                 <Button
                   size="sm"
                   variant="secondary"
-                  onClick={() =>
-                    isDraft && onResumeConsultation
-                      ? onResumeConsultation(patient, entry)
-                      : go(isDraft ? "consultation" : "preview")
-                  }
+                  onClick={() => {
+                    if (isDraft) {
+                      if (onResumeConsultation) {
+                        onResumeConsultation(patient, entry)
+                      } else {
+                        go("consultation")
+                      }
+                      return
+                    }
+                    const linkedRx =
+                      prescriptions.find(
+                        (r) =>
+                          (r.consultation_id === entry.id ||
+                            (entry.server_id &&
+                              r.consultation_id === entry.server_id)) &&
+                          r.status === "ACTIVE",
+                      ) ||
+                      prescriptions.find(
+                        (r) =>
+                          r.consultation_id === entry.id ||
+                          (entry.server_id &&
+                            r.consultation_id === entry.server_id),
+                      )
+                    if (linkedRx && onViewPrescription) {
+                      onViewPrescription(linkedRx)
+                    } else {
+                      go("preview")
+                    }
+                  }}
                 >
                   {isDraft ? "Resume" : "Review"}
                 </Button>
@@ -256,15 +282,18 @@ export function ConsultationsTab({
   patient,
   hasHistory,
   consultations = [],
+  prescriptions = [],
   loading = false,
   desktopSession,
   onStartConsultation,
   onResumeConsultation,
+  onViewPrescription,
 }: {
   go: (page: Page) => void
   patient?: Patient
   hasHistory?: boolean
   consultations?: LocalConsultationRecord[]
+  prescriptions?: LocalPrescriptionRecord[]
   loading?: boolean
   desktopSession?: DesktopSessionContext | null
   onStartConsultation?: (patient: Patient) => void
@@ -272,6 +301,7 @@ export function ConsultationsTab({
     patient: Patient,
     draft: LocalConsultationRecord,
   ) => void
+  onViewPrescription?: (rx: LocalPrescriptionRecord) => void
 }) {
   return (
     <section className="panel record-list">
@@ -304,11 +334,33 @@ export function ConsultationsTab({
           return (
             <button
               key={c.id}
-              onClick={() =>
-                isDraft && onResumeConsultation && patient
-                  ? onResumeConsultation(patient, c)
-                  : go(isDraft ? "consultation" : "preview")
-              }
+              onClick={() => {
+                if (isDraft) {
+                  if (onResumeConsultation && patient) {
+                    onResumeConsultation(patient, c)
+                  } else {
+                    go("consultation")
+                  }
+                  return
+                }
+                const linkedRx =
+                  prescriptions.find(
+                    (r) =>
+                      (r.consultation_id === c.id ||
+                        (c.server_id && r.consultation_id === c.server_id)) &&
+                      r.status === "ACTIVE",
+                  ) ||
+                  prescriptions.find(
+                    (r) =>
+                      r.consultation_id === c.id ||
+                      (c.server_id && r.consultation_id === c.server_id),
+                  )
+                if (linkedRx && onViewPrescription) {
+                  onViewPrescription(linkedRx)
+                } else {
+                  go("preview")
+                }
+              }}
             >
               <span className="record-icon">
                 <ClipboardList size={18} />

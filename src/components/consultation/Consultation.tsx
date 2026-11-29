@@ -67,19 +67,16 @@ import {
   isTauriDesktop,
   getLocalFormulary,
   saveLocalFormularyItem,
-  saveLocalConsultation,
+  finalizeConsultationWithPrescription,
   saveLocalConsultationDraft,
-  updateLocalConsultation,
-  updateLocalPrescription,
   getLatestPatientMedicalHistory,
-  saveLocalPrescription,
-  getLocalPrescriptions,
   searchCatalogue,
   getCatalogueStrengths,
   getCatalogueSyncStatus,
   mapStockUnitToFormulation,
   type CatalogueSyncStatus,
   type LocalFormularyItemRecord,
+  type LocalConsultationRecord,
   type LocalPrescriptionRecord,
   type DesktopSessionContext,
 } from "../../desktop/desktop-bridge"
@@ -103,6 +100,7 @@ export interface ConsultationProps {
     consultationId?: string | null,
     finalizedTimestamp?: string,
     prescriptionRecord?: LocalPrescriptionRecord | null,
+    consultationRecord?: LocalConsultationRecord | null,
   ) => void
   onUpdatePatientMedicalInfo?: (
     allergies: string[],
@@ -246,12 +244,18 @@ export function Consultation({
   }, [activeDraftConsultationId])
   const finalizedSessionRef = useRef<{
     consultationId: string | null
+    consultationRecord: LocalConsultationRecord | null
     rxRecord: LocalPrescriptionRecord | null
     dateStr: string
   } | null>(null)
+  const finalizationMutationIdRef = useRef<string | null>(null)
   const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const isInitialDraftLoadedRef = useRef(false)
   const saveSeqRef = useRef(0)
+
+  useEffect(() => {
+    finalizationMutationIdRef.current = null
+  }, [patient.id, activePrescriptionRecord?.id])
 
   // Initial draft restoration or medical history carry-forward
   useEffect(() => {
@@ -325,12 +329,13 @@ export function Consultation({
 
   // Debounced auto-save (700 ms) with retry and sequence protection
   const executeAutoSave = async () => {
-    if (isFinalizingRef.current) return
+    if (isFinalizingRef.current || finalizedSessionRef.current !== null) return
     const currentSeq = ++saveSeqRef.current
     setAutoSaveStatus("saving")
 
     // 1. Always persist to localStorage first so input is immediately safe offline
     try {
+      if (isFinalizingRef.current || finalizedSessionRef.current !== null) return
       const draftPayload = {
         patientId: patient.id,
         clinicId: desktopSession?.clinic_id,
@@ -346,6 +351,7 @@ export function Consultation({
 
     // 2. Persist to local SQLite when running on desktop
     if (isTauriDesktop() && desktopSession?.clinic_id && patient.id && patient.id !== "PT-INIT") {
+      if (isFinalizingRef.current || finalizedSessionRef.current !== null) return
       const consultDatePart = data.date || new Date().toISOString().slice(0, 10)
       const consultTimePart = data.time || "00:00"
       const combinedDate = `${consultDatePart}T${consultTimePart}`
@@ -373,7 +379,11 @@ export function Consultation({
       while (attempts < maxAttempts && !saveSuccess) {
         attempts++
         try {
-          if (currentSeq < saveSeqRef.current) {
+          if (
+            currentSeq < saveSeqRef.current ||
+            isFinalizingRef.current ||
+            finalizedSessionRef.current !== null
+          ) {
             return
           }
 
@@ -386,6 +396,14 @@ export function Consultation({
             }
           }
 
+          if (
+            currentSeq < saveSeqRef.current ||
+            isFinalizingRef.current ||
+            finalizedSessionRef.current !== null
+          ) {
+            return
+          }
+
           const savedId = await saveLocalConsultationDraft({
             clinic_id: desktopSession.clinic_id,
             consultation_id: draftConsultationIdRef.current,
@@ -395,6 +413,14 @@ export function Consultation({
             diagnosis: data.diagnosis || "",
             clinical_snapshot_json: snapshot,
           })
+
+          if (
+            currentSeq < saveSeqRef.current ||
+            isFinalizingRef.current ||
+            finalizedSessionRef.current !== null
+          ) {
+            return
+          }
 
           if (savedId && savedId !== draftConsultationIdRef.current) {
             draftConsultationIdRef.current = savedId
@@ -419,7 +445,11 @@ export function Consultation({
         }
       }
 
-      if (currentSeq < saveSeqRef.current) {
+      if (
+        currentSeq < saveSeqRef.current ||
+        isFinalizingRef.current ||
+        finalizedSessionRef.current !== null
+      ) {
         return
       }
 
@@ -437,7 +467,13 @@ export function Consultation({
   }
 
   useEffect(() => {
-    if (!isInitialDraftLoadedRef.current || isFinalizingRef.current) return
+    if (
+      !isInitialDraftLoadedRef.current ||
+      isFinalizingRef.current ||
+      finalizedSessionRef.current !== null
+    ) {
+      return
+    }
     if (autoSaveTimerRef.current) {
       clearTimeout(autoSaveTimerRef.current)
     }
@@ -452,7 +488,13 @@ export function Consultation({
   }, [data, vitals])
 
   const handleBlurCapture = () => {
-    if (!isInitialDraftLoadedRef.current || isFinalizingRef.current) return
+    if (
+      !isInitialDraftLoadedRef.current ||
+      isFinalizingRef.current ||
+      finalizedSessionRef.current !== null
+    ) {
+      return
+    }
     if (autoSaveTimerRef.current) {
       clearTimeout(autoSaveTimerRef.current)
     }
@@ -462,7 +504,13 @@ export function Consultation({
   useEffect(() => {
     if (!registerNavigationInterceptor) return
     const unregister = registerNavigationInterceptor(async (nextPage) => {
-      if (isFinalizingRef.current || nextPage === "preview") return
+      if (
+        isFinalizingRef.current ||
+        finalizedSessionRef.current !== null ||
+        nextPage === "preview"
+      ) {
+        return
+      }
       if (autoSaveTimerRef.current) {
         clearTimeout(autoSaveTimerRef.current)
       }
@@ -479,12 +527,16 @@ export function Consultation({
 
   useEffect(() => {
     const handleVisibilityChange = () => {
-      if (document.visibilityState === "hidden" && !isFinalizingRef.current) {
+      if (
+        document.visibilityState === "hidden" &&
+        !isFinalizingRef.current &&
+        finalizedSessionRef.current === null
+      ) {
         executeAutoSave()
       }
     }
     const handleBeforeUnload = () => {
-      if (!isFinalizingRef.current) {
+      if (!isFinalizingRef.current && finalizedSessionRef.current === null) {
         executeAutoSave()
       }
     }
@@ -915,23 +967,30 @@ export function Consultation({
 
   const handleFinalize = async () => {
     if (isFinalizingRef.current) return
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current)
+      autoSaveTimerRef.current = null
+    }
+    ++saveSeqRef.current
     isFinalizingRef.current = true
     setIsFinalizing(true)
     setFinalizeError(null)
 
-    // Idempotency: If this consultation was already finalized in this session, reuse the existing record
+    // Idempotency: If this consultation was already finalized in this session, reuse the committed snapshot
     if (finalizedSessionRef.current?.rxRecord) {
       const existing = finalizedSessionRef.current
       onFinalized?.(
         existing.consultationId,
         existing.dateStr,
         existing.rxRecord,
+        existing.consultationRecord,
       )
       go("preview")
       isFinalizingRef.current = false
       setIsFinalizing(false)
       return
     }
+
     const finalizedDate = new Date()
     const finalizedDateStr = finalizedDate.toISOString().slice(0, 10)
     const finalizedTimeStr = finalizedDate.toLocaleTimeString([], {
@@ -941,6 +1000,7 @@ export function Consultation({
     })
     const finalizedTimestamp = finalizedDate.toISOString()
 
+    // Capture an immutable deep-cloned snapshot of the clinical state at finalization time
     const consultDatePart = data.date || finalizedDateStr
     const consultTimePart = data.time || finalizedTimeStr
     const combinedConsultationDate =
@@ -948,342 +1008,257 @@ export function Consultation({
         ? consultDatePart
         : `${consultDatePart}T${consultTimePart}`
 
-    const updatedData: ConsultationData = {
+    const snapshotMedicines: Medicine[] = JSON.parse(
+      JSON.stringify(data.medicines || []),
+    )
+    const snapshotVitals: Vitals = { ...vitals }
+    const snapshotAllergies = [...(data.allergies ?? patient.allergies ?? [])]
+    const snapshotConditions = [...(data.conditions ?? patient.conditions ?? [])]
+
+    const snapshotData: ConsultationData = {
       ...data,
       date: consultDatePart,
       time: consultTimePart,
+      allergies: snapshotAllergies,
+      conditions: snapshotConditions,
+      medicines: snapshotMedicines,
     }
-    onDataChange(updatedData)
+    onDataChange(snapshotData)
+
+    const itemsJson = JSON.stringify(snapshotMedicines)
+    const clinicalSnapshotJson = JSON.stringify({
+      vitals: snapshotVitals,
+      time: consultTimePart,
+      consultationTime: consultTimePart,
+      consultationDate: consultDatePart,
+      symptomDuration: snapshotData.symptomDuration || "",
+      followUpDate: snapshotData.followUpDate || "",
+      followUpInstructions: snapshotData.followUpInstructions || "",
+      allergies: snapshotAllergies,
+      conditions: snapshotConditions,
+    })
+
+    if (!finalizationMutationIdRef.current) {
+      finalizationMutationIdRef.current =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `fin-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+    }
 
     try {
       if (isTauriDesktop() && desktopSession?.clinic_id) {
-        let consultationId: string | null = null
-        let savedRxRecord: LocalPrescriptionRecord | null = null
+        const finalizedResult = await finalizeConsultationWithPrescription({
+          clinic_id: desktopSession.clinic_id,
+          patient_id: patient.id,
+          draft_consultation_id: activePrescriptionRecord
+            ? activePrescriptionRecord.consultation_id
+            : draftConsultationIdRef.current,
+          consultation_date: combinedConsultationDate,
+          chief_complaint: snapshotData.chiefComplaint || "",
+          diagnosis: snapshotData.diagnosis || "",
+          clinical_snapshot_json: clinicalSnapshotJson,
+          prescription_number: activePrescriptionRecord
+            ? activePrescriptionRecord.prescription_number
+            : null,
+          items_json: itemsJson,
+          active_prescription_id: activePrescriptionRecord?.id || null,
+          client_mutation_id: finalizationMutationIdRef.current,
+        })
 
-        if (activePrescriptionRecord && activePrescriptionRecord.consultation_id) {
-          // Re-finalizing an active prescription: update in-place without creating a duplicate RX or revision
-          consultationId = activePrescriptionRecord.consultation_id
-          await updateLocalConsultation({
-            clinic_id: desktopSession.clinic_id,
-            consultation_id: consultationId,
-            consultation_date: combinedConsultationDate,
-            chief_complaint: data.chiefComplaint,
-            diagnosis: data.diagnosis,
-            clinical_snapshot_json: JSON.stringify({
-              vitals,
-              time: consultTimePart,
-              consultationTime: consultTimePart,
-              consultationDate: consultDatePart,
-              symptomDuration: data.symptomDuration,
-              followUpDate: data.followUpDate,
-              followUpInstructions: data.followUpInstructions,
-              allergies: data.allergies ?? patient.allergies,
-              conditions: data.conditions ?? patient.conditions,
-            }),
-          })
+        if (
+          !finalizedResult?.prescription?.id ||
+          !finalizedResult?.consultation?.id
+        ) {
+          throw new Error(
+            "Prescription finalization did not return committed database records.",
+          )
+        }
 
-          await updateLocalPrescription({
-            clinic_id: desktopSession.clinic_id,
-            prescription_id: activePrescriptionRecord.id,
-            items_json: JSON.stringify(data.medicines),
-          })
+        const savedRxRecord = finalizedResult.prescription
+        const savedConsultationRecord = finalizedResult.consultation
+        const committedData: ConsultationData = {
+          ...snapshotData,
+          prescriptionNumber: savedRxRecord.prescription_number,
+        }
+        onDataChange(committedData)
 
-          savedRxRecord = {
-            ...activePrescriptionRecord,
-            items_json: JSON.stringify(data.medicines),
-            updated_at: finalizedTimestamp,
-          }
-
-          updatedData.prescriptionNumber = savedRxRecord.prescription_number
-          onDataChange(updatedData)
-        } else {
-          if (draftConsultationIdRef.current) {
-            try {
-              await updateLocalConsultation({
-                clinic_id: desktopSession.clinic_id,
-                consultation_id: draftConsultationIdRef.current,
-                consultation_date: combinedConsultationDate,
-                chief_complaint: data.chiefComplaint,
-                diagnosis: data.diagnosis,
-                clinical_snapshot_json: JSON.stringify({
-                  vitals,
-                  time: consultTimePart,
-                  consultationTime: consultTimePart,
-                  consultationDate: consultDatePart,
-                  symptomDuration: data.symptomDuration,
-                  followUpDate: data.followUpDate,
-                  followUpInstructions: data.followUpInstructions,
-                  allergies: data.allergies ?? patient.allergies,
-                  conditions: data.conditions ?? patient.conditions,
-                  medicines: data.medicines,
-                }),
-              })
-              consultationId = draftConsultationIdRef.current
-            } catch {
-              consultationId = await saveLocalConsultation({
-                clinic_id: desktopSession.clinic_id,
-                patient_id: patient.id,
-                consultation_date: combinedConsultationDate,
-                chief_complaint: data.chiefComplaint,
-                diagnosis: data.diagnosis,
-                clinical_snapshot_json: JSON.stringify({
-                  vitals,
-                  time: consultTimePart,
-                  consultationTime: consultTimePart,
-                  consultationDate: consultDatePart,
-                  symptomDuration: data.symptomDuration,
-                  followUpDate: data.followUpDate,
-                  followUpInstructions: data.followUpInstructions,
-                  allergies: data.allergies ?? patient.allergies,
-                  conditions: data.conditions ?? patient.conditions,
-                  medicines: data.medicines,
-                }),
-              })
+        // Auto-add valid custom medicines to Clinical Medicine Library (local_formulary_v2)
+        let addedCustom = false
+        for (const m of snapshotMedicines) {
+          const isCustomMed = m.isCustom || !m.sourceIdentifier
+          if (
+            isCustomMed &&
+            m.name.trim() &&
+            m.formulation.trim() &&
+            validateMedicineFormulation(m).valid
+          ) {
+            const medDef: ClinicalMedicineDefinition = {
+              name: m.name.trim(),
+              formulation: m.formulation.trim(),
+              strength: m.strength?.trim() || "",
+              activeIngredient: m.activeIngredient?.trim() || undefined,
+              defaultDosage: m.dose?.trim() || undefined,
+              defaultRoute: m.route?.trim() || undefined,
+              defaultFrequency: m.frequency?.trim() || undefined,
+              defaultDuration: m.duration?.trim() || undefined,
+              defaultInstructions: m.directions?.trim() || undefined,
             }
-          } else {
-            consultationId = await saveLocalConsultation({
-              clinic_id: desktopSession.clinic_id,
-              patient_id: patient.id,
-              consultation_date: combinedConsultationDate,
-              chief_complaint: data.chiefComplaint,
-              diagnosis: data.diagnosis,
-              clinical_snapshot_json: JSON.stringify({
-                vitals,
-                time: consultTimePart,
-                consultationTime: consultTimePart,
-                consultationDate: consultDatePart,
-                symptomDuration: data.symptomDuration,
-                followUpDate: data.followUpDate,
-                followUpInstructions: data.followUpInstructions,
-                allergies: data.allergies ?? patient.allergies,
-                conditions: data.conditions ?? patient.conditions,
-                medicines: data.medicines,
-              }),
-            })
+            onAddMedicine?.(medDef)
+
+            if (desktopSession?.clinic_id) {
+              try {
+                await saveLocalFormularyItem({
+                  clinic_id: desktopSession.clinic_id,
+                  name: medDef.name,
+                  formulation: medDef.formulation,
+                  strength: medDef.strength,
+                  active_ingredient: medDef.activeIngredient || null,
+                  default_dosage: medDef.defaultDosage || null,
+                  default_route: medDef.defaultRoute || null,
+                  default_frequency: medDef.defaultFrequency || null,
+                  default_duration: medDef.defaultDuration || null,
+                  default_instructions: medDef.defaultInstructions || null,
+                })
+                addedCustom = true
+              } catch (formularyErr) {
+                console.warn(
+                  "[Cliniqo Desktop] Failed to auto-save custom medicine to formulary:",
+                  formularyErr,
+                )
+              }
+            }
           }
         }
 
-        if (!savedRxRecord && consultationId) {
-          const rxNumber = `RX-${Date.now().toString().slice(-6)}`
-          const savedRxId = await saveLocalPrescription({
-            clinic_id: desktopSession.clinic_id,
-            consultation_id: consultationId,
-            patient_id: patient.id,
-            prescription_number: rxNumber,
-            items_json: JSON.stringify(data.medicines),
-          })
+        if (addedCustom) {
+          getLocalFormulary(desktopSession.clinic_id)
+            .then((items) => setLocalFormulary(items))
+            .catch(() => {})
+        }
 
-          savedRxRecord = {
-            id: savedRxId || `rx-local-${Date.now()}`,
-            server_id: null,
-            clinic_id: desktopSession.clinic_id,
-            consultation_id: consultationId,
-            patient_id: patient.id,
-            doctor_id: desktopSession.doctor_id || "DOCTOR",
-            prescription_number: rxNumber,
-            revision_number: 1,
-            status: "ACTIVE",
-            items_json: JSON.stringify(data.medicines),
-            sync_status: "PENDING",
-            server_version: 0,
-            local_version: 1,
-            created_at: finalizedTimestamp,
-          }
-
-          if (savedRxId) {
-            try {
-              const rxList = await getLocalPrescriptions(
-                desktopSession.clinic_id,
-                patient.id,
-              )
-              const matched = rxList.find(
-                (r) => r.id === savedRxId || r.prescription_number === rxNumber,
-              )
-              if (matched) {
-                savedRxRecord = matched
-              }
-            } catch {
-              // fallback to constructed savedRxRecord
-            }
-          }
-
-          updatedData.prescriptionNumber = savedRxRecord.prescription_number
-          onDataChange(updatedData)
-
-          // Auto-add valid custom medicines to Clinical Medicine Library (local_formulary_v2)
-          let addedCustom = false
-          for (const m of data.medicines) {
-            const isCustomMed = m.isCustom || !m.sourceIdentifier
-            if (
-              isCustomMed &&
-              m.name.trim() &&
-              m.formulation.trim() &&
-              validateMedicineFormulation(m).valid
-            ) {
-              const medDef: ClinicalMedicineDefinition = {
-                name: m.name.trim(),
-                formulation: m.formulation.trim(),
-                strength: m.strength?.trim() || "",
-                activeIngredient: m.activeIngredient?.trim() || undefined,
-                defaultDosage: m.dose?.trim() || undefined,
-                defaultRoute: m.route?.trim() || undefined,
-                defaultFrequency: m.frequency?.trim() || undefined,
-                defaultDuration: m.duration?.trim() || undefined,
-                defaultInstructions: m.directions?.trim() || undefined,
-              }
-              onAddMedicine?.(medDef)
-
-              if (desktopSession?.clinic_id) {
-                try {
-                  await saveLocalFormularyItem({
-                    clinic_id: desktopSession.clinic_id,
-                    name: medDef.name,
-                    formulation: medDef.formulation,
-                    strength: medDef.strength,
-                    active_ingredient: medDef.activeIngredient || null,
-                    default_dosage: medDef.defaultDosage || null,
-                    default_route: medDef.defaultRoute || null,
-                    default_frequency: medDef.defaultFrequency || null,
-                    default_duration: medDef.defaultDuration || null,
-                    default_instructions: medDef.defaultInstructions || null,
-                  })
-                  addedCustom = true
-                } catch (formularyErr) {
-                  console.warn(
-                    "[Cliniqo Desktop] Failed to auto-save custom medicine to formulary:",
-                    formularyErr,
-                  )
-                }
-              }
-            }
-          }
-
-          if (addedCustom) {
-            getLocalFormulary(desktopSession.clinic_id)
-              .then((items) => setLocalFormulary(items))
-              .catch(() => {})
-          }
-
-          // Sync all medicine fields to clinic's clinical library
-          let updatedLib = clinicalLibrary
-          for (const m of data.medicines) {
-            if (m.name?.trim()) {
-              updatedLib = addClinicalLibraryItem(
-                updatedLib,
-                "Medicines",
-                m.name.trim(),
-                desktopSession.clinic_id,
-              )
-            }
-            if (m.formulation?.trim()) {
-              updatedLib = addClinicalLibraryItem(
-                updatedLib,
-                "Formulations",
-                m.formulation.trim(),
-                desktopSession.clinic_id,
-              )
-            }
-            if (m.strength?.trim()) {
-              updatedLib = addClinicalLibraryItem(
-                updatedLib,
-                "Strengths",
-                m.strength.trim(),
-                desktopSession.clinic_id,
-              )
-            }
-            if (m.dose?.trim()) {
-              updatedLib = addClinicalLibraryItem(
-                updatedLib,
-                "Doses",
-                m.dose.trim(),
-                desktopSession.clinic_id,
-              )
-            }
-            if (m.frequency?.trim()) {
-              updatedLib = addClinicalLibraryItem(
-                updatedLib,
-                "Frequencies",
-                m.frequency.trim(),
-                desktopSession.clinic_id,
-              )
-            }
-            if (m.duration?.trim()) {
-              updatedLib = addClinicalLibraryItem(
-                updatedLib,
-                "Durations",
-                m.duration.trim(),
-                desktopSession.clinic_id,
-              )
-            }
-            if (m.food?.trim()) {
-              updatedLib = addClinicalLibraryItem(
-                updatedLib,
-                "FoodInstructions",
-                m.food.trim(),
-                desktopSession.clinic_id,
-              )
-            }
-          }
-
-          // Auto-save valid custom chief complaints to dropdown suggestions
-          if (data.chiefComplaint?.trim()) {
-            const updated = addCustomChiefComplaint(
-              data.chiefComplaint,
+        // Sync all medicine fields to clinic's clinical library
+        let updatedLib = clinicalLibrary
+        for (const m of snapshotMedicines) {
+          if (m.name?.trim()) {
+            updatedLib = addClinicalLibraryItem(
+              updatedLib,
+              "Medicines",
+              m.name.trim(),
               desktopSession.clinic_id,
             )
-            setInternalCustomComplaints(updated)
-            onAddCustomChiefComplaint?.(data.chiefComplaint.trim())
           }
-
-          // Auto-save valid custom diagnoses to dropdown suggestions
-          if (data.diagnosis?.trim()) {
-            const updated = addCustomDiagnosis(
-              data.diagnosis,
+          if (m.formulation?.trim()) {
+            updatedLib = addClinicalLibraryItem(
+              updatedLib,
+              "Formulations",
+              m.formulation.trim(),
               desktopSession.clinic_id,
             )
-            setInternalCustomDiagnoses(updated)
-            onAddCustomDiagnosis?.(data.diagnosis.trim())
+          }
+          if (m.strength?.trim()) {
+            updatedLib = addClinicalLibraryItem(
+              updatedLib,
+              "Strengths",
+              m.strength.trim(),
+              desktopSession.clinic_id,
+            )
+          }
+          if (m.dose?.trim()) {
+            updatedLib = addClinicalLibraryItem(
+              updatedLib,
+              "Doses",
+              m.dose.trim(),
+              desktopSession.clinic_id,
+            )
+          }
+          if (m.frequency?.trim()) {
+            updatedLib = addClinicalLibraryItem(
+              updatedLib,
+              "Frequencies",
+              m.frequency.trim(),
+              desktopSession.clinic_id,
+            )
+          }
+          if (m.duration?.trim()) {
+            updatedLib = addClinicalLibraryItem(
+              updatedLib,
+              "Durations",
+              m.duration.trim(),
+              desktopSession.clinic_id,
+            )
+          }
+          if (m.food?.trim()) {
+            updatedLib = addClinicalLibraryItem(
+              updatedLib,
+              "FoodInstructions",
+              m.food.trim(),
+              desktopSession.clinic_id,
+            )
           }
         }
+
+        // Auto-save valid custom chief complaints to dropdown suggestions
+        if (snapshotData.chiefComplaint?.trim()) {
+          const updated = addCustomChiefComplaint(
+            snapshotData.chiefComplaint,
+            desktopSession.clinic_id,
+          )
+          setInternalCustomComplaints(updated)
+          onAddCustomChiefComplaint?.(snapshotData.chiefComplaint.trim())
+        }
+
+        // Auto-save valid custom diagnoses to dropdown suggestions
+        if (snapshotData.diagnosis?.trim()) {
+          const updated = addCustomDiagnosis(
+            snapshotData.diagnosis,
+            desktopSession.clinic_id,
+          )
+          setInternalCustomDiagnoses(updated)
+          onAddCustomDiagnosis?.(snapshotData.diagnosis.trim())
+        }
+
         try {
           window.localStorage.removeItem(draftStorageKey)
         } catch {}
+        finalizationMutationIdRef.current = null
         finalizedSessionRef.current = {
-          consultationId,
+          consultationId: savedConsultationRecord.id,
+          consultationRecord: savedConsultationRecord,
           rxRecord: savedRxRecord,
           dateStr: combinedConsultationDate || finalizedTimestamp,
         }
         onFinalized?.(
-          consultationId,
+          savedConsultationRecord.id,
           combinedConsultationDate || finalizedTimestamp,
           savedRxRecord,
+          savedConsultationRecord,
         )
         go("preview")
       } else {
         // Auto-save valid custom chief complaints to dropdown suggestions in web/preview
-        if (data.chiefComplaint?.trim()) {
+        if (snapshotData.chiefComplaint?.trim()) {
           const updated = addCustomChiefComplaint(
-            data.chiefComplaint,
+            snapshotData.chiefComplaint,
             desktopSession?.clinic_id,
           )
           setInternalCustomComplaints(updated)
-          onAddCustomChiefComplaint?.(data.chiefComplaint.trim())
+          onAddCustomChiefComplaint?.(snapshotData.chiefComplaint.trim())
         }
 
         // Auto-save valid custom diagnoses to dropdown suggestions in web/preview
-        if (data.diagnosis?.trim()) {
+        if (snapshotData.diagnosis?.trim()) {
           const updated = addCustomDiagnosis(
-            data.diagnosis,
+            snapshotData.diagnosis,
             desktopSession?.clinic_id,
           )
           setInternalCustomDiagnoses(updated)
-          onAddCustomDiagnosis?.(data.diagnosis.trim())
+          onAddCustomDiagnosis?.(snapshotData.diagnosis.trim())
         }
 
         // Sync all medicine fields to clinic's clinical library in web/preview
         let updatedLib = clinicalLibrary
         const activeClinicId = desktopSession?.clinic_id
-        for (const m of data.medicines) {
+        for (const m of snapshotMedicines) {
           if (m.name?.trim()) {
             updatedLib = addClinicalLibraryItem(
               updatedLib,
@@ -1341,37 +1316,59 @@ export function Consultation({
             )
           }
         }
-        const rxNumber = `RX-${Date.now().toString().slice(-6)}`
-        const mockRxRecord: LocalPrescriptionRecord = {
-          id: `rx-browser-${Date.now()}`,
+        const rxNumber = `RX-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`
+        const browserConsultId = `c-browser-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+        const mockConsultationRecord: LocalConsultationRecord = {
+          id: browserConsultId,
           server_id: null,
           clinic_id: desktopSession?.clinic_id || "browser-clinic",
-          consultation_id: `c-browser-${Date.now()}`,
+          patient_id: patient.id,
+          doctor_id: desktopSession?.doctor_id || "DOCTOR",
+          consultation_date: combinedConsultationDate,
+          status: "FINALIZED",
+          chief_complaint: snapshotData.chiefComplaint || "",
+          diagnosis: snapshotData.diagnosis || "",
+          clinical_snapshot_json: clinicalSnapshotJson,
+          sync_status: "PENDING",
+          server_version: 0,
+          local_version: 1,
+          updated_at: finalizedTimestamp,
+        }
+        const mockRxRecord: LocalPrescriptionRecord = {
+          id: `rx-browser-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          server_id: null,
+          clinic_id: desktopSession?.clinic_id || "browser-clinic",
+          consultation_id: browserConsultId,
           patient_id: patient.id,
           doctor_id: desktopSession?.doctor_id || "DOCTOR",
           prescription_number: rxNumber,
           revision_number: 1,
           status: "ACTIVE",
-          items_json: JSON.stringify(data.medicines),
+          items_json: itemsJson,
           sync_status: "PENDING",
           server_version: 0,
           local_version: 1,
           created_at: finalizedTimestamp,
         }
-        updatedData.prescriptionNumber = rxNumber
-        onDataChange(updatedData)
+        onDataChange({
+          ...snapshotData,
+          prescriptionNumber: rxNumber,
+        })
         try {
           window.localStorage.removeItem(draftStorageKey)
         } catch {}
+        finalizationMutationIdRef.current = null
         finalizedSessionRef.current = {
-          consultationId: mockRxRecord.consultation_id,
+          consultationId: mockConsultationRecord.id,
+          consultationRecord: mockConsultationRecord,
           rxRecord: mockRxRecord,
           dateStr: combinedConsultationDate || finalizedTimestamp,
         }
         onFinalized?.(
-          mockRxRecord.consultation_id,
+          mockConsultationRecord.id,
           combinedConsultationDate || finalizedTimestamp,
           mockRxRecord,
+          mockConsultationRecord,
         )
         go("preview")
       }

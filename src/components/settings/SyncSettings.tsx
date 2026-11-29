@@ -24,9 +24,12 @@ import {
   runAutoBackupNow,
   runDatabaseDiagnostics,
   checkAppUpdate,
-  downloadAndLaunchUpdate,
+  downloadAndVerifyUpdate,
+  installStagedUpdate,
   getUpdateCompletionStatus,
+  getUpdaterState,
   onUpdaterProgress,
+  onUpdaterState,
   getDesktopInfo,
   type BackupExportResult,
   type BackupRestoreResult,
@@ -35,6 +38,7 @@ import {
   type UpdateCheckResult,
   type UpdateProgressEvent,
   type UpdateCompletionStatus,
+  type UpdaterStateSnapshot,
 } from "../../desktop/desktop-bridge"
 
 export interface SyncSettingsProps {
@@ -71,21 +75,83 @@ export function SyncSettings({ onOpenConflictModal }: SyncSettingsProps) {
 
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  // Updater state
+  // Updater state (synchronized with authoritative backend state machine)
   const [appVersion, setAppVersion] = useState<string>("1.0.5")
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false)
+  const [updaterState, setUpdaterState] = useState<UpdaterStateSnapshot | null>(null)
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null)
   const [updateError, setUpdateError] = useState<string | null>(null)
+  const [isDownloadingUpdate, setIsDownloadingUpdate] = useState(false)
   const [isInstallingUpdate, setIsInstallingUpdate] = useState(false)
   const [updateStatusMessage, setUpdateStatusMessage] = useState<string | null>(null)
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null)
   const [updateCompletion, setUpdateCompletion] = useState<UpdateCompletionStatus | null>(null)
+
+  const applyAuthoritativeUpdaterSnapshot = (snap: UpdaterStateSnapshot) => {
+    setUpdaterState(snap)
+    if (snap.current_version) setAppVersion(snap.current_version)
+    if (snap.completion_status && snap.completion_status.status !== "none") {
+      setUpdateCompletion(snap.completion_status)
+    }
+    const isBusyDownload =
+      snap.stage === "downloading" ||
+      snap.stage === "downloaded" ||
+      snap.stage === "verifying" ||
+      snap.stage === "verified"
+    setIsCheckingUpdate(snap.stage === "checking")
+    setIsDownloadingUpdate(isBusyDownload)
+    setIsInstallingUpdate(snap.stage === "installing" || snap.stage === "installed")
+
+    if (snap.target_version && snap.download_url) {
+      setUpdateResult((prev) => ({
+        available:
+          snap.stage !== "up-to-date" &&
+          snap.stage !== "relaunched" &&
+          snap.stage !== "idle",
+        current_version: snap.current_version,
+        target_version: snap.target_version,
+        release_notes: snap.release_notes,
+        pub_date: snap.pub_date,
+        download_url: snap.download_url,
+        signature: snap.signature,
+        endpoint: prev?.endpoint || "",
+        checked_at: prev?.checked_at || new Date().toISOString(),
+      }))
+    } else if (snap.stage === "up-to-date" || snap.stage === "relaunched") {
+      setUpdateResult((prev) =>
+        prev
+          ? { ...prev, available: false, target_version: null }
+          : null,
+      )
+    }
+
+    if (snap.message) {
+      setUpdateStatusMessage(snap.message)
+    }
+    if (snap.error) {
+      setUpdateError(snap.error)
+    } else if (
+      snap.stage === "checking" ||
+      snap.stage === "downloading" ||
+      snap.stage === "ready-to-install" ||
+      snap.stage === "installing" ||
+      snap.stage === "up-to-date" ||
+      snap.stage === "relaunched"
+    ) {
+      setUpdateError(null)
+    }
+  }
 
   useEffect(() => {
     if (isTauriDesktop()) {
       getDesktopInfo()
         .then((info) => {
           if (info?.app_version) setAppVersion(info.app_version)
+        })
+        .catch(() => {})
+      getUpdaterState()
+        .then((snap) => {
+          if (snap) applyAuthoritativeUpdaterSnapshot(snap)
         })
         .catch(() => {})
       getUpdateCompletionStatus()
@@ -101,23 +167,39 @@ export function SyncSettings({ onOpenConflictModal }: SyncSettingsProps) {
   useEffect(() => {
     if (!isTauriDesktop()) return
     let active = true
-    let unlistenFn: (() => void) | null = null
+    let unlistenProgress: (() => void) | null = null
+    let unlistenState: (() => void) | null = null
     onUpdaterProgress((evt) => {
       if (!active) return
       setUpdateProgress(evt)
+      if (evt.stage === "ready-to-install" || evt.stage === "verified") {
+        setIsDownloadingUpdate(false)
+      }
       if (evt.stage === "error" || evt.stage === "cancelled") {
+        setIsDownloadingUpdate(false)
         setIsInstallingUpdate(false)
       }
     }).then((fn) => {
       if (active) {
-        unlistenFn = fn
+        unlistenProgress = fn
+      } else {
+        fn()
+      }
+    })
+    onUpdaterState((snap) => {
+      if (!active) return
+      applyAuthoritativeUpdaterSnapshot(snap)
+    }).then((fn) => {
+      if (active) {
+        unlistenState = fn
       } else {
         fn()
       }
     })
     return () => {
       active = false
-      if (unlistenFn) unlistenFn()
+      if (unlistenProgress) unlistenProgress()
+      if (unlistenState) unlistenState()
     }
   }, [])
 
@@ -330,6 +412,7 @@ export function SyncSettings({ onOpenConflictModal }: SyncSettingsProps) {
 
   // 4. Handle Check for Updates
   const handleCheckUpdate = async () => {
+    if (isDownloadingUpdate || isInstallingUpdate) return
     setIsCheckingUpdate(true)
     setUpdateError(null)
     setUpdateStatusMessage(null)
@@ -348,26 +431,71 @@ export function SyncSettings({ onOpenConflictModal }: SyncSettingsProps) {
     }
   }
 
-  // 5. Handle Download & Install Update
-  const handleInstallUpdate = async () => {
-    if (!updateResult?.download_url || !updateResult?.target_version) return
-    setIsInstallingUpdate(true)
+  // 5. Step 1: Download and cryptographically verify update WITHOUT closing the app
+  const handleDownloadAndVerifyUpdate = async () => {
+    const targetVer = updaterState?.target_version || updateResult?.target_version
+    const dlUrl = updaterState?.download_url || updateResult?.download_url
+    const sig = updaterState?.signature ?? updateResult?.signature
+    if (!dlUrl || !targetVer || isDownloadingUpdate || isInstallingUpdate) return
+
+    setIsDownloadingUpdate(true)
     setUpdateError(null)
     setUpdateProgress({
       stage: "downloading",
-      target_version: updateResult.target_version,
+      target_version: targetVer,
       downloaded_bytes: 0,
       total_bytes: null,
       percent: 0,
-      message: `Downloading Cliniqo v${updateResult.target_version}...`,
+      message: `Downloading Cliniqo v${targetVer}...`,
     })
 
     try {
-      const res = await downloadAndLaunchUpdate(
-        updateResult.download_url,
-        updateResult.target_version,
-        updateResult.signature,
-      )
+      const res = await downloadAndVerifyUpdate(dlUrl, targetVer, sig)
+      setUpdateStatusMessage(res.status_message)
+      setUpdaterState((prev) => ({
+        stage: "ready-to-install",
+        current_version: prev?.current_version ?? appVersion,
+        target_version: targetVer,
+        download_url: prev?.download_url ?? dlUrl,
+        signature: prev?.signature ?? (sig ?? null),
+        release_notes: prev?.release_notes ?? updateResult?.release_notes ?? null,
+        pub_date: prev?.pub_date ?? updateResult?.pub_date ?? null,
+        installer_path: res.installer_path,
+        downloaded_bytes: prev?.downloaded_bytes ?? 0,
+        total_bytes: prev?.total_bytes ?? null,
+        percent: 100,
+        error: null,
+        message: res.status_message,
+        completion_status: prev?.completion_status ?? null,
+        install_in_progress: false,
+      }))
+    } catch (err: unknown) {
+      console.error("Update download/verification failed:", err)
+      setUpdateError(err instanceof Error ? err.message : String(err))
+      setUpdateProgress(null)
+    } finally {
+      setIsDownloadingUpdate(false)
+    }
+  }
+
+  // 6. Step 2: Once verified ("ready-to-install"), Update Now executes clean install & single auto-relaunch
+  const handleInstallUpdate = async () => {
+    const targetVer = updaterState?.target_version || updateResult?.target_version
+    if (!targetVer || isInstallingUpdate || isDownloadingUpdate) return
+
+    setIsInstallingUpdate(true)
+    setUpdateError(null)
+    setUpdateProgress({
+      stage: "installing",
+      target_version: targetVer,
+      downloaded_bytes: 0,
+      total_bytes: null,
+      percent: 100,
+      message: `Stopping background sync and installing Cliniqo v${targetVer}...`,
+    })
+
+    try {
+      const res = await installStagedUpdate(targetVer)
       setUpdateStatusMessage(res.status_message)
       if (!res.install_initiated) {
         setIsInstallingUpdate(false)
@@ -703,26 +831,48 @@ export function SyncSettings({ onOpenConflictModal }: SyncSettingsProps) {
 
           {updateResult?.available && (
             <div className="p-4 bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-900 rounded-lg space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <div>
                   <span className="text-xs font-semibold uppercase tracking-wider text-teal-700 dark:text-teal-300">
-                    Update Available
+                    {updaterState?.stage === "ready-to-install"
+                      ? "Ready to Install"
+                      : updaterState?.stage === "installing" || isInstallingUpdate
+                        ? "Installing Update"
+                        : "Update Available"}
                   </span>
                   <div className="text-base font-bold text-slate-900 dark:text-white mt-0.5">
                     Cliniqo Version {updateResult.target_version}
                   </div>
                 </div>
-                <Button
-                  variant="primary"
-                  onClick={handleInstallUpdate}
-                  loading={isInstallingUpdate}
-                  disabled={isInstallingUpdate}
-                >
-                  Update Now
-                </Button>
+                {updaterState?.stage === "ready-to-install" ||
+                updaterState?.stage === "installing" ||
+                updaterState?.stage === "installed" ||
+                isInstallingUpdate ? (
+                  <Button
+                    variant="primary"
+                    onClick={handleInstallUpdate}
+                    loading={isInstallingUpdate}
+                    disabled={isInstallingUpdate || isDownloadingUpdate}
+                  >
+                    {isInstallingUpdate ? "Updating..." : "Update Now"}
+                  </Button>
+                ) : (
+                  <Button
+                    variant="primary"
+                    onClick={handleDownloadAndVerifyUpdate}
+                    loading={isDownloadingUpdate}
+                    disabled={isDownloadingUpdate || isInstallingUpdate}
+                  >
+                    {isDownloadingUpdate
+                      ? updaterState?.stage === "verifying"
+                        ? "Verifying..."
+                        : "Downloading..."
+                      : "Download & Verify"}
+                  </Button>
+                )}
               </div>
 
-              {isInstallingUpdate && updateProgress && (
+              {(isDownloadingUpdate || isInstallingUpdate) && updateProgress && (
                 <div className="space-y-1.5 pt-1">
                   <div className="flex items-center justify-between text-xs text-teal-800 dark:text-teal-200">
                     <span>{updateProgress.message}</span>
@@ -741,7 +891,7 @@ export function SyncSettings({ onOpenConflictModal }: SyncSettingsProps) {
                 </div>
               )}
 
-              {!isInstallingUpdate && updateStatusMessage && (
+              {!isDownloadingUpdate && !isInstallingUpdate && updateStatusMessage && (
                 <div className="text-xs text-teal-800 dark:text-teal-200">
                   {updateStatusMessage}
                 </div>

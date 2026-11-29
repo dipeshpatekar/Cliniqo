@@ -42,6 +42,15 @@ import { PrescriptionEditModal } from "./PrescriptionEditModal"
 
 export const BookmarkSuccessIcon = SavedBookmarkIcon
 
+export function performPrescriptionPrintOnly(e?: {
+  preventDefault?: () => void
+}) {
+  e?.preventDefault?.()
+  if (typeof window !== "undefined") {
+    window.print()
+  }
+}
+
 export interface PrescriptionPreviewProps {
   go: (page: Page) => void
   patient: Patient
@@ -148,10 +157,7 @@ export function PrescriptionPreview({
   }, [])
 
   const handlePrint = (e?: React.MouseEvent) => {
-    e?.preventDefault()
-    if (typeof window !== "undefined") {
-      window.print()
-    }
+    performPrescriptionPrintOnly(e)
   }
 
   useEffect(() => {
@@ -169,6 +175,7 @@ export function PrescriptionPreview({
         e.key.toLowerCase() === "p" &&
         !e.shiftKey
       ) {
+        if (e.defaultPrevented) return
         e.preventDefault()
         e.stopPropagation()
         handlePrint()
@@ -571,7 +578,9 @@ export function PrescriptionPreview({
             const medicalHistoryText =
               medicalHistoryList.length > 0
                 ? medicalHistoryList.join(", ")
-                : (patient as any).medical_conditions?.trim() || null
+                : isViewingHistorical || prescriptionRecord
+                  ? null
+                  : (patient as any).medical_conditions?.trim() || null
             const diagnosisText = data.diagnosis?.trim() || null
 
             if (!chiefComplaintText && !medicalHistoryText && !diagnosisText) {
@@ -703,7 +712,13 @@ export function PrescriptionPreview({
             <div className="rx-footer-left">
               {showAllergyWarning &&
                 (() => {
-                  const genuine = getGenuineAllergies(patient.allergies)
+                  const allergySource =
+                    data.allergies !== undefined
+                      ? data.allergies
+                      : isViewingHistorical
+                        ? []
+                        : patient.allergies
+                  const genuine = getGenuineAllergies(allergySource)
                   if (genuine.length === 0) return null
                   return (
                     <div className="rx-allergy">

@@ -13,6 +13,7 @@ import {
 import { hasGenuineAllergies } from "../../utils/allergy"
 import {
   AlertCircle,
+  BedDouble,
   CalendarDays,
   ChevronRight,
   MessageCircle,
@@ -22,6 +23,8 @@ import {
   Users,
 } from "lucide-react"
 import {
+  getBrowserActiveIpdCount,
+  getBrowserPatientIpdSummary,
   getLocalConsultations,
   getDashboardSummary,
   isTauriDesktop,
@@ -29,6 +32,7 @@ import {
   type DashboardSummaryRecord,
   type DesktopSessionContext,
 } from "../../desktop/desktop-bridge"
+import { getPatientCareStatusMeta } from "../patients/ipdHelpers"
 
 export const Dashboard = memo(function Dashboard({
   go,
@@ -129,20 +133,63 @@ export const Dashboard = memo(function Dashboard({
       .length
   }, [useDesktopSummary, summary, patients])
 
-  const recordedConditions = useMemo(() => {
-    if (useDesktopSummary && summary) return summary.recorded_conditions
-    return patients.reduce(
-      (total, patient) => total + patient.conditions.length,
-      0,
-    )
-  }, [useDesktopSummary, summary, patients])
+  const opdToday = useMemo(() => {
+    if (useDesktopSummary && summary) return summary.opd_today ?? 0
+
+    const outpatientConsultationsToday = consultations.filter((consultation) => {
+      if (
+        consultation.status === "DRAFT" ||
+        !(consultation.consultation_date || consultation.updated_at || "").startsWith(todayIso)
+      ) {
+        return false
+      }
+      const patient = patientLookup.get(consultation.patient_id)
+      return Boolean(patient && !getPatientCareStatusMeta(patient).isIpdPatient)
+    })
+    if (outpatientConsultationsToday.length > 0) {
+      return outpatientConsultationsToday.length
+    }
+
+    return patients.filter(
+      (patient) =>
+        patient.lastVisit.toLowerCase().startsWith("today") &&
+        !getPatientCareStatusMeta(patient).isIpdPatient,
+    ).length
+  }, [useDesktopSummary, summary, consultations, patients, patientLookup, todayIso])
+
+  const activeIpdCount = useMemo(() => {
+    if (useDesktopSummary && summary) {
+      return summary.active_ipd_admissions ?? 0
+    }
+    const storeCount = getBrowserActiveIpdCount(desktopSession?.clinic_id)
+    if (storeCount > 0) return storeCount
+    const hasPersistedStore =
+      typeof window !== "undefined" &&
+      Boolean(window.localStorage?.getItem("cliniqo_local_ipd_store_v1"))
+    if (hasPersistedStore) return 0
+    return patients.filter(
+      (patient) =>
+        patient.ipdStatus === "UNDER_TREATMENT" ||
+        patient.ipdStatus === "ADMITTED",
+    ).length
+  }, [useDesktopSummary, summary, desktopSession?.clinic_id, patients])
 
   const recentPatientsList = useMemo(() => {
     if (useDesktopSummary && summary) {
       return summary.recent_patients.map(mapLocalRecordToPatient)
     }
-    return patients.slice(0, 5)
-  }, [useDesktopSummary, summary, patients])
+    const clinicKey = desktopSession?.clinic_id || "default"
+    return patients.slice(0, 5).map((p) => {
+      const ipd = getBrowserPatientIpdSummary(clinicKey, p.id)
+      if (!ipd.uhid && !ipd.ipdStatus && !ipd.activeAdmissionId) return p
+      return {
+        ...p,
+        uhid: ipd.uhid || p.uhid,
+        ipdStatus: ipd.ipdStatus || p.ipdStatus,
+        activeAdmissionId: ipd.activeAdmissionId,
+      }
+    })
+  }, [useDesktopSummary, summary, patients, desktopSession?.clinic_id])
 
   const weekday = new Intl.DateTimeFormat("en-IN", {
     weekday: "long",
@@ -188,9 +235,15 @@ export const Dashboard = memo(function Dashboard({
             },
             {
               variant: "purple",
-              label: "Recorded conditions",
-              value: String(recordedConditions),
+              label: "OPD today",
+              value: String(opdToday),
               icon: Stethoscope,
+            },
+            {
+              variant: "ipd",
+              label: "Admitted (IPD)",
+              value: String(activeIpdCount),
+              icon: BedDouble,
             },
           ].map((stat) => (
             <article
@@ -306,9 +359,13 @@ export const Dashboard = memo(function Dashboard({
                 recentPatientsList.map((patient) => {
                   const isNew =
                     patient.lastVisit === "No visits yet" || !patient.lastVisit
+                  const careMeta = getPatientCareStatusMeta(patient)
+                  const statusLabel = careMeta.isIpdPatient
+                    ? `${careMeta.department} · ${careMeta.shortStatusLabel}`
+                    : "OPD"
                   return (
                     <button
-                      className="consultation-row"
+                      className="consultation-row recent-patient-row"
                       key={patient.id}
                       onClick={() => onOpenPatient(patient)}
                     >
@@ -316,25 +373,13 @@ export const Dashboard = memo(function Dashboard({
                       <span className="patient-cell">
                         <strong>{patient.name}</strong>
                         <small>
-                          {getPublicPatientId(patient)} ·{" "}
+                          {getPublicPatientId(patient)}
+                          {patient.uhid ? ` · ${patient.uhid}` : ""} ·{" "}
                           {formatPatientAge(patient.age, "yrs", patient.ageMonths)}
                         </small>
                       </span>
-                      <span className="visit-reason">
-                        {isNew ? "Newly registered patient" : "Recorded visit"}
-                      </span>
-                      <StatusPill
-                        tone={
-                          isNew
-                            ? "info"
-                            : patient.syncStatus === "SYNCED"
-                              ? "success"
-                              : "neutral"
-                        }
-                      >
-                        {isNew
-                          ? "New Patient"
-                          : patient.syncStatus || "Local record"}
+                      <StatusPill tone={careMeta.tone}>
+                        {statusLabel}
                       </StatusPill>
                       <span className="time">
                         {isNew

@@ -42,6 +42,7 @@ import {
   IconButton,
   Field,
   TextInput,
+  DateTimeField,
   SelectInput,
   SearchableOptionSelect,
   type SearchOptionItem,
@@ -811,22 +812,16 @@ export function PrescriptionEditModal({
                   Consultation Information
                 </h3>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <Field label="Consultation Date">
-                  <TextInput
-                    type="date"
-                    value={consultationDate}
-                    onChange={(e) => setConsultationDate(e.target.value)}
-                  />
-                </Field>
-                <Field label="Consultation Time">
-                  <TextInput
-                    type="time"
-                    value={consultationTime}
-                    onChange={(e) => setConsultationTime(e.target.value)}
-                  />
-                </Field>
-              </div>
+              <Field label="Consultation Date & Time">
+                <DateTimeField
+                  dateAriaLabel="Consultation Date"
+                  timeAriaLabel="Consultation Time"
+                  dateValue={consultationDate}
+                  timeValue={consultationTime}
+                  onDateChange={(nextDate) => setConsultationDate(nextDate)}
+                  onTimeChange={(nextTime) => setConsultationTime(nextTime)}
+                />
+              </Field>
             </div>
 
             {/* 2. CLINICAL NOTES SECTION */}

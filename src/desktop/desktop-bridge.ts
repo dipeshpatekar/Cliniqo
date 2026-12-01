@@ -73,6 +73,7 @@ export interface PatientsPageQueryArgs {
   clinic_id: string
   query?: string | null
   gender?: string | null
+  care_type?: string | null
   sort?: "newest" | "oldest" | "name_asc" | string | null
   start_date?: string | null
   end_date?: string | null
@@ -103,8 +104,10 @@ export interface DashboardRecentConsultation {
 export interface DashboardSummaryRecord {
   total_patients: number
   seen_today: number
+  opd_today: number
   allergy_records: number
   recorded_conditions: number
+  active_ipd_admissions?: number
   recent_consultations: DashboardRecentConsultation[]
   recent_patients: LocalPatientRecord[]
 }
@@ -174,6 +177,239 @@ export interface LocalPatientRecord {
   updated_at: string
   created_at?: string | null
   last_visit?: string | null
+  uhid?: string | null
+  ipd_status?: string | null
+  active_admission_id?: string | null
+}
+
+export type IpdAdmissionStatus = "ADMITTED" | "UNDER_TREATMENT" | "DISCHARGED"
+
+export interface LocalIpdAdmissionRecord {
+  id: string
+  clinic_id: string
+  patient_id: string
+  uhid: string
+  admission_number: string
+  admission_date: string
+  status: IpdAdmissionStatus
+  discharged_at: string | null
+  admission_reason: string
+  diagnosis: string
+  attending_doctor_id?: string | null
+  attending_doctor_name: string
+  attending_doctor_qualification?: string | null
+  attending_doctor_registration?: string | null
+  department: string
+  ward: string
+  room: string
+  bed: string
+  clinical_notes?: string | null
+  has_discharge_card: boolean
+  discharge_card_id?: string | null
+  sync_status: string
+  local_version: number
+  created_at: string
+  updated_at: string
+}
+
+export interface IpdDischargeMedicine {
+  name: string
+  formulation: string
+  strength: string
+  dose: string
+  frequency: string
+  duration: string
+  food: string
+  directions: string
+  route?: string | null
+}
+
+export interface IpdInvestigationEntry {
+  date: string
+  name: string
+  findings: string
+}
+
+export interface LocalIpdVitals {
+  systolic: string
+  diastolic: string
+  heart_rate: string
+  spo2: string
+  temperature: string
+  height: string
+  weight: string
+}
+
+export interface LocalIpdDischargeRecord {
+  id: string
+  clinic_id: string
+  admission_id: string
+  patient_id: string
+  uhid: string
+  admission_number: string
+  discharge_number: string
+  admission_date: string
+  discharge_date: string
+  final_diagnosis: string
+  treatment_summary: string
+  procedures: string[]
+  discharge_medicines: IpdDischargeMedicine[]
+  discharge_medicines_text?: string | null
+  discharge_instructions: string
+  follow_up_recommendations: string
+  attending_doctor_name: string
+  attending_doctor_qualification?: string | null
+  attending_doctor_registration?: string | null
+  department: string
+  ward: string
+  room: string
+  bed: string
+  condition_at_discharge?: string | null
+  clinical_notes?: string | null
+  vitals?: LocalIpdVitals | null
+  systemic_examination?: string | null
+  investigations?: string | null
+  further_plan?: string | null
+  rmo_name?: string | null
+  rmo_qualification?: string | null
+  consultant_name?: string | null
+  consultant_qualification?: string | null
+  consultant_registration?: string | null
+  nature_of_discharge?: string | null
+  secondary_diagnosis?: string | null
+  associated_conditions?: string | null
+  chief_complaints?: string[]
+  chief_complaints_text?: string | null
+  general_examination_findings?: string | null
+  systemic_cvs?: string | null
+  systemic_cns?: string | null
+  systemic_rs?: string | null
+  systemic_pa?: string | null
+  systemic_other?: string | null
+  radiological_investigations?: IpdInvestigationEntry[]
+  pathological_investigations?: IpdInvestigationEntry[]
+  treatment_plan_medical?: string | null
+  treatment_plan_surgical?: string | null
+  treatment_plan_other?: string | null
+  course_of_hospital?: string | null
+  treatment_given_medicines?: IpdDischargeMedicine[]
+  diet_instructions?: string | null
+  activity_restrictions?: string | null
+  wound_care?: string | null
+  follow_up_date?: string | null
+  emergency_contact_number?: string | null
+  emergency_warning_message?: string | null
+  emergency_warning_signs?: string[]
+  sync_status: string
+  local_version: number
+  created_at: string
+  updated_at: string
+}
+
+export interface RegisterIpdPatientArgs extends LocalPatientArgs {
+  admission_date: string
+  admission_reason: string
+  diagnosis: string
+  attending_doctor_id?: string | null
+  attending_doctor_name: string
+  attending_doctor_qualification?: string | null
+  attending_doctor_registration?: string | null
+  department: string
+  ward: string
+  room: string
+  bed: string
+  clinical_notes?: string | null
+}
+
+export interface RegisterIpdPatientResult {
+  patient: LocalPatientRecord
+  admission: LocalIpdAdmissionRecord
+}
+
+export interface AdmitPatientToIpdArgs {
+  clinic_id: string
+  patient_id: string
+  admission_date: string
+  admission_reason: string
+  diagnosis: string
+  attending_doctor_id?: string | null
+  attending_doctor_name: string
+  attending_doctor_qualification?: string | null
+  attending_doctor_registration?: string | null
+  department: string
+  ward: string
+  room: string
+  bed: string
+  clinical_notes?: string | null
+}
+
+export interface UpdateIpdAdmissionArgs {
+  clinic_id: string
+  admission_id: string
+  status?: IpdAdmissionStatus | null
+  admission_reason?: string | null
+  diagnosis?: string | null
+  attending_doctor_id?: string | null
+  attending_doctor_name?: string | null
+  attending_doctor_qualification?: string | null
+  attending_doctor_registration?: string | null
+  department?: string | null
+  ward?: string | null
+  room?: string | null
+  bed?: string | null
+  clinical_notes?: string | null
+}
+
+export interface CreateIpdDischargeArgs {
+  clinic_id: string
+  admission_id: string
+  discharge_date: string
+  final_diagnosis: string
+  treatment_summary: string
+  procedures: string[]
+  discharge_medicines: IpdDischargeMedicine[]
+  discharge_medicines_text?: string | null
+  discharge_instructions: string
+  follow_up_recommendations: string
+  attending_doctor_name?: string | null
+  attending_doctor_qualification?: string | null
+  attending_doctor_registration?: string | null
+  condition_at_discharge?: string | null
+  clinical_notes?: string | null
+  vitals?: LocalIpdVitals | null
+  systemic_examination?: string | null
+  investigations?: string | null
+  further_plan?: string | null
+  rmo_name?: string | null
+  rmo_qualification?: string | null
+  consultant_name?: string | null
+  consultant_qualification?: string | null
+  consultant_registration?: string | null
+  nature_of_discharge?: string | null
+  secondary_diagnosis?: string | null
+  associated_conditions?: string | null
+  chief_complaints?: string[]
+  chief_complaints_text?: string | null
+  general_examination_findings?: string | null
+  systemic_cvs?: string | null
+  systemic_cns?: string | null
+  systemic_rs?: string | null
+  systemic_pa?: string | null
+  systemic_other?: string | null
+  radiological_investigations?: IpdInvestigationEntry[]
+  pathological_investigations?: IpdInvestigationEntry[]
+  treatment_plan_medical?: string | null
+  treatment_plan_surgical?: string | null
+  treatment_plan_other?: string | null
+  course_of_hospital?: string | null
+  treatment_given_medicines?: IpdDischargeMedicine[]
+  diet_instructions?: string | null
+  activity_restrictions?: string | null
+  wound_care?: string | null
+  follow_up_date?: string | null
+  emergency_contact_number?: string | null
+  emergency_warning_message?: string | null
+  emergency_warning_signs?: string[]
 }
 
 export interface LocalConsultationArgs {
@@ -200,6 +436,25 @@ export interface LocalConsultationRecord {
   server_version: number
   local_version: number
   updated_at: string
+}
+
+export interface AdviceInstructionRecord {
+  id: string
+  clinic_id: string
+  server_id: string | null
+  text: string
+  is_deleted: boolean
+  sync_status: "PENDING" | "SYNCED" | "CONFLICT" | "FAILED" | "LOCAL_ONLY"
+  server_version: number
+  local_version: number
+  created_at: string
+  updated_at: string
+}
+
+export interface SaveAdviceInstructionArgs {
+  clinic_id: string
+  id?: string | null
+  text: string
 }
 
 export interface LocalPrescriptionArgs {
@@ -233,6 +488,8 @@ export interface UpdatePrescriptionArgs {
   clinic_id: string
   prescription_id: string
   items_json: string
+  patient_id?: string | null
+  consultation_id?: string | null
 }
 
 export interface ReviseLocalPrescriptionArgs {
@@ -241,11 +498,25 @@ export interface ReviseLocalPrescriptionArgs {
   expected_revision_number: number
   items_json: string
   reason_for_revision?: string
+  patient_id?: string | null
   new_consultation_id?: string | null
   new_consultation_date?: string | null
   new_chief_complaint?: string | null
   new_diagnosis?: string | null
   new_clinical_snapshot_json?: string | null
+}
+
+export interface PrescriptionIntegrityAuditEntry {
+  id: string
+  clinic_id: string
+  prescription_id: string
+  consultation_id: string | null
+  prescription_patient_id: string | null
+  consultation_patient_id: string | null
+  issue_type: string
+  details: string
+  detected_at: string
+  resolved: boolean
 }
 
 export interface FinalizeConsultationWithPrescriptionArgs {
@@ -1031,6 +1302,126 @@ export async function getLocalConsultations(
   return result ?? []
 }
 
+function getBrowserAdviceStorageKey(clinicId: string): string {
+  return `cliniqo_advice_instructions_${clinicId || "default"}`
+}
+
+export async function getAdviceInstructions(
+  clinicId: string,
+): Promise<AdviceInstructionRecord[]> {
+  if (!clinicId) return []
+  if (isTauriDesktop()) {
+    const result = await invokeTauri<AdviceInstructionRecord[]>(
+      "get_advice_instructions",
+      { clinicId },
+    )
+    return result ?? []
+  }
+
+  try {
+    const raw = window.localStorage.getItem(getBrowserAdviceStorageKey(clinicId))
+    const records = raw ? JSON.parse(raw) : []
+    return Array.isArray(records)
+      ? records.filter(
+          (record): record is AdviceInstructionRecord =>
+            Boolean(record) &&
+            typeof record.id === "string" &&
+            typeof record.text === "string" &&
+            !record.is_deleted,
+        )
+      : []
+  } catch {
+    return []
+  }
+}
+
+export async function saveAdviceInstruction(
+  args: SaveAdviceInstructionArgs,
+): Promise<AdviceInstructionRecord | null> {
+  const text = args.text.trim()
+  if (!args.clinic_id || !text) return null
+  if (isTauriDesktop()) {
+    return invokeTauri<AdviceInstructionRecord>("save_advice_instruction", {
+      args: { ...args, text },
+    })
+  }
+
+  const key = getBrowserAdviceStorageKey(args.clinic_id)
+  let existing: AdviceInstructionRecord[] = []
+  try {
+    const raw = window.localStorage.getItem(key)
+    const parsed = raw ? JSON.parse(raw) : []
+    if (Array.isArray(parsed)) {
+      existing = parsed.filter(
+        (record): record is AdviceInstructionRecord =>
+          Boolean(record) &&
+          typeof record.id === "string" &&
+          typeof record.text === "string" &&
+          !record.is_deleted,
+      )
+    }
+  } catch {
+    existing = []
+  }
+  const normalized = text.split(/\s+/).join(" ").toLowerCase()
+  const duplicate = existing.find(
+    (record) =>
+      record.id !== args.id &&
+      record.text.split(/\s+/).join(" ").toLowerCase() === normalized,
+  )
+  if (args.id && duplicate) {
+    throw new Error("Another saved advice entry already contains this text.")
+  }
+  const match = args.id
+    ? existing.find((record) => record.id === args.id)
+    : existing.find(
+        (record) =>
+          record.text.split(/\s+/).join(" ").toLowerCase() === normalized,
+      )
+  const now = new Date().toISOString()
+  const record: AdviceInstructionRecord = match
+    ? { ...match, text, updated_at: now, local_version: match.local_version + 1 }
+    : {
+        id:
+          args.id ||
+          (typeof crypto !== "undefined" && "randomUUID" in crypto
+            ? crypto.randomUUID()
+            : `advice-${Date.now()}-${Math.random().toString(36).slice(2)}`),
+        clinic_id: args.clinic_id,
+        server_id: null,
+        text,
+        is_deleted: false,
+        sync_status: "LOCAL_ONLY",
+        server_version: 0,
+        local_version: 1,
+        created_at: now,
+        updated_at: now,
+      }
+  const records = match
+    ? existing.map((item) => (item.id === match.id ? record : item))
+    : [record, ...existing]
+  window.localStorage.setItem(key, JSON.stringify(records))
+  return record
+}
+
+export async function deleteAdviceInstruction(
+  clinicId: string,
+  id: string,
+): Promise<void> {
+  if (!clinicId || !id) return
+  if (isTauriDesktop()) {
+    await invokeTauri<void>("delete_advice_instruction", { clinicId, id })
+    return
+  }
+
+  const key = getBrowserAdviceStorageKey(clinicId)
+  const records = await getAdviceInstructions(clinicId)
+  window.localStorage.setItem(
+    key,
+    JSON.stringify(records.filter((record) => record.id !== id)),
+  )
+}
+
 /**
  * Retrieves the medical history (conditions array) from the patient's most recent finalized consultation.
  * Strictly filters by patientId to prevent leakage across different patients.
@@ -1114,6 +1505,17 @@ export async function getLocalPrescriptions(
   const result = await invokeTauri<LocalPrescriptionRecord[]>(
     "get_local_prescriptions",
     { clinicId, patientId: patientId || null },
+  )
+  return result ?? []
+}
+
+export async function getPrescriptionIntegrityAudit(
+  clinicId: string,
+): Promise<PrescriptionIntegrityAuditEntry[]> {
+  if (!isTauriDesktop()) return []
+  const result = await invokeTauri<PrescriptionIntegrityAuditEntry[]>(
+    "get_prescription_integrity_audit",
+    { clinicId },
   )
   return result ?? []
 }
@@ -2101,6 +2503,12 @@ export async function saveClinicProfile(
   return saved
 }
 
+export interface CoDoctorEntry {
+  id?: string
+  name: string
+  qualification: string
+}
+
 export interface DoctorProfile {
   doctor_id: string
   full_name: string
@@ -2109,7 +2517,33 @@ export interface DoctorProfile {
   qualification: string
   registration_number: string
   gender: string
+  co_doctor_name?: string | null
+  co_doctor_qualification?: string | null
+  co_doctor_registration_number?: string | null
+  co_doctors?: CoDoctorEntry[] | null
+  co_doctors_json?: string | null
   updated_at?: string | null
+}
+
+function normalizeDoctorProfile(profile: DoctorProfile | null): DoctorProfile | null {
+  if (!profile) return null
+  if (!profile.co_doctors && profile.co_doctors_json) {
+    try {
+      const parsed = JSON.parse(profile.co_doctors_json)
+      if (Array.isArray(parsed)) {
+        profile.co_doctors = parsed
+      }
+    } catch {}
+  }
+  if ((!profile.co_doctors || profile.co_doctors.length === 0) && profile.co_doctor_name?.trim()) {
+    profile.co_doctors = [
+      {
+        name: profile.co_doctor_name.trim(),
+        qualification: profile.co_doctor_qualification?.trim() || "",
+      },
+    ]
+  }
+  return profile
 }
 
 export async function getDoctorProfile(
@@ -2117,9 +2551,10 @@ export async function getDoctorProfile(
 ): Promise<DoctorProfile | null> {
   if (isTauriDesktop()) {
     try {
-      return await invokeTauri<DoctorProfile | null>("get_doctor_profile", {
+      const res = await invokeTauri<DoctorProfile | null>("get_doctor_profile", {
         doctorId: doctorId || null,
       })
+      return normalizeDoctorProfile(res)
     } catch (e) {
       console.warn("Failed to retrieve doctor profile from desktop SQLite:", e)
       return null
@@ -2127,11 +2562,17 @@ export async function getDoctorProfile(
   }
 
   try {
-    if (typeof window !== "undefined" && window.localStorage) {
-      const raw = window.localStorage.getItem(
+    const storage =
+      typeof window !== "undefined" && window.localStorage
+        ? window.localStorage
+        : typeof globalThis !== "undefined" && (globalThis as any).localStorage
+          ? (globalThis as any).localStorage
+          : null
+    if (storage) {
+      const raw = storage.getItem(
         `cliniqo_doctor_profile_${doctorId || "default"}`,
       )
-      if (raw) return JSON.parse(raw)
+      if (raw) return normalizeDoctorProfile(JSON.parse(raw))
     }
   } catch {}
   return null
@@ -2140,19 +2581,27 @@ export async function getDoctorProfile(
 export async function saveDoctorProfile(
   args: Omit<DoctorProfile, "updated_at">,
 ): Promise<DoctorProfile | null> {
+  if (args.co_doctors && !args.co_doctors_json) {
+    args = {
+      ...args,
+      co_doctors_json: JSON.stringify(args.co_doctors),
+    }
+  }
+
   let saved: DoctorProfile | null = null
   if (isTauriDesktop()) {
     try {
       saved = await invokeTauri<DoctorProfile>("save_doctor_profile", { args })
+      saved = normalizeDoctorProfile(saved)
     } catch (e) {
       console.warn("Failed to persist doctor profile to desktop SQLite:", e)
       return null
     }
   } else {
-    saved = {
+    saved = normalizeDoctorProfile({
       ...args,
       updated_at: new Date().toISOString(),
-    }
+    })
     try {
       if (typeof window !== "undefined" && window.localStorage) {
         window.localStorage.setItem(
@@ -3021,4 +3470,766 @@ export async function downloadAndLaunchUpdate(
     requires_restart: true,
     cancelled: false,
   }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// IPD (Inpatient Department) IPC + Local Browser Store Fallback
+// Strictly local-only; never queued to cloud sync.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const BROWSER_IPD_STORAGE_KEY = "cliniqo_local_ipd_store_v1"
+
+interface BrowserIpdClinicStore {
+  udiByPatientId: Record<string, string>
+  counters: Record<string, number>
+  admissions: LocalIpdAdmissionRecord[]
+  discharges: LocalIpdDischargeRecord[]
+}
+
+const memoryIpdStore: Record<string, BrowserIpdClinicStore> = {}
+
+function normalizeBrowserAdmission(raw: any): LocalIpdAdmissionRecord {
+  const uhid =
+    typeof raw?.uhid === "string"
+      ? raw.uhid
+      : typeof raw?.udi_id === "string"
+        ? raw.udi_id
+        : ""
+  return {
+    ...raw,
+    uhid,
+    status: raw?.status === "ADMITTED" ? "UNDER_TREATMENT" : raw?.status,
+  }
+}
+
+function normalizeBrowserDischarge(raw: any): LocalIpdDischargeRecord {
+  const uhid =
+    typeof raw?.uhid === "string"
+      ? raw.uhid
+      : typeof raw?.udi_id === "string"
+        ? raw.udi_id
+        : ""
+  return {
+    ...raw,
+    uhid,
+  }
+}
+
+function loadBrowserIpdClinicStore(clinicId: string): BrowserIpdClinicStore {
+  const key = clinicId || "default"
+  if (typeof window !== "undefined" && window.localStorage) {
+    try {
+      const raw = window.localStorage.getItem(BROWSER_IPD_STORAGE_KEY)
+      if (raw) {
+        const all = JSON.parse(raw) as Record<string, BrowserIpdClinicStore>
+        if (all && all[key]) {
+          return {
+            udiByPatientId: all[key].udiByPatientId || {},
+            counters: all[key].counters || {},
+            admissions: Array.isArray(all[key].admissions)
+              ? all[key].admissions.map(normalizeBrowserAdmission)
+              : [],
+            discharges: Array.isArray(all[key].discharges)
+              ? all[key].discharges.map(normalizeBrowserDischarge)
+              : [],
+          }
+        }
+      }
+    } catch {}
+  }
+  return (
+    memoryIpdStore[key] || {
+      udiByPatientId: {},
+      counters: {},
+      admissions: [],
+      discharges: [],
+    }
+  )
+}
+
+function saveBrowserIpdClinicStore(
+  clinicId: string,
+  store: BrowserIpdClinicStore,
+): void {
+  const key = clinicId || "default"
+  memoryIpdStore[key] = store
+  if (typeof window !== "undefined" && window.localStorage) {
+    try {
+      const raw = window.localStorage.getItem(BROWSER_IPD_STORAGE_KEY)
+      const all = raw
+        ? (JSON.parse(raw) as Record<string, BrowserIpdClinicStore>)
+        : {}
+      all[key] = store
+      window.localStorage.setItem(BROWSER_IPD_STORAGE_KEY, JSON.stringify(all))
+    } catch {}
+  }
+}
+
+function isPlaceholderDoctorName(name?: string | null): boolean {
+  const normalized = (name || "").trim().toLowerCase()
+  const stripped = normalized
+    .replace(/^dr\.?\s*/i, "")
+    .trim()
+  return (
+    !normalized ||
+    ["", "na", "n/a", "n.a.", "none", "null", "-", "—", "unknown", "tbd", "doctor"].includes(
+      stripped,
+    )
+  )
+}
+
+function allocateBrowserSeq(
+  store: BrowserIpdClinicStore,
+  seqName: string,
+  prefix: string,
+  digits: number,
+  existingCodes: Array<string | null | undefined>,
+  options?: {
+    compact?: boolean
+    legacySeqName?: string
+    legacyPrefix?: string
+  },
+): string {
+  const year = new Date().getFullYear()
+  const scopedKey = `${seqName}_${year}`
+  let maxSeq = store.counters[scopedKey] || 0
+  if (options?.legacySeqName) {
+    const legacyKey = `${options.legacySeqName}_${year}`
+    maxSeq = Math.max(maxSeq, store.counters[legacyKey] || 0)
+  }
+  const compact = Boolean(options?.compact)
+  const re = compact
+    ? new RegExp(`^${prefix}${year}(\\d+)$`, "i")
+    : new RegExp(`^${prefix}-${year}-(\\d+)$`, "i")
+  const legacyRe = options?.legacyPrefix
+    ? new RegExp(`^${options.legacyPrefix}-${year}-(\\d+)$`, "i")
+    : null
+  const validCodes = existingCodes.filter(
+    (code): code is string => typeof code === "string" && code.trim().length > 0,
+  )
+  for (const code of validCodes) {
+    const m = code.match(re) || (legacyRe ? code.match(legacyRe) : null)
+    if (m) {
+      const parsed = Number(m[1])
+      if (parsed > maxSeq) maxSeq = parsed
+    }
+  }
+  const existingSet = new Set(validCodes.map((c) => c.toUpperCase()))
+  const formatCode = (seq: number) =>
+    compact
+      ? `${prefix}${year}${String(seq).padStart(digits, "0")}`
+      : `${prefix}-${year}-${String(seq).padStart(digits, "0")}`
+  let nextSeq = maxSeq + 1
+  while (existingSet.has(formatCode(nextSeq).toUpperCase())) {
+    nextSeq += 1
+  }
+  store.counters[scopedKey] = nextSeq
+  return formatCode(nextSeq)
+}
+
+export function getBrowserPatientIpdSummary(
+  clinicId: string,
+  patientId: string,
+): {
+  uhid?: string
+  ipdStatus?: IpdAdmissionStatus
+  activeAdmissionId?: string
+} {
+  if (!clinicId || !patientId) return {}
+  const store = loadBrowserIpdClinicStore(clinicId)
+  const uhid = store.udiByPatientId[patientId]
+  const patientAdmissions = store.admissions
+    .filter((a) => a.patient_id === patientId)
+    .sort((a, b) => {
+      const aActive =
+        a.status === "ADMITTED" || a.status === "UNDER_TREATMENT" ? 0 : 1
+      const bActive =
+        b.status === "ADMITTED" || b.status === "UNDER_TREATMENT" ? 0 : 1
+      if (aActive !== bActive) return aActive - bActive
+      return (b.admission_date || "").localeCompare(a.admission_date || "")
+    })
+  const top = patientAdmissions[0]
+  return {
+    uhid: uhid || top?.uhid,
+    ipdStatus: top?.status === "ADMITTED" ? "UNDER_TREATMENT" : top?.status,
+    activeAdmissionId:
+      top && (top.status === "ADMITTED" || top.status === "UNDER_TREATMENT")
+        ? top.id
+        : undefined,
+  }
+}
+
+export function getBrowserActiveIpdCount(clinicId?: string): number {
+  const store = loadBrowserIpdClinicStore(clinicId || "default")
+  const activePatientIds = new Set(
+    store.admissions
+      .filter((a) => a.status === "ADMITTED" || a.status === "UNDER_TREATMENT")
+      .map((a) => a.patient_id),
+  )
+  return activePatientIds.size
+}
+
+const BROWSER_PATIENTS_STORAGE_KEY = "cliniqo_local_patients_store_v1"
+
+export function loadBrowserPatientsStore<
+  T extends {
+    id: string
+    uhid?: string
+    ipdStatus?: IpdAdmissionStatus | "OPD"
+    activeAdmissionId?: string
+  },
+>(clinicId: string | undefined, fallback: T[]): T[] {
+  const key = clinicId || "default"
+  let records = fallback
+  if (typeof window !== "undefined" && window.localStorage) {
+    try {
+      const raw = window.localStorage.getItem(BROWSER_PATIENTS_STORAGE_KEY)
+      if (raw) {
+        const all = JSON.parse(raw) as Record<string, T[]>
+        if (all && Array.isArray(all[key]) && all[key].length > 0) {
+          records = all[key]
+        }
+      }
+    } catch {}
+  }
+  return records.map((patient) => {
+    const summary = getBrowserPatientIpdSummary(key, patient.id)
+    if (!summary.uhid && !summary.ipdStatus && !summary.activeAdmissionId) {
+      return patient
+    }
+    return {
+      ...patient,
+      uhid: summary.uhid || patient.uhid,
+      ipdStatus: summary.ipdStatus || patient.ipdStatus,
+      activeAdmissionId: summary.activeAdmissionId,
+    }
+  })
+}
+
+export function saveBrowserPatientsStore<T>(
+  clinicId: string | undefined,
+  patients: T[],
+): void {
+  if (typeof window === "undefined" || !window.localStorage) return
+  const key = clinicId || "default"
+  try {
+    const raw = window.localStorage.getItem(BROWSER_PATIENTS_STORAGE_KEY)
+    const all = raw ? (JSON.parse(raw) as Record<string, T[]>) : {}
+    all[key] = patients
+    window.localStorage.setItem(
+      BROWSER_PATIENTS_STORAGE_KEY,
+      JSON.stringify(all),
+    )
+  } catch {}
+}
+
+export async function registerIpdPatient(
+  args: RegisterIpdPatientArgs,
+): Promise<RegisterIpdPatientResult> {
+  if (isTauriDesktop()) {
+    const res = await invokeTauri<RegisterIpdPatientResult>(
+      "register_ipd_patient",
+      { args },
+    )
+    if (!res) {
+      throw new Error("Desktop IPC returned empty result during atomic IPD patient registration.")
+    }
+    return res
+  }
+
+  throw new Error("registerIpdPatient browser mode handled in App orchestrator")
+}
+
+export async function admitPatientToIpd(
+  args: AdmitPatientToIpdArgs,
+): Promise<LocalIpdAdmissionRecord> {
+  if (isTauriDesktop()) {
+    const res = await invokeTauri<LocalIpdAdmissionRecord>(
+      "admit_patient_to_ipd",
+      { args },
+    )
+    if (!res) {
+      throw new Error("Desktop IPC returned empty result while creating IPD admission.")
+    }
+    return res
+  }
+
+  if (isPlaceholderDoctorName(args.attending_doctor_name)) {
+    throw new Error(
+      "A valid Attending Doctor name is required (placeholders like 'na' are not allowed).",
+    )
+  }
+  if (
+    !args.admission_date?.trim() ||
+    !args.admission_reason?.trim() ||
+    !args.diagnosis?.trim() ||
+    !args.department?.trim() ||
+    !args.ward?.trim() ||
+    !args.bed?.trim()
+  ) {
+    throw new Error("All required IPD admission details must be completed.")
+  }
+
+  const clinicId = (args.clinic_id || "default").trim()
+  const patientId = args.patient_id.trim()
+  const store = loadBrowserIpdClinicStore(clinicId)
+
+  const existingActive = store.admissions.find(
+    (a) =>
+      a.patient_id === patientId &&
+      (a.status === "ADMITTED" || a.status === "UNDER_TREATMENT"),
+  )
+  if (existingActive) {
+    throw new Error(
+      `Duplicate active IPD admission: Patient already has an active IPD admission (${existingActive.admission_number}).`,
+    )
+  }
+
+  const existingUhid = store.udiByPatientId[patientId]
+  const uhid =
+    existingUhid && existingUhid.trim().length > 0
+      ? existingUhid
+      : allocateBrowserSeq(
+          store,
+          "uhid_hms",
+          "HMS",
+          6,
+          [
+            ...Object.values(store.udiByPatientId),
+            ...store.admissions.map((a) => a.uhid),
+          ],
+          {
+            compact: true,
+            legacySeqName: "uhid_hms_mum",
+            legacyPrefix: "HMS-MUM",
+          },
+        )
+  store.udiByPatientId[patientId] = uhid
+
+  const admissionNumber = allocateBrowserSeq(
+    store,
+    "ipd_adm",
+    "",
+    6,
+    store.admissions.map((a) => a.admission_number),
+    {
+      compact: true,
+      legacySeqName: "ipd_adm_hms_mum",
+      legacyPrefix: "ADM-HMS-MUM",
+    },
+  )
+
+  const now = new Date().toISOString()
+  const record: LocalIpdAdmissionRecord = {
+    id: `adm-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    clinic_id: clinicId,
+    patient_id: patientId,
+    uhid,
+    admission_number: admissionNumber,
+    admission_date: args.admission_date.trim(),
+    status: "UNDER_TREATMENT",
+    discharged_at: null,
+    admission_reason: args.admission_reason.trim(),
+    diagnosis: args.diagnosis.trim(),
+    attending_doctor_id: args.attending_doctor_id || null,
+    attending_doctor_name: args.attending_doctor_name.trim(),
+    attending_doctor_qualification: args.attending_doctor_qualification || null,
+    attending_doctor_registration: args.attending_doctor_registration || null,
+    department: args.department.trim(),
+    ward: args.ward.trim(),
+    room: args.room.trim(),
+    bed: args.bed.trim(),
+    clinical_notes: args.clinical_notes || null,
+    has_discharge_card: false,
+    discharge_card_id: null,
+    sync_status: "LOCAL_ONLY",
+    local_version: 1,
+    created_at: now,
+    updated_at: now,
+  }
+
+  store.admissions = [record, ...store.admissions]
+  saveBrowserIpdClinicStore(clinicId, store)
+  return record
+}
+
+export async function getPatientIpdAdmissions(
+  clinicId: string,
+  patientId: string,
+): Promise<LocalIpdAdmissionRecord[]> {
+  if (isTauriDesktop()) {
+    const res = await invokeTauri<LocalIpdAdmissionRecord[]>(
+      "get_patient_ipd_admissions",
+      { clinicId, patientId },
+    )
+    return res ?? []
+  }
+
+  const store = loadBrowserIpdClinicStore(clinicId)
+  return store.admissions
+    .filter((a) => a.patient_id === patientId)
+    .map((a) => {
+      const dis = store.discharges.find((d) => d.admission_id === a.id)
+      return {
+        ...a,
+        has_discharge_card: Boolean(dis),
+        discharge_card_id: dis?.id || null,
+      }
+    })
+    .sort((a, b) => {
+      const aActive =
+        a.status === "ADMITTED" || a.status === "UNDER_TREATMENT" ? 0 : 1
+      const bActive =
+        b.status === "ADMITTED" || b.status === "UNDER_TREATMENT" ? 0 : 1
+      if (aActive !== bActive) return aActive - bActive
+      return (b.admission_date || "").localeCompare(a.admission_date || "")
+    })
+}
+
+export async function updateIpdAdmission(
+  args: UpdateIpdAdmissionArgs,
+): Promise<LocalIpdAdmissionRecord> {
+  if (isTauriDesktop()) {
+    const res = await invokeTauri<LocalIpdAdmissionRecord>(
+      "update_ipd_admission",
+      { args },
+    )
+    if (!res) {
+      throw new Error("Desktop IPC returned empty result while updating IPD admission.")
+    }
+    return res
+  }
+
+  const clinicId = (args.clinic_id || "default").trim()
+  const store = loadBrowserIpdClinicStore(clinicId)
+  const idx = store.admissions.findIndex(
+    (a) =>
+      a.id === args.admission_id || a.admission_number === args.admission_id,
+  )
+  if (idx === -1) {
+    throw new Error(`Admission ${args.admission_id} not found.`)
+  }
+  const current = store.admissions[idx]
+  if (current.status === "DISCHARGED") {
+    throw new Error(
+      "Discharged admission records are immutable and cannot be modified.",
+    )
+  }
+  let nextStatus = current.status
+  if (args.status) {
+    if (args.status === "ADMITTED" && current.status === "UNDER_TREATMENT") {
+      throw new Error(
+        "Cannot revert an admission from Under Treatment back to Admitted.",
+      )
+    }
+    if (args.status === "DISCHARGED") {
+      throw new Error(
+        "Use the explicit Discharge Patient workflow to finalize discharge.",
+      )
+    }
+    nextStatus = args.status
+  }
+
+  const updated: LocalIpdAdmissionRecord = {
+    ...current,
+    status: nextStatus,
+    admission_reason: args.admission_reason ?? current.admission_reason,
+    diagnosis: args.diagnosis ?? current.diagnosis,
+    attending_doctor_id:
+      args.attending_doctor_id !== undefined
+        ? args.attending_doctor_id
+        : current.attending_doctor_id,
+    attending_doctor_name:
+      args.attending_doctor_name ?? current.attending_doctor_name,
+    attending_doctor_qualification:
+      args.attending_doctor_qualification !== undefined
+        ? args.attending_doctor_qualification
+        : current.attending_doctor_qualification,
+    attending_doctor_registration:
+      args.attending_doctor_registration !== undefined
+        ? args.attending_doctor_registration
+        : current.attending_doctor_registration,
+    department: args.department ?? current.department,
+    ward: args.ward ?? current.ward,
+    room: args.room ?? current.room,
+    bed: args.bed ?? current.bed,
+    clinical_notes:
+      args.clinical_notes !== undefined
+        ? args.clinical_notes
+        : current.clinical_notes,
+    local_version: current.local_version + 1,
+    updated_at: new Date().toISOString(),
+  }
+  store.admissions[idx] = updated
+  saveBrowserIpdClinicStore(clinicId, store)
+  return updated
+}
+
+export async function dischargeIpdPatient(
+  args: CreateIpdDischargeArgs,
+): Promise<LocalIpdDischargeRecord> {
+  if (isTauriDesktop()) {
+    const res = await invokeTauri<LocalIpdDischargeRecord>(
+      "discharge_ipd_patient",
+      { args },
+    )
+    if (!res) {
+      throw new Error("Desktop IPC returned empty result while confirming IPD discharge.")
+    }
+    return res
+  }
+
+  const clinicId = (args.clinic_id || "default").trim()
+  const store = loadBrowserIpdClinicStore(clinicId)
+  const idx = store.admissions.findIndex(
+    (a) =>
+      a.id === args.admission_id || a.admission_number === args.admission_id,
+  )
+  if (idx === -1) {
+    throw new Error(`Admission ${args.admission_id} not found.`)
+  }
+  const adm = store.admissions[idx]
+  if (adm.status === "DISCHARGED") {
+    throw new Error(
+      "Admission is already discharged; historical discharge card cannot be overwritten.",
+    )
+  }
+
+  const dischargeNumber = allocateBrowserSeq(
+    store,
+    "ipd_discharge",
+    "DSC",
+    4,
+    store.discharges.map((d) => d.discharge_number),
+  )
+  const now = new Date().toISOString()
+  const discharge: LocalIpdDischargeRecord = {
+    id: `dsc-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    clinic_id: clinicId,
+    admission_id: adm.id,
+    patient_id: adm.patient_id,
+    uhid: adm.uhid,
+    admission_number: adm.admission_number,
+    discharge_number: dischargeNumber,
+    admission_date: adm.admission_date,
+    discharge_date: args.discharge_date.trim(),
+    final_diagnosis: args.final_diagnosis.trim(),
+    treatment_summary: args.treatment_summary.trim(),
+    procedures: args.procedures || [],
+    discharge_medicines: args.discharge_medicines || [],
+    discharge_medicines_text: args.discharge_medicines_text?.trim() || null,
+    discharge_instructions: (args.discharge_instructions || "").trim(),
+    follow_up_recommendations: (args.follow_up_recommendations || "").trim(),
+    attending_doctor_name:
+      args.attending_doctor_name?.trim() || adm.attending_doctor_name,
+    attending_doctor_qualification:
+      args.attending_doctor_qualification ?? adm.attending_doctor_qualification,
+    attending_doctor_registration:
+      args.attending_doctor_registration ?? adm.attending_doctor_registration,
+    department: adm.department,
+    ward: adm.ward,
+    room: adm.room,
+    bed: adm.bed,
+    condition_at_discharge: args.condition_at_discharge || null,
+    clinical_notes: args.clinical_notes?.trim() || null,
+    vitals: args.vitals || null,
+    systemic_examination: args.systemic_examination?.trim() || null,
+    investigations: args.investigations?.trim() || null,
+    further_plan: args.further_plan?.trim() || null,
+    rmo_name: args.rmo_name?.trim() || null,
+    rmo_qualification: args.rmo_qualification?.trim() || null,
+    consultant_name: args.consultant_name?.trim() || null,
+    consultant_qualification: args.consultant_qualification?.trim() || null,
+    consultant_registration: args.consultant_registration?.trim() || null,
+    nature_of_discharge: args.nature_of_discharge?.trim() || null,
+    secondary_diagnosis: args.secondary_diagnosis?.trim() || null,
+    associated_conditions: args.associated_conditions?.trim() || null,
+    chief_complaints: (args.chief_complaints || []).map((s) => s.trim()).filter(Boolean),
+    chief_complaints_text: args.chief_complaints_text?.trim() || null,
+    general_examination_findings: args.general_examination_findings?.trim() || null,
+    systemic_cvs: args.systemic_cvs?.trim() || null,
+    systemic_cns: args.systemic_cns?.trim() || null,
+    systemic_rs: args.systemic_rs?.trim() || null,
+    systemic_pa: args.systemic_pa?.trim() || null,
+    systemic_other: args.systemic_other?.trim() || null,
+    radiological_investigations: (args.radiological_investigations || []).filter(
+      (e) => e.name.trim() || e.findings.trim(),
+    ),
+    pathological_investigations: (args.pathological_investigations || []).filter(
+      (e) => e.name.trim() || e.findings.trim(),
+    ),
+    treatment_plan_medical: args.treatment_plan_medical?.trim() || null,
+    treatment_plan_surgical: args.treatment_plan_surgical?.trim() || null,
+    treatment_plan_other: args.treatment_plan_other?.trim() || null,
+    course_of_hospital: args.course_of_hospital?.trim() || null,
+    treatment_given_medicines: args.treatment_given_medicines || [],
+    diet_instructions: args.diet_instructions?.trim() || null,
+    activity_restrictions: args.activity_restrictions?.trim() || null,
+    wound_care: args.wound_care?.trim() || null,
+    follow_up_date: args.follow_up_date?.trim() || null,
+    emergency_contact_number: args.emergency_contact_number?.trim() || null,
+    emergency_warning_message: args.emergency_warning_message?.trim() || null,
+    emergency_warning_signs: (args.emergency_warning_signs || [])
+      .map((s) => s.trim())
+      .filter(Boolean),
+    sync_status: "LOCAL_ONLY",
+    local_version: 1,
+    created_at: now,
+    updated_at: now,
+  }
+
+  store.discharges = [discharge, ...store.discharges]
+  store.admissions[idx] = {
+    ...adm,
+    status: "DISCHARGED",
+    discharged_at: discharge.discharge_date,
+    has_discharge_card: true,
+    discharge_card_id: discharge.id,
+    local_version: adm.local_version + 1,
+    updated_at: now,
+  }
+  saveBrowserIpdClinicStore(clinicId, store)
+  return discharge
+}
+
+export async function updateIpdDischargeCard(
+  args: CreateIpdDischargeArgs,
+): Promise<LocalIpdDischargeRecord> {
+  if (isTauriDesktop()) {
+    const res = await invokeTauri<LocalIpdDischargeRecord>(
+      "update_ipd_discharge_card",
+      { args },
+    )
+    if (!res) {
+      throw new Error("Desktop IPC returned empty result while updating IPD discharge card.")
+    }
+    return res
+  }
+
+  const clinicId = (args.clinic_id || "default").trim()
+  const store = loadBrowserIpdClinicStore(clinicId)
+  const dIdx = store.discharges.findIndex(
+    (d) =>
+      d.admission_id === args.admission_id ||
+      d.id === args.admission_id ||
+      d.admission_number === args.admission_id,
+  )
+  if (dIdx === -1) {
+    throw new Error(`Discharge card for admission ${args.admission_id} not found.`)
+  }
+  const existing = store.discharges[dIdx]
+  const now = new Date().toISOString()
+  const updated: LocalIpdDischargeRecord = {
+    ...existing,
+    discharge_date: args.discharge_date.trim(),
+    final_diagnosis: args.final_diagnosis.trim() || existing.final_diagnosis,
+    treatment_summary: args.treatment_summary.trim(),
+    procedures: args.procedures || [],
+    discharge_medicines: args.discharge_medicines || [],
+    discharge_medicines_text: args.discharge_medicines_text?.trim() || null,
+    discharge_instructions: (args.discharge_instructions || "").trim(),
+    follow_up_recommendations: (args.follow_up_recommendations || "").trim(),
+    attending_doctor_name:
+      args.attending_doctor_name?.trim() || existing.attending_doctor_name,
+    attending_doctor_qualification:
+      args.attending_doctor_qualification ?? existing.attending_doctor_qualification,
+    attending_doctor_registration:
+      args.attending_doctor_registration ?? existing.attending_doctor_registration,
+    condition_at_discharge: args.condition_at_discharge || null,
+    clinical_notes: args.clinical_notes?.trim() || null,
+    vitals: args.vitals || null,
+    systemic_examination: args.systemic_examination?.trim() || null,
+    investigations: args.investigations?.trim() || null,
+    further_plan: args.further_plan?.trim() || null,
+    rmo_name: args.rmo_name?.trim() || null,
+    rmo_qualification: args.rmo_qualification?.trim() || null,
+    consultant_name: args.consultant_name?.trim() || null,
+    consultant_qualification: args.consultant_qualification?.trim() || null,
+    consultant_registration: args.consultant_registration?.trim() || null,
+    nature_of_discharge: args.nature_of_discharge?.trim() || null,
+    secondary_diagnosis: args.secondary_diagnosis?.trim() || null,
+    associated_conditions: args.associated_conditions?.trim() || null,
+    chief_complaints: (args.chief_complaints || []).map((s) => s.trim()).filter(Boolean),
+    chief_complaints_text: args.chief_complaints_text?.trim() || null,
+    general_examination_findings: args.general_examination_findings?.trim() || null,
+    systemic_cvs: args.systemic_cvs?.trim() || null,
+    systemic_cns: args.systemic_cns?.trim() || null,
+    systemic_rs: args.systemic_rs?.trim() || null,
+    systemic_pa: args.systemic_pa?.trim() || null,
+    systemic_other: args.systemic_other?.trim() || null,
+    radiological_investigations: (args.radiological_investigations || []).filter(
+      (e) => e.name.trim() || e.findings.trim(),
+    ),
+    pathological_investigations: (args.pathological_investigations || []).filter(
+      (e) => e.name.trim() || e.findings.trim(),
+    ),
+    treatment_plan_medical: args.treatment_plan_medical?.trim() || null,
+    treatment_plan_surgical: args.treatment_plan_surgical?.trim() || null,
+    treatment_plan_other: args.treatment_plan_other?.trim() || null,
+    course_of_hospital: args.course_of_hospital?.trim() || null,
+    treatment_given_medicines: args.treatment_given_medicines || [],
+    diet_instructions: args.diet_instructions?.trim() || null,
+    activity_restrictions: args.activity_restrictions?.trim() || null,
+    wound_care: args.wound_care?.trim() || null,
+    follow_up_date: args.follow_up_date?.trim() || null,
+    emergency_contact_number: args.emergency_contact_number?.trim() || null,
+    emergency_warning_message: args.emergency_warning_message?.trim() || null,
+    emergency_warning_signs: (args.emergency_warning_signs || [])
+      .map((s) => s.trim())
+      .filter(Boolean),
+    local_version: existing.local_version + 1,
+    updated_at: now,
+  }
+  store.discharges[dIdx] = updated
+  const admIdx = store.admissions.findIndex((a) => a.id === existing.admission_id)
+  if (admIdx !== -1) {
+    store.admissions[admIdx] = {
+      ...store.admissions[admIdx],
+      discharged_at: updated.discharge_date,
+      local_version: store.admissions[admIdx].local_version + 1,
+      updated_at: now,
+    }
+  }
+  saveBrowserIpdClinicStore(clinicId, store)
+  return updated
+}
+
+export async function getIpdDischargeCard(
+  clinicId: string,
+  admissionId: string,
+): Promise<LocalIpdDischargeRecord | null> {
+  if (isTauriDesktop()) {
+    return invokeTauri<LocalIpdDischargeRecord | null>("get_ipd_discharge_card", {
+      clinicId,
+      admissionId,
+    })
+  }
+  const store = loadBrowserIpdClinicStore(clinicId)
+  return (
+    store.discharges.find(
+      (d) =>
+        d.admission_id === admissionId ||
+        d.id === admissionId ||
+        d.admission_number === admissionId,
+    ) || null
+  )
+}
+
+export async function getPatientIpdDischarges(
+  clinicId: string,
+  patientId: string,
+): Promise<LocalIpdDischargeRecord[]> {
+  if (isTauriDesktop()) {
+    const res = await invokeTauri<LocalIpdDischargeRecord[]>(
+      "get_patient_ipd_discharges",
+      { clinicId, patientId },
+    )
+    return res ?? []
+  }
+  const store = loadBrowserIpdClinicStore(clinicId)
+  return store.discharges
+    .filter((d) => d.patient_id === patientId)
+    .sort((a, b) =>
+      (b.discharge_date || "").localeCompare(a.discharge_date || ""),
+    )
 }

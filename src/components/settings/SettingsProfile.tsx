@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react"
-import { Building2, Upload, AlertCircle } from "lucide-react"
+import { Building2, Upload, AlertCircle, Plus, Stethoscope } from "lucide-react"
 import { Button, Field, TextInput, SelectInput } from "../common"
 
 import {
@@ -65,6 +65,36 @@ export function SettingsProfile({
   const [docRegistrationNumber, setDocRegistrationNumber] = useState("")
   const [docMobile, setDocMobile] = useState("")
   const [docEmail, setDocEmail] = useState(desktopSession?.doctor_email || "")
+
+  // Co-Doctors / Consultants state (supports multiple co-doctors, name & qualifications only)
+  const [coDoctors, setCoDoctors] = useState<
+    Array<{ id: string; name: string; qualification: string }>
+  >([])
+
+  const handleAddCoDoctor = () => {
+    setCoDoctors((prev) => [
+      ...prev,
+      {
+        id: `codoc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: "",
+        qualification: "",
+      },
+    ])
+  }
+
+  const handleUpdateCoDoctor = (
+    id: string,
+    field: "name" | "qualification",
+    value: string,
+  ) => {
+    setCoDoctors((prev) =>
+      prev.map((doc) => (doc.id === id ? { ...doc, [field]: value } : doc)),
+    )
+  }
+
+  const handleRemoveCoDoctor = (id: string) => {
+    setCoDoctors((prev) => prev.filter((doc) => doc.id !== id))
+  }
 
   // File upload state for Doctor Photo & Clinic Logo
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -229,6 +259,25 @@ export function SettingsProfile({
           setDocRegistrationNumber(profile.registration_number)
         if (profile.phone) setDocMobile(profile.phone)
         if (profile.email) setDocEmail(profile.email)
+        if (profile.co_doctors?.length) {
+          setCoDoctors(
+            profile.co_doctors.map((cd, i) => ({
+              id: cd.id || `codoc-${i}-${Date.now()}`,
+              name: cd.name || "",
+              qualification: cd.qualification || "",
+            })),
+          )
+        } else if (profile.co_doctor_name?.trim()) {
+          setCoDoctors([
+            {
+              id: `codoc-0-${Date.now()}`,
+              name: profile.co_doctor_name.trim(),
+              qualification: profile.co_doctor_qualification?.trim() || "",
+            },
+          ])
+        } else {
+          setCoDoctors([])
+        }
       }
     })
   }, [clinic, desktopSession?.doctor_id])
@@ -238,6 +287,18 @@ export function SettingsProfile({
     onSave(async () => {
       if (!desktopSession?.doctor_id) return true
       try {
+        const cleanedCoDoctors = coDoctors
+          .filter(
+            (doc) =>
+              doc.name.trim().length > 0 || doc.qualification.trim().length > 0,
+          )
+          .map((doc) => ({
+            name: doc.name.trim(),
+            qualification: doc.qualification.trim(),
+          }))
+
+        const firstCoDoc = cleanedCoDoctors[0]
+
         const saved = await saveDoctorProfile({
           doctor_id: desktopSession.doctor_id,
           full_name: docFullName.trim() || desktopSession.doctor_name,
@@ -246,6 +307,14 @@ export function SettingsProfile({
           qualification: docQualification.trim(),
           registration_number: docRegistrationNumber.trim(),
           gender: docGender || "Male",
+          co_doctor_name: firstCoDoc?.name || null,
+          co_doctor_qualification: firstCoDoc?.qualification || null,
+          co_doctor_registration_number: null,
+          co_doctors: cleanedCoDoctors.length > 0 ? cleanedCoDoctors : null,
+          co_doctors_json:
+            cleanedCoDoctors.length > 0
+              ? JSON.stringify(cleanedCoDoctors)
+              : null,
         })
         return saved !== null
       } catch (err) {
@@ -265,6 +334,7 @@ export function SettingsProfile({
     docRegistrationNumber,
     docMobile,
     docEmail,
+    coDoctors,
   ])
 
   useEffect(() => {
@@ -502,6 +572,125 @@ export function SettingsProfile({
                 placeholder="doctor@clinic.com"
               />
             </Field>
+
+            {coDoctors.length === 0 ? (
+              <div
+                className="full"
+                style={{
+                  marginTop: "8px",
+                  paddingTop: "16px",
+                  borderTop: "1px solid var(--border-subtle, #e2e8f0)",
+                }}
+              >
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  icon={Plus}
+                  onClick={handleAddCoDoctor}
+                >
+                  Add Co-Doctor / Consultant
+                </Button>
+              </div>
+            ) : (
+              <div
+                className="full"
+                style={{
+                  marginTop: "12px",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "12px",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    paddingTop: "10px",
+                    borderTop: "1px solid var(--border-subtle, #e2e8f0)",
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      fontSize: "13.5px",
+                      fontWeight: 700,
+                      color: "var(--color-primary-text, #0f172a)",
+                    }}
+                  >
+                    <Stethoscope size={16} className="text-teal-600" />
+                    <span>Co-Doctors / Consultants ({coDoctors.length})</span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    icon={Plus}
+                    onClick={handleAddCoDoctor}
+                  >
+                    Add Another
+                  </Button>
+                </div>
+
+                {coDoctors.map((doc, idx) => (
+                  <div
+                    key={doc.id}
+                    style={{
+                      padding: "16px",
+                      borderRadius: "8px",
+                      border: "1px solid var(--border-subtle, #e2e8f0)",
+                      background: "var(--bg-card-subtle, #f8fafc)",
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "flex-end",
+                        marginBottom: "8px",
+                      }}
+                    >
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        style={{ color: "#ef4444", fontSize: "12px" }}
+                        onClick={() => handleRemoveCoDoctor(doc.id)}
+                      >
+                        Remove
+                      </Button>
+                    </div>
+                    <div className="form-grid two">
+                      <Field label="Co-Doctor / Consultant name">
+                        <TextInput
+                          value={doc.name}
+                          onChange={(e) =>
+                            handleUpdateCoDoctor(doc.id, "name", e.target.value)
+                          }
+                          placeholder="e.g. Dr. Jane Smith"
+                        />
+                      </Field>
+                      <Field label="Qualifications">
+                        <TextInput
+                          value={doc.qualification}
+                          onChange={(e) =>
+                            handleUpdateCoDoctor(
+                              doc.id,
+                              "qualification",
+                              e.target.value,
+                            )
+                          }
+                          placeholder="e.g. MS, DNB (Surgery)"
+                        />
+                      </Field>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </>
         )}
       </div>

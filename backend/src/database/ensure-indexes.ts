@@ -50,6 +50,10 @@ import {
   CatalogueImportJob,
   CatalogueImportJobSchema,
 } from "../catalogue/schemas/catalogue-import-job.schema.js"
+import {
+  AdviceInstruction,
+  AdviceInstructionSchema,
+} from "../sync/schemas/advice-instruction.schema.js"
 
 export const NON_CLINICAL_INDEXED_SCHEMAS: Array<{
   name: string
@@ -69,6 +73,7 @@ export const NON_CLINICAL_INDEXED_SCHEMAS: Array<{
   { name: CatalogueGeneric.name, schema: CatalogueGenericSchema },
   { name: CatalogueProduct.name, schema: CatalogueProductSchema },
   { name: CatalogueImportJob.name, schema: CatalogueImportJobSchema },
+  { name: AdviceInstruction.name, schema: AdviceInstructionSchema },
 ]
 
 /**

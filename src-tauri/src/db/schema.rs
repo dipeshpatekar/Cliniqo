@@ -670,6 +670,307 @@ BEGIN
 END;
 "#;
 
+/// Migration V16: OPD + IPD Inpatient Admission & Discharge Card Architecture (AES-256-GCM encrypted, local-only).
+pub const MIGRATION_V16_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS local_ipd_admissions (
+    id TEXT PRIMARY KEY,
+    clinic_id TEXT NOT NULL,
+    patient_id TEXT NOT NULL REFERENCES local_patients(id) ON DELETE CASCADE,
+    udi_id TEXT NOT NULL,
+    admission_number TEXT NOT NULL,
+    admission_date TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'ADMITTED' CHECK(status IN ('ADMITTED', 'UNDER_TREATMENT', 'DISCHARGED')),
+    discharged_at TEXT NULL,
+    encrypted_clinical_data BLOB NOT NULL,
+    nonce BLOB NOT NULL,
+    sync_status TEXT NOT NULL DEFAULT 'LOCAL_ONLY',
+    local_version INTEGER NOT NULL DEFAULT 1,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ipd_adm_v16_unique_num
+    ON local_ipd_admissions(clinic_id, admission_number);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ipd_adm_v16_one_active_per_patient
+    ON local_ipd_admissions(clinic_id, patient_id)
+    WHERE status IN ('ADMITTED', 'UNDER_TREATMENT');
+
+CREATE INDEX IF NOT EXISTS idx_ipd_adm_v16_patient
+    ON local_ipd_admissions(clinic_id, patient_id, admission_date DESC, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_ipd_adm_v16_udi
+    ON local_ipd_admissions(clinic_id, udi_id);
+
+CREATE INDEX IF NOT EXISTS idx_ipd_adm_v16_status
+    ON local_ipd_admissions(clinic_id, status);
+
+CREATE TABLE IF NOT EXISTS local_ipd_discharges (
+    id TEXT PRIMARY KEY,
+    clinic_id TEXT NOT NULL,
+    admission_id TEXT NOT NULL UNIQUE REFERENCES local_ipd_admissions(id) ON DELETE CASCADE,
+    patient_id TEXT NOT NULL REFERENCES local_patients(id) ON DELETE CASCADE,
+    udi_id TEXT NOT NULL,
+    admission_number TEXT NOT NULL,
+    discharge_number TEXT NOT NULL,
+    discharge_date TEXT NOT NULL,
+    encrypted_discharge_data BLOB NOT NULL,
+    nonce BLOB NOT NULL,
+    sync_status TEXT NOT NULL DEFAULT 'LOCAL_ONLY',
+    local_version INTEGER NOT NULL DEFAULT 1,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ipd_dis_v16_unique_num
+    ON local_ipd_discharges(clinic_id, discharge_number);
+
+CREATE INDEX IF NOT EXISTS idx_ipd_dis_v16_patient
+    ON local_ipd_discharges(clinic_id, patient_id, discharge_date DESC);
+
+CREATE TRIGGER IF NOT EXISTS trg_patients_v16_udi_immutable
+BEFORE UPDATE ON local_patients
+WHEN OLD.udi_id IS NOT NULL AND (NEW.udi_id IS NULL OR NEW.udi_id != OLD.udi_id)
+BEGIN
+    SELECT RAISE(ABORT, 'UDI_ID_IMMUTABLE');
+END;
+"#;
+
+/// Migration V17: Canonical UHID (`HMS-MUM-YYYY-NNNNNN`) column naming, immutable UHID guard,
+/// and strict Under Treatment / Discharged admission invariants preserving all V15/V16 records.
+pub const MIGRATION_V17_INDEXES_AND_TRIGGERS_SQL: &str = r#"
+DROP TRIGGER IF EXISTS trg_patients_v16_udi_immutable;
+DROP INDEX IF EXISTS idx_patients_v16_udi;
+DROP INDEX IF EXISTS idx_ipd_adm_v16_udi;
+DROP INDEX IF EXISTS idx_ipd_adm_v16_one_active_per_patient;
+
+UPDATE local_ipd_admissions
+SET status = 'UNDER_TREATMENT'
+WHERE status = 'ADMITTED';
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_patients_v17_uhid
+    ON local_patients(clinic_id, uhid)
+    WHERE uhid IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_ipd_adm_v17_uhid
+    ON local_ipd_admissions(clinic_id, uhid);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ipd_adm_v17_one_active_per_patient
+    ON local_ipd_admissions(clinic_id, patient_id)
+    WHERE status IN ('ADMITTED', 'UNDER_TREATMENT');
+
+CREATE TRIGGER IF NOT EXISTS trg_patients_v17_uhid_immutable
+BEFORE UPDATE ON local_patients
+WHEN OLD.uhid IS NOT NULL AND (NEW.uhid IS NULL OR NEW.uhid != OLD.uhid)
+BEGIN
+    SELECT RAISE(ABORT, 'UHID_IMMUTABLE');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_ipd_adm_v17_prevent_reopen
+BEFORE UPDATE ON local_ipd_admissions
+WHEN OLD.status = 'DISCHARGED'
+BEGIN
+    SELECT RAISE(ABORT, 'DISCHARGED_ADMISSION_IMMUTABLE');
+END;
+"#;
+
+/// Migration V18: Prescription patient-isolation audit table & strict ownership triggers.
+pub const MIGRATION_V18_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS local_data_integrity_audit (
+    id TEXT PRIMARY KEY NOT NULL,
+    clinic_id TEXT NOT NULL,
+    prescription_id TEXT NOT NULL,
+    consultation_id TEXT NULL,
+    prescription_patient_id TEXT NULL,
+    consultation_patient_id TEXT NULL,
+    issue_type TEXT NOT NULL,
+    details TEXT NOT NULL,
+    detected_at TEXT NOT NULL DEFAULT (datetime('now')),
+    resolved INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_data_integrity_audit_clinic
+    ON local_data_integrity_audit(clinic_id, resolved);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_data_integrity_audit_unique_issue
+    ON local_data_integrity_audit(clinic_id, prescription_id, issue_type);
+"#;
+
+pub const MIGRATION_V18_TRIGGERS_SQL: &str = r#"
+CREATE TRIGGER IF NOT EXISTS trg_prescriptions_v18_ownership_immutable
+BEFORE UPDATE ON local_prescriptions
+WHEN NEW.clinic_id != OLD.clinic_id
+  OR NEW.patient_id != OLD.patient_id
+  OR NEW.consultation_id != OLD.consultation_id
+BEGIN
+    SELECT RAISE(ABORT, 'PRESCRIPTION_OWNERSHIP_IMMUTABLE');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_consultations_v18_ownership_immutable
+BEFORE UPDATE ON local_consultations
+WHEN NEW.clinic_id != OLD.clinic_id
+  OR NEW.patient_id != OLD.patient_id
+BEGIN
+    SELECT RAISE(ABORT, 'CONSULTATION_OWNERSHIP_IMMUTABLE');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_prescriptions_v18_match_consultation_owner
+BEFORE INSERT ON local_prescriptions
+WHEN EXISTS (
+    SELECT 1 FROM local_consultations c
+    WHERE c.id = NEW.consultation_id OR c.server_id = NEW.consultation_id
+)
+AND NOT EXISTS (
+    SELECT 1 FROM local_consultations c
+    WHERE (c.id = NEW.consultation_id OR c.server_id = NEW.consultation_id)
+      AND c.clinic_id = NEW.clinic_id
+      AND (
+          c.patient_id = NEW.patient_id
+          OR EXISTS (
+              SELECT 1 FROM local_patients p
+              WHERE p.clinic_id = NEW.clinic_id
+                AND NEW.patient_id IN (p.id, COALESCE(p.patient_code, ''), COALESCE(p.server_id, ''))
+                AND c.patient_id IN (p.id, COALESCE(p.patient_code, ''), COALESCE(p.server_id, ''))
+          )
+      )
+)
+BEGIN
+    SELECT RAISE(ABORT, 'PRESCRIPTION_CONSULTATION_OWNER_MISMATCH');
+END;
+"#;
+
+/// Migration V19: Adds optional co-doctor / consultant credentials to local doctor profile.
+pub const MIGRATION_V19_SQL: &str = r#"
+ALTER TABLE local_doctor_profile ADD COLUMN co_doctor_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE local_doctor_profile ADD COLUMN co_doctor_qualification TEXT NOT NULL DEFAULT '';
+ALTER TABLE local_doctor_profile ADD COLUMN co_doctor_registration_number TEXT NOT NULL DEFAULT '';
+"#;
+
+/// Migration V20: Adds co_doctors_json to store multiple co-doctors / consultants.
+pub const MIGRATION_V20_SQL: &str = r#"
+ALTER TABLE local_doctor_profile ADD COLUMN co_doctors_json TEXT NOT NULL DEFAULT '';
+"#;
+
+/// Migration V21: clinic-scoped reusable advice text with encrypted content and sync metadata.
+pub const MIGRATION_V21_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS local_advice_instructions (
+    id TEXT PRIMARY KEY NOT NULL,
+    clinic_id TEXT NOT NULL,
+    server_id TEXT NULL,
+    encrypted_text BLOB NOT NULL,
+    nonce BLOB NOT NULL,
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+    sync_status TEXT NOT NULL DEFAULT 'PENDING',
+    server_version INTEGER NOT NULL DEFAULT 0,
+    local_version INTEGER NOT NULL DEFAULT 1,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_advice_instructions_clinic
+    ON local_advice_instructions(clinic_id, is_deleted, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_advice_instructions_server_id
+    ON local_advice_instructions(clinic_id, server_id);
+"#;
+
+/// Migration V22: prevent deleting a patient while dependent clinical history exists.
+pub const MIGRATION_V22_SQL: &str = r#"
+CREATE TRIGGER IF NOT EXISTS trg_ipd_admissions_v22_patient_clinic_insert
+BEFORE INSERT ON local_ipd_admissions
+WHEN NOT EXISTS (
+    SELECT 1 FROM local_patients p
+    WHERE p.id = NEW.patient_id AND p.clinic_id = NEW.clinic_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'IPD_ADMISSION_PATIENT_CLINIC_MISMATCH');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_ipd_admissions_v22_patient_clinic_update
+BEFORE UPDATE ON local_ipd_admissions
+WHEN NOT EXISTS (
+    SELECT 1 FROM local_patients p
+    WHERE p.id = NEW.patient_id AND p.clinic_id = NEW.clinic_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'IPD_ADMISSION_PATIENT_CLINIC_MISMATCH');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_ipd_admissions_v22_ownership_immutable
+BEFORE UPDATE ON local_ipd_admissions
+WHEN NEW.clinic_id != OLD.clinic_id
+  OR NEW.patient_id != OLD.patient_id
+  OR NEW.uhid != OLD.uhid
+  OR NEW.admission_number != OLD.admission_number
+BEGIN
+    SELECT RAISE(ABORT, 'IPD_ADMISSION_OWNERSHIP_IMMUTABLE');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_ipd_discharges_v22_owner_insert
+BEFORE INSERT ON local_ipd_discharges
+WHEN NOT EXISTS (
+    SELECT 1 FROM local_ipd_admissions a
+    JOIN local_patients p ON p.id = a.patient_id AND p.clinic_id = a.clinic_id
+    WHERE a.id = NEW.admission_id
+      AND a.clinic_id = NEW.clinic_id
+      AND a.patient_id = NEW.patient_id
+      AND p.id = NEW.patient_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'IPD_DISCHARGE_OWNER_MISMATCH');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_ipd_discharges_v22_owner_update
+BEFORE UPDATE ON local_ipd_discharges
+WHEN NOT EXISTS (
+    SELECT 1 FROM local_ipd_admissions a
+    JOIN local_patients p ON p.id = a.patient_id AND p.clinic_id = a.clinic_id
+    WHERE a.id = NEW.admission_id
+      AND a.clinic_id = NEW.clinic_id
+      AND a.patient_id = NEW.patient_id
+      AND p.id = NEW.patient_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'IPD_DISCHARGE_OWNER_MISMATCH');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_patients_v22_restrict_delete_with_history
+BEFORE DELETE ON local_patients
+WHEN EXISTS (
+    SELECT 1 FROM local_consultations
+    WHERE clinic_id = OLD.clinic_id
+      AND patient_id IN (OLD.id, OLD.patient_code, COALESCE(OLD.server_id, ''))
+    UNION ALL
+    SELECT 1 FROM local_prescriptions
+    WHERE clinic_id = OLD.clinic_id
+      AND patient_id IN (OLD.id, OLD.patient_code, COALESCE(OLD.server_id, ''))
+    UNION ALL
+    SELECT 1 FROM local_invoices_v2
+    WHERE clinic_id = OLD.clinic_id
+      AND patient_id IN (OLD.id, OLD.patient_code, COALESCE(OLD.server_id, ''))
+    UNION ALL
+    SELECT 1 FROM local_ipd_admissions
+    WHERE clinic_id = OLD.clinic_id AND patient_id = OLD.id
+    UNION ALL
+    SELECT 1 FROM local_ipd_discharges
+    WHERE clinic_id = OLD.clinic_id AND patient_id = OLD.id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'PATIENT_HAS_LINKED_HISTORY');
+END;
+"#;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PrescriptionIntegrityAuditRecord {
+    pub id: String,
+    pub clinic_id: String,
+    pub prescription_id: String,
+    pub consultation_id: Option<String>,
+    pub prescription_patient_id: Option<String>,
+    pub consultation_patient_id: Option<String>,
+    pub issue_type: String,
+    pub details: String,
+    pub detected_at: String,
+    pub resolved: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DoctorProfileRecord {
     pub doctor_id: String,
@@ -679,6 +980,14 @@ pub struct DoctorProfileRecord {
     pub qualification: String,
     pub registration_number: String,
     pub gender: String,
+    #[serde(default)]
+    pub co_doctor_name: Option<String>,
+    #[serde(default)]
+    pub co_doctor_qualification: Option<String>,
+    #[serde(default)]
+    pub co_doctor_registration_number: Option<String>,
+    #[serde(default)]
+    pub co_doctors_json: Option<String>,
     pub updated_at: Option<String>,
 }
 
@@ -691,6 +1000,14 @@ pub struct SaveDoctorProfileArgs {
     pub qualification: Option<String>,
     pub registration_number: Option<String>,
     pub gender: Option<String>,
+    #[serde(default)]
+    pub co_doctor_name: Option<String>,
+    #[serde(default)]
+    pub co_doctor_qualification: Option<String>,
+    #[serde(default)]
+    pub co_doctor_registration_number: Option<String>,
+    #[serde(default)]
+    pub co_doctors_json: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -751,6 +1068,484 @@ pub struct PatientRecord {
     pub created_at: Option<String>,
     #[serde(default)]
     pub last_visit: Option<String>,
+    #[serde(default)]
+    pub uhid: Option<String>,
+    #[serde(default)]
+    pub ipd_status: Option<String>,
+    #[serde(default)]
+    pub active_admission_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct IpdAdmissionClinicalData {
+    pub admission_reason: String,
+    pub diagnosis: String,
+    #[serde(default)]
+    pub attending_doctor_id: Option<String>,
+    pub attending_doctor_name: String,
+    #[serde(default)]
+    pub attending_doctor_qualification: Option<String>,
+    #[serde(default)]
+    pub attending_doctor_registration: Option<String>,
+    #[serde(default)]
+    pub department: String,
+    #[serde(default)]
+    pub ward: String,
+    #[serde(default)]
+    pub room: String,
+    #[serde(default)]
+    pub bed: String,
+    #[serde(default)]
+    pub clinical_notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IpdAdmissionRecord {
+    pub id: String,
+    pub clinic_id: String,
+    pub patient_id: String,
+    pub uhid: String,
+    pub admission_number: String,
+    pub admission_date: String,
+    pub status: String,
+    pub discharged_at: Option<String>,
+    pub admission_reason: String,
+    pub diagnosis: String,
+    pub attending_doctor_id: Option<String>,
+    pub attending_doctor_name: String,
+    pub attending_doctor_qualification: Option<String>,
+    pub attending_doctor_registration: Option<String>,
+    pub department: String,
+    pub ward: String,
+    pub room: String,
+    pub bed: String,
+    pub clinical_notes: Option<String>,
+    #[serde(default)]
+    pub has_discharge_card: bool,
+    #[serde(default)]
+    pub discharge_card_id: Option<String>,
+    pub sync_status: String,
+    pub local_version: i32,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct IpdDischargeMedicine {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub formulation: String,
+    #[serde(default)]
+    pub strength: String,
+    #[serde(default)]
+    pub dose: String,
+    #[serde(default)]
+    pub frequency: String,
+    #[serde(default)]
+    pub duration: String,
+    #[serde(default)]
+    pub food: String,
+    #[serde(default)]
+    pub directions: String,
+    #[serde(default)]
+    pub route: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct IpdInvestigationEntry {
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub findings: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct IpdVitals {
+    #[serde(default)]
+    pub systolic: String,
+    #[serde(default)]
+    pub diastolic: String,
+    #[serde(default)]
+    pub heart_rate: String,
+    #[serde(default)]
+    pub spo2: String,
+    #[serde(default)]
+    pub temperature: String,
+    #[serde(default)]
+    pub height: String,
+    #[serde(default)]
+    pub weight: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct IpdDischargeData {
+    pub admission_date: String,
+    pub discharge_date: String,
+    pub final_diagnosis: String,
+    pub treatment_summary: String,
+    #[serde(default)]
+    pub procedures: Vec<String>,
+    #[serde(default)]
+    pub discharge_medicines: Vec<IpdDischargeMedicine>,
+    #[serde(default)]
+    pub discharge_medicines_text: Option<String>,
+    #[serde(default)]
+    pub discharge_instructions: String,
+    #[serde(default)]
+    pub follow_up_recommendations: String,
+    pub attending_doctor_name: String,
+    #[serde(default)]
+    pub attending_doctor_qualification: Option<String>,
+    #[serde(default)]
+    pub attending_doctor_registration: Option<String>,
+    #[serde(default)]
+    pub department: String,
+    #[serde(default)]
+    pub ward: String,
+    #[serde(default)]
+    pub room: String,
+    #[serde(default)]
+    pub bed: String,
+    #[serde(default)]
+    pub condition_at_discharge: Option<String>,
+    #[serde(default)]
+    pub clinical_notes: Option<String>,
+    #[serde(default)]
+    pub vitals: Option<IpdVitals>,
+    #[serde(default)]
+    pub systemic_examination: Option<String>,
+    #[serde(default)]
+    pub investigations: Option<String>,
+    #[serde(default)]
+    pub further_plan: Option<String>,
+    #[serde(default)]
+    pub rmo_name: Option<String>,
+    #[serde(default)]
+    pub rmo_qualification: Option<String>,
+    #[serde(default)]
+    pub consultant_name: Option<String>,
+    #[serde(default)]
+    pub consultant_qualification: Option<String>,
+    #[serde(default)]
+    pub consultant_registration: Option<String>,
+    #[serde(default)]
+    pub nature_of_discharge: Option<String>,
+    #[serde(default)]
+    pub secondary_diagnosis: Option<String>,
+    #[serde(default)]
+    pub associated_conditions: Option<String>,
+    #[serde(default)]
+    pub chief_complaints: Vec<String>,
+    #[serde(default)]
+    pub chief_complaints_text: Option<String>,
+    #[serde(default)]
+    pub general_examination_findings: Option<String>,
+    #[serde(default)]
+    pub systemic_cvs: Option<String>,
+    #[serde(default)]
+    pub systemic_cns: Option<String>,
+    #[serde(default)]
+    pub systemic_rs: Option<String>,
+    #[serde(default)]
+    pub systemic_pa: Option<String>,
+    #[serde(default)]
+    pub systemic_other: Option<String>,
+    #[serde(default)]
+    pub radiological_investigations: Vec<IpdInvestigationEntry>,
+    #[serde(default)]
+    pub pathological_investigations: Vec<IpdInvestigationEntry>,
+    #[serde(default)]
+    pub treatment_plan_medical: Option<String>,
+    #[serde(default)]
+    pub treatment_plan_surgical: Option<String>,
+    #[serde(default)]
+    pub treatment_plan_other: Option<String>,
+    #[serde(default)]
+    pub course_of_hospital: Option<String>,
+    #[serde(default)]
+    pub treatment_given_medicines: Vec<IpdDischargeMedicine>,
+    #[serde(default)]
+    pub diet_instructions: Option<String>,
+    #[serde(default)]
+    pub activity_restrictions: Option<String>,
+    #[serde(default)]
+    pub wound_care: Option<String>,
+    #[serde(default)]
+    pub follow_up_date: Option<String>,
+    #[serde(default)]
+    pub emergency_contact_number: Option<String>,
+    #[serde(default)]
+    pub emergency_warning_message: Option<String>,
+    #[serde(default)]
+    pub emergency_warning_signs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IpdDischargeRecord {
+    pub id: String,
+    pub clinic_id: String,
+    pub admission_id: String,
+    pub patient_id: String,
+    pub uhid: String,
+    pub admission_number: String,
+    pub discharge_number: String,
+    pub admission_date: String,
+    pub discharge_date: String,
+    pub final_diagnosis: String,
+    pub treatment_summary: String,
+    pub procedures: Vec<String>,
+    pub discharge_medicines: Vec<IpdDischargeMedicine>,
+    #[serde(default)]
+    pub discharge_medicines_text: Option<String>,
+    pub discharge_instructions: String,
+    pub follow_up_recommendations: String,
+    pub attending_doctor_name: String,
+    pub attending_doctor_qualification: Option<String>,
+    pub attending_doctor_registration: Option<String>,
+    pub department: String,
+    pub ward: String,
+    pub room: String,
+    pub bed: String,
+    pub condition_at_discharge: Option<String>,
+    #[serde(default)]
+    pub clinical_notes: Option<String>,
+    #[serde(default)]
+    pub vitals: Option<IpdVitals>,
+    #[serde(default)]
+    pub systemic_examination: Option<String>,
+    #[serde(default)]
+    pub investigations: Option<String>,
+    #[serde(default)]
+    pub further_plan: Option<String>,
+    #[serde(default)]
+    pub rmo_name: Option<String>,
+    #[serde(default)]
+    pub rmo_qualification: Option<String>,
+    #[serde(default)]
+    pub consultant_name: Option<String>,
+    #[serde(default)]
+    pub consultant_qualification: Option<String>,
+    #[serde(default)]
+    pub consultant_registration: Option<String>,
+    #[serde(default)]
+    pub nature_of_discharge: Option<String>,
+    #[serde(default)]
+    pub secondary_diagnosis: Option<String>,
+    #[serde(default)]
+    pub associated_conditions: Option<String>,
+    #[serde(default)]
+    pub chief_complaints: Vec<String>,
+    #[serde(default)]
+    pub chief_complaints_text: Option<String>,
+    #[serde(default)]
+    pub general_examination_findings: Option<String>,
+    #[serde(default)]
+    pub systemic_cvs: Option<String>,
+    #[serde(default)]
+    pub systemic_cns: Option<String>,
+    #[serde(default)]
+    pub systemic_rs: Option<String>,
+    #[serde(default)]
+    pub systemic_pa: Option<String>,
+    #[serde(default)]
+    pub systemic_other: Option<String>,
+    #[serde(default)]
+    pub radiological_investigations: Vec<IpdInvestigationEntry>,
+    #[serde(default)]
+    pub pathological_investigations: Vec<IpdInvestigationEntry>,
+    #[serde(default)]
+    pub treatment_plan_medical: Option<String>,
+    #[serde(default)]
+    pub treatment_plan_surgical: Option<String>,
+    #[serde(default)]
+    pub treatment_plan_other: Option<String>,
+    #[serde(default)]
+    pub course_of_hospital: Option<String>,
+    #[serde(default)]
+    pub treatment_given_medicines: Vec<IpdDischargeMedicine>,
+    #[serde(default)]
+    pub diet_instructions: Option<String>,
+    #[serde(default)]
+    pub activity_restrictions: Option<String>,
+    #[serde(default)]
+    pub wound_care: Option<String>,
+    #[serde(default)]
+    pub follow_up_date: Option<String>,
+    #[serde(default)]
+    pub emergency_contact_number: Option<String>,
+    #[serde(default)]
+    pub emergency_warning_message: Option<String>,
+    #[serde(default)]
+    pub emergency_warning_signs: Vec<String>,
+    pub sync_status: String,
+    pub local_version: i32,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegisterIpdPatientArgs {
+    pub clinic_id: String,
+    pub patient_code: String,
+    pub name: String,
+    pub phone: String,
+    pub gender: String,
+    pub date_of_birth: Option<String>,
+    pub age: i32,
+    pub allergies: Vec<String>,
+    pub conditions: Vec<String>,
+    pub sensitive_notes: Option<String>,
+    pub client_mutation_id: Option<String>,
+    pub admission_date: String,
+    pub admission_reason: String,
+    pub diagnosis: String,
+    pub attending_doctor_id: Option<String>,
+    pub attending_doctor_name: String,
+    pub attending_doctor_qualification: Option<String>,
+    pub attending_doctor_registration: Option<String>,
+    pub department: String,
+    pub ward: String,
+    pub room: String,
+    pub bed: String,
+    pub clinical_notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegisterIpdPatientResult {
+    pub patient: PatientRecord,
+    pub admission: IpdAdmissionRecord,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdmitPatientToIpdArgs {
+    pub clinic_id: String,
+    pub patient_id: String,
+    pub admission_date: String,
+    pub admission_reason: String,
+    pub diagnosis: String,
+    pub attending_doctor_id: Option<String>,
+    pub attending_doctor_name: String,
+    pub attending_doctor_qualification: Option<String>,
+    pub attending_doctor_registration: Option<String>,
+    pub department: String,
+    pub ward: String,
+    pub room: String,
+    pub bed: String,
+    pub clinical_notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateIpdAdmissionArgs {
+    pub clinic_id: String,
+    pub admission_id: String,
+    pub status: Option<String>,
+    pub admission_reason: Option<String>,
+    pub diagnosis: Option<String>,
+    pub attending_doctor_id: Option<String>,
+    pub attending_doctor_name: Option<String>,
+    pub attending_doctor_qualification: Option<String>,
+    pub attending_doctor_registration: Option<String>,
+    pub department: Option<String>,
+    pub ward: Option<String>,
+    pub room: Option<String>,
+    pub bed: Option<String>,
+    pub clinical_notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CreateIpdDischargeArgs {
+    pub clinic_id: String,
+    pub admission_id: String,
+    pub discharge_date: String,
+    pub final_diagnosis: String,
+    pub treatment_summary: String,
+    #[serde(default)]
+    pub procedures: Vec<String>,
+    #[serde(default)]
+    pub discharge_medicines: Vec<IpdDischargeMedicine>,
+    #[serde(default)]
+    pub discharge_medicines_text: Option<String>,
+    #[serde(default)]
+    pub discharge_instructions: String,
+    #[serde(default)]
+    pub follow_up_recommendations: String,
+    pub attending_doctor_name: Option<String>,
+    pub attending_doctor_qualification: Option<String>,
+    pub attending_doctor_registration: Option<String>,
+    pub condition_at_discharge: Option<String>,
+    #[serde(default)]
+    pub clinical_notes: Option<String>,
+    #[serde(default)]
+    pub vitals: Option<IpdVitals>,
+    #[serde(default)]
+    pub systemic_examination: Option<String>,
+    #[serde(default)]
+    pub investigations: Option<String>,
+    #[serde(default)]
+    pub further_plan: Option<String>,
+    #[serde(default)]
+    pub rmo_name: Option<String>,
+    #[serde(default)]
+    pub rmo_qualification: Option<String>,
+    #[serde(default)]
+    pub consultant_name: Option<String>,
+    #[serde(default)]
+    pub consultant_qualification: Option<String>,
+    #[serde(default)]
+    pub consultant_registration: Option<String>,
+    #[serde(default)]
+    pub nature_of_discharge: Option<String>,
+    #[serde(default)]
+    pub secondary_diagnosis: Option<String>,
+    #[serde(default)]
+    pub associated_conditions: Option<String>,
+    #[serde(default)]
+    pub chief_complaints: Vec<String>,
+    #[serde(default)]
+    pub chief_complaints_text: Option<String>,
+    #[serde(default)]
+    pub general_examination_findings: Option<String>,
+    #[serde(default)]
+    pub systemic_cvs: Option<String>,
+    #[serde(default)]
+    pub systemic_cns: Option<String>,
+    #[serde(default)]
+    pub systemic_rs: Option<String>,
+    #[serde(default)]
+    pub systemic_pa: Option<String>,
+    #[serde(default)]
+    pub systemic_other: Option<String>,
+    #[serde(default)]
+    pub radiological_investigations: Vec<IpdInvestigationEntry>,
+    #[serde(default)]
+    pub pathological_investigations: Vec<IpdInvestigationEntry>,
+    #[serde(default)]
+    pub treatment_plan_medical: Option<String>,
+    #[serde(default)]
+    pub treatment_plan_surgical: Option<String>,
+    #[serde(default)]
+    pub treatment_plan_other: Option<String>,
+    #[serde(default)]
+    pub course_of_hospital: Option<String>,
+    #[serde(default)]
+    pub treatment_given_medicines: Vec<IpdDischargeMedicine>,
+    #[serde(default)]
+    pub diet_instructions: Option<String>,
+    #[serde(default)]
+    pub activity_restrictions: Option<String>,
+    #[serde(default)]
+    pub wound_care: Option<String>,
+    #[serde(default)]
+    pub follow_up_date: Option<String>,
+    #[serde(default)]
+    pub emergency_contact_number: Option<String>,
+    #[serde(default)]
+    pub emergency_warning_message: Option<String>,
+    #[serde(default)]
+    pub emergency_warning_signs: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -837,6 +1632,27 @@ pub struct SyncStateRecord {
     pub last_pulled_at: String,
     pub last_pushed_at: Option<String>,
     pub in_sync: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AdviceInstructionRecord {
+    pub id: String,
+    pub clinic_id: String,
+    pub server_id: Option<String>,
+    pub text: String,
+    pub is_deleted: bool,
+    pub sync_status: String,
+    pub server_version: i32,
+    pub local_version: i32,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SaveAdviceInstructionArgs {
+    pub clinic_id: String,
+    pub id: Option<String>,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1194,6 +2010,8 @@ pub struct PatientsPageQueryArgs {
     pub clinic_id: String,
     pub query: Option<String>,
     pub gender: Option<String>,
+    #[serde(default)]
+    pub care_type: Option<String>,
     pub sort: Option<String>,
     pub start_date: Option<String>,
     pub end_date: Option<String>,
@@ -1227,8 +2045,12 @@ pub struct DashboardRecentConsultation {
 pub struct DashboardSummaryRecord {
     pub total_patients: i64,
     pub seen_today: i64,
+    #[serde(default)]
+    pub opd_today: i64,
     pub allergy_records: i64,
     pub recorded_conditions: i64,
+    #[serde(default)]
+    pub active_ipd_admissions: i64,
     pub recent_consultations: Vec<DashboardRecentConsultation>,
     pub recent_patients: Vec<PatientRecord>,
 }

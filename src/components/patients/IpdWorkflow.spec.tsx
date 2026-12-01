@@ -1,0 +1,1168 @@
+import { describe, it, expect, vi, beforeEach } from "vitest"
+import { renderToString } from "react-dom/server"
+import { PatientForm } from "./PatientForm"
+import { PatientProfile } from "./PatientProfile"
+import { PatientsPage } from "./PatientsPage"
+import { IpdAdmissionModal } from "./IpdAdmissionModal"
+import { DischargeModal } from "./DischargeModal"
+import { DischargePage } from "./DischargePage"
+import { DischargePreview } from "./DischargePreview"
+import { IpdAdmissionsTab, OverviewTab } from "./tabs"
+import { Dashboard } from "../dashboard/Dashboard"
+import { DischargeLayoutSettings } from "../settings/DischargeLayoutSettings"
+import { PrescriptionSettings } from "../settings/PrescriptionSettings"
+import {
+  formatDoctorDisplayName,
+  isValidDoctorName,
+  resolveRegisteredDoctorProfile,
+  saveDischargeClinicConfig,
+} from "./ipdHelpers"
+import {
+  admitPatientToIpd,
+  dischargeIpdPatient,
+  getBrowserActiveIpdCount,
+  getPatientIpdAdmissions,
+  loadBrowserPatientsStore,
+  saveBrowserPatientsStore,
+  updateIpdDischargeCard,
+} from "../../desktop/desktop-bridge"
+import type { Patient } from "../../types"
+
+describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Corrections)", () => {
+  beforeEach(() => {
+    const store = new Map<string, string>()
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, String(v))
+        },
+        removeItem: (k: string) => {
+          store.delete(k)
+        },
+        clear: () => {
+          store.clear()
+        },
+      },
+    })
+  })
+
+  it("PatientForm renders only OPD and IPD buttons without container headings/text and defaults strictly to OPD", () => {
+    const html = renderToString(
+      <PatientForm
+        go={() => {}}
+        onSave={vi.fn()}
+        onReviewPatient={() => {}}
+        patient={null}
+        patients={[]}
+        nextPatientId="AAA-0001"
+      />,
+    ).replace(/<!-- -->/g, "")
+
+    expect(html).toContain('data-testid="care-type-opd"')
+    expect(html).toContain('data-testid="care-type-ipd"')
+    expect(html).toContain("care-type-btn care-type-btn-active")
+    expect(html).not.toContain("DEPARTMENT / CARE MODE")
+    expect(html).not.toContain("Standard outpatient visit")
+    expect(html).not.toContain("IPD Admission Details")
+    expect(html).toContain("Save patient")
+    expect(html).toContain("Save &amp; start consultation")
+    expect(html).not.toContain("UDI")
+
+    const ipdHtml = renderToString(
+      <PatientForm
+        go={() => {}}
+        onSave={vi.fn()}
+        onReviewPatient={() => {}}
+        patient={null}
+        patients={[]}
+        nextPatientId="AAA-0001"
+        initialCareType="IPD"
+        desktopSession={{
+          doctor_id: "doc_owner",
+          clinic_id: "clinic_1",
+          doctor_email: "owner@clinic.in",
+          doctor_name: "Dr. Rohan Verma",
+          role: "OWNER",
+          expires_at: 9999999999,
+        }}
+      />,
+    ).replace(/<!-- -->/g, "")
+
+    expect(ipdHtml).toContain("IPD Admission Details")
+    expect(ipdHtml).toContain('data-testid="admit-ipd-header-btn"')
+    expect(ipdHtml).toContain('data-testid="admit-ipd-bottom-btn"')
+    expect(ipdHtml).toContain("Admit to IPD")
+    expect(ipdHtml).not.toContain("Save patient")
+    expect(ipdHtml).not.toContain("Auto-generated on Save")
+    expect(ipdHtml).toContain("Dr. Rohan Verma")
+  })
+
+  it("Attending doctor validator rejects placeholders like 'na' and resolves registered clinic doctor name", async () => {
+    expect(isValidDoctorName("na")).toBe(false)
+    expect(isValidDoctorName("Dr. na")).toBe(false)
+    expect(isValidDoctorName("")).toBe(false)
+    expect(isValidDoctorName("Doctor")).toBe(false)
+    expect(isValidDoctorName("Dr. Aarti Deshmukh")).toBe(true)
+    expect(formatDoctorDisplayName("Dr. Aarti Deshmukh")).toBe(
+      "Dr. Aarti Deshmukh",
+    )
+    expect(formatDoctorDisplayName("Aarti Deshmukh")).toBe(
+      "Dr. Aarti Deshmukh",
+    )
+
+    const resolved = await resolveRegisteredDoctorProfile({
+      doctor_id: "doc_1",
+      clinic_id: "clinic_1",
+      doctor_email: "aarti@clinic.in",
+      doctor_name: "Dr. Aarti Deshmukh",
+      role: "OWNER",
+      expires_at: 9999999999,
+    })
+    expect(resolved.name).toBe("Dr. Aarti Deshmukh")
+  })
+
+  it("IpdAdmissionModal omits explanatory duplicate-patient subtitle and shows no premature UHID chip for OPD patient", () => {
+    const opdPatient: Patient = {
+      id: "pat-opd-modal",
+      displayId: "AAA-0018",
+      patientCode: "AAA-0018",
+      name: "Anil",
+      initials: "AN",
+      age: 40,
+      gender: "Male",
+      phone: "+91 9822000018",
+      lastVisit: "Today",
+      allergies: [],
+      conditions: [],
+    }
+
+    const html = renderToString(
+      <IpdAdmissionModal
+        isOpen={true}
+        onClose={() => {}}
+        patient={opdPatient}
+        clinicId="clinic_test"
+        desktopSession={{
+          doctor_id: "doc-owner",
+          clinic_id: "clinic_test",
+          doctor_email: "owner@clinic.in",
+          doctor_name: "Dr. Rajesh Kulkarni",
+          role: "OWNER",
+          expires_at: 9999999999,
+        }}
+        onSuccess={() => {}}
+      />,
+    ).replace(/<!-- -->/g, "")
+
+    expect(html).toContain("Admit Patient to IPD")
+    expect(html).not.toContain(
+      "Reuses existing patient record without creating a duplicate patient",
+    )
+    expect(html).not.toContain("UDI")
+    expect(html).toContain("Dr. Rajesh Kulkarni")
+  })
+
+  it("PatientProfile shows OPD status + Admit to IPD and hides Discharge actions for OPD-only patients", () => {
+    const opdPatient: Patient = {
+      id: "pat-opd-1",
+      displayId: "AAA-0001",
+      patientCode: "AAA-0001",
+      name: "Sunita Rao",
+      initials: "SR",
+      age: 38,
+      gender: "Female",
+      phone: "+91 9822000001",
+      lastVisit: "Today",
+      allergies: [],
+      conditions: [],
+    }
+
+    const html = renderToString(
+      <PatientProfile go={() => {}} patient={opdPatient} saveFeedback={null} />,
+    ).replace(/<!-- -->/g, "")
+
+    expect(html).toContain(">OPD<")
+    expect(html).toContain("Admit to IPD")
+    expect(html).not.toContain("Discharge")
+    expect(html).not.toContain("Mark Under Treatment")
+    expect(html).not.toContain("Prepare Discharge Card")
+    expect(html).not.toContain("UHID")
+  })
+
+  it("PatientProfile and PatientsPage clearly display Under Treatment badge, UHID, and single Discharge action", () => {
+    const ipdPatient: Patient = {
+      id: "pat-ipd-ui-1",
+      displayId: "AAA-0022",
+      patientCode: "AAA-0022",
+      uhid: "HMS-MUM-2026-000004",
+      ipdStatus: "UNDER_TREATMENT",
+      activeAdmissionId: "adm-1",
+      name: "Vikram Joshi",
+      initials: "VJ",
+      age: 48,
+      gender: "Male",
+      phone: "+91 9822000022",
+      lastVisit: "Today",
+      allergies: [],
+      conditions: [],
+    }
+
+    const profileHtml = renderToString(
+      <PatientProfile go={() => {}} patient={ipdPatient} saveFeedback={null} />,
+    ).replace(/<!-- -->/g, "")
+    expect(profileHtml).toContain("HMS-MUM-2026-000004")
+    expect(profileHtml).toContain("UHID")
+    expect(profileHtml).toContain("Under Treatment")
+    expect(profileHtml).toContain("IPD Admissions")
+    expect(profileHtml).not.toContain("active-ipd-banner")
+    expect(profileHtml).not.toContain("Mark Under Treatment")
+    expect(profileHtml).not.toContain("Discharge Card")
+    expect(profileHtml).not.toContain("UDI")
+
+    const listHtml = renderToString(
+      <PatientsPage
+        go={() => {}}
+        patients={[ipdPatient]}
+        onOpenPatient={() => {}}
+        onStartConsultation={() => {}}
+        onCreateBill={() => {}}
+        onEditPatient={() => {}}
+      />,
+    ).replace(/<!-- -->/g, "")
+    expect(listHtml).toContain("HMS-MUM-2026-000004")
+    expect(listHtml).toContain(">IPD<")
+    expect(listHtml).toContain(">Admitted<")
+  })
+
+  it("generates atomic UHID & Admission ID in HMS-MUM format, starts in Under Treatment, preserves history on Discharge, and allows repeat admission", async () => {
+    const clinicId = "clinic_vitest_ipd"
+    const patientId = "pat-ipd-conv-1"
+    const year = new Date().getFullYear()
+
+    await expect(
+      admitPatientToIpd({
+        clinic_id: clinicId,
+        patient_id: patientId,
+        admission_date: "2026-11-29T09:00",
+        admission_reason: "Fever",
+        diagnosis: "Dengue",
+        attending_doctor_name: "na",
+        department: "General Medicine",
+        ward: "Ward A",
+        room: "101",
+        bed: "B-1",
+      }),
+    ).rejects.toThrow(/valid Attending Doctor/)
+
+    const adm1 = await admitPatientToIpd({
+      clinic_id: clinicId,
+      patient_id: patientId,
+      admission_date: "2026-11-29T09:00",
+      admission_reason: "Acute Dengue",
+      diagnosis: "Dengue Fever",
+      attending_doctor_name: "Dr. Mehta",
+      department: "General Medicine",
+      ward: "Ward A",
+      room: "101",
+      bed: "B-1",
+    })
+    expect(adm1.uhid).toBe(`HMS${year}000001`)
+    expect(adm1.admission_number).toBe(`${year}000001`)
+    expect(adm1.uhid).not.toMatch(/[- ]|MUM/)
+    expect(adm1.admission_number).not.toMatch(/[- ]|ADM|MUM/)
+    expect(adm1.status).toBe("UNDER_TREATMENT")
+
+    await expect(
+      admitPatientToIpd({
+        clinic_id: clinicId,
+        patient_id: patientId,
+        admission_date: "2026-11-29T11:00",
+        admission_reason: "Second attempt",
+        diagnosis: "Dengue",
+        attending_doctor_name: "Dr. Mehta",
+        department: "ICU",
+        ward: "ICU",
+        room: "2",
+        bed: "I-2",
+      }),
+    ).rejects.toThrow(/Duplicate active IPD admission/)
+
+    const dischargeModalHtml = renderToString(
+      <DischargeModal
+        isOpen={true}
+        onClose={() => {}}
+        patient={{
+          id: patientId,
+          uhid: adm1.uhid,
+          ipdStatus: "UNDER_TREATMENT",
+          name: "Meera Kale",
+          initials: "MK",
+          age: 42,
+          gender: "Female",
+          phone: "+91 9822000044",
+          lastVisit: "Today",
+          allergies: [],
+          conditions: [],
+        }}
+        clinicId={clinicId}
+        admission={adm1}
+        onDischarged={() => {}}
+      />,
+    ).replace(/<!-- -->/g, "")
+    expect(dischargeModalHtml).toContain("Confirm Discharge")
+    expect(dischargeModalHtml).toContain(adm1.uhid)
+    expect(dischargeModalHtml).toContain(adm1.admission_number)
+
+    const discharge1 = await dischargeIpdPatient({
+      clinic_id: clinicId,
+      admission_id: adm1.id,
+      discharge_date: "2026-12-02T14:00",
+      final_diagnosis: "Recovered Dengue Fever",
+      treatment_summary: "Supportive IV fluids.",
+      procedures: [],
+      discharge_medicines: [],
+      discharge_instructions: "Adequate hydration",
+      follow_up_recommendations: "OPD review in 5 days",
+      condition_at_discharge: "Improved",
+    })
+    expect(discharge1.uhid).toBe(adm1.uhid)
+
+    await expect(
+      dischargeIpdPatient({
+        clinic_id: clinicId,
+        admission_id: adm1.id,
+        discharge_date: "2026-12-03T10:00",
+        final_diagnosis: "Again",
+        treatment_summary: "Again",
+        procedures: [],
+        discharge_medicines: [],
+        discharge_instructions: "",
+        follow_up_recommendations: "",
+      }),
+    ).rejects.toThrow(/already discharged/)
+
+    const adm2 = await admitPatientToIpd({
+      clinic_id: clinicId,
+      patient_id: patientId,
+      admission_date: "2026-12-18T10:00",
+      admission_reason: "Post-viral weakness",
+      diagnosis: "Observation",
+      attending_doctor_name: "Dr. Mehta",
+      department: "General Medicine",
+      ward: "Private",
+      room: "305",
+      bed: "P-5",
+    })
+    expect(adm2.uhid).toBe(adm1.uhid)
+    expect(adm2.admission_number).toBe(`${year}000002`)
+    expect(adm2.admission_number).not.toMatch(/[- ]|ADM|MUM/)
+    expect(adm2.status).toBe("UNDER_TREATMENT")
+
+    const list = await getPatientIpdAdmissions(clinicId, patientId)
+    expect(list.length).toBe(2)
+
+    const tabsHtml = renderToString(
+      <IpdAdmissionsTab
+        patient={{
+          id: patientId,
+          uhid: adm1.uhid,
+          ipdStatus: "UNDER_TREATMENT",
+          name: "Meera Kale",
+          initials: "MK",
+          age: 42,
+          gender: "Female",
+          phone: "+91 9822000044",
+          lastVisit: "Today",
+          allergies: [],
+          conditions: [],
+        }}
+        admissions={list}
+        onEditAdmission={() => {}}
+        onOpenDischargeModal={() => {}}
+      />,
+    ).replace(/<!-- -->/g, "")
+    expect(tabsHtml).toContain(adm1.admission_number)
+    expect(tabsHtml).toContain(adm2.admission_number)
+    expect(tabsHtml).toContain("Discharged")
+    expect(tabsHtml).toContain("Admitted")
+    expect(tabsHtml).toContain(">IPD<")
+    expect(tabsHtml).toContain("Update Admission")
+    expect(tabsHtml).toContain(">Discharge<")
+    expect(tabsHtml).not.toContain("Discharge Card")
+    expect(tabsHtml).not.toContain("Mark Under Treatment")
+
+    const overviewHtml = renderToString(
+      <OverviewTab
+        go={() => {}}
+        patient={{
+          id: patientId,
+          uhid: adm1.uhid,
+          ipdStatus: "UNDER_TREATMENT",
+          name: "Meera Kale",
+          initials: "MK",
+          age: 42,
+          gender: "Female",
+          phone: "+91 9822000044",
+          lastVisit: "Today",
+          allergies: [],
+          conditions: [],
+        }}
+        hasHistory={true}
+        ipdAdmissions={list}
+      />,
+    ).replace(/<!-- -->/g, "")
+    expect(overviewHtml).toContain("Active IPD Admission")
+    expect(overviewHtml).toContain(adm2.admission_number)
+    expect(overviewHtml).toContain(adm1.uhid)
+    expect(overviewHtml).toContain(">IPD<")
+    expect(overviewHtml).toContain("Admitted")
+    expect(overviewHtml).toContain("Room 305")
+    expect(overviewHtml).toContain("Bed P-5")
+    expect(overviewHtml).toContain("Dr. Mehta")
+    expect(overviewHtml).toContain("Observation")
+
+    saveBrowserPatientsStore(clinicId, [
+      {
+        id: patientId,
+        displayId: "AAA-0099",
+        patientCode: "AAA-0099",
+        name: "Meera Kale",
+        initials: "MK",
+        age: 42,
+        gender: "Female",
+        phone: "+91 9822000044",
+        lastVisit: "Today",
+        allergies: [],
+        conditions: [],
+      },
+    ])
+    const reloadedPatients = loadBrowserPatientsStore<Patient>(clinicId, [])
+    expect(reloadedPatients.length).toBe(1)
+    expect(reloadedPatients[0].uhid).toBe(adm1.uhid)
+    expect(reloadedPatients[0].ipdStatus).toBe("UNDER_TREATMENT")
+    expect(reloadedPatients[0].activeAdmissionId).toBe(adm2.id)
+    expect(getBrowserActiveIpdCount(clinicId)).toBe(1)
+
+    const dashHtml = renderToString(
+      <Dashboard
+        go={() => {}}
+        patients={reloadedPatients}
+        onOpenPatient={() => {}}
+        desktopSession={{ clinic_id: clinicId } as any}
+      />,
+    ).replace(/<!-- -->/g, "")
+    expect(dashHtml).toContain("Admitted (IPD)")
+    expect(dashHtml).toContain("IPD · Admitted")
+  })
+
+  it("handles legacy browser IPD store records with udi_id and missing uhid without code.match crash", async () => {
+    const clinicId = `clinic-legacy-${Date.now()}`
+    const legacyStore = {
+      [clinicId]: {
+        udiByPatientId: { "AAA-0018": "UDI-2026-0003", "AAA-0019": undefined },
+        counters: {},
+        admissions: [
+          {
+            id: "adm-legacy-1",
+            clinic_id: clinicId,
+            patient_id: "AAA-0018",
+            udi_id: "UDI-2026-0003",
+            admission_number: "ADM-2026-0004",
+            admission_date: "2026-11-29T15:31",
+            status: "ADMITTED",
+            discharged_at: null,
+            admission_reason: "Obs",
+            diagnosis: "Viral fever",
+            attending_doctor_name: "Dr. Patel",
+            department: "General Medicine",
+            ward: "General Ward",
+            room: "01",
+            bed: "01",
+            clinical_notes: null,
+            has_discharge_card: false,
+            discharge_card_id: null,
+            sync_status: "LOCAL_ONLY",
+            local_version: 1,
+            created_at: "2026-11-29T10:00:00Z",
+            updated_at: "2026-11-29T10:00:00Z",
+          },
+        ],
+        discharges: [],
+      },
+    }
+    window.localStorage.setItem(
+      "cliniqo_local_ipd_store_v1",
+      JSON.stringify(legacyStore),
+    )
+
+    const legacyAdmissions = await getPatientIpdAdmissions(clinicId, "AAA-0018")
+    expect(legacyAdmissions.length).toBe(1)
+    expect(legacyAdmissions[0].uhid).toBe("UDI-2026-0003")
+    expect(legacyAdmissions[0].status).toBe("UNDER_TREATMENT")
+
+    const year = new Date().getFullYear()
+    const admNew = await admitPatientToIpd({
+      clinic_id: clinicId,
+      patient_id: "AAA-0025",
+      admission_date: "2026-11-29T16:01",
+      admission_reason: "Chest discomfort",
+      diagnosis: "Observation",
+      attending_doctor_name: "Dr. Rao",
+      department: "General Medicine",
+      ward: "General Ward",
+      room: "01",
+      bed: "01",
+      clinical_notes: "01",
+    })
+    expect(admNew.uhid).toBe(`HMS${year}000001`)
+    expect(admNew.admission_number).toBe(`${year}000001`)
+    expect(admNew.status).toBe("UNDER_TREATMENT")
+  })
+
+  it("DischargePage renders simple collapsible Sushrut clinical sections, persists structured discharge fields, and DischargePreview renders multi-page white A4 card with strict patient isolation", async () => {
+    const clinicId = `clinic-discharge-page-${Date.now()}`
+    const patientId = "pat-discharge-1"
+    const patient: Patient = {
+      id: patientId,
+      displayId: "AAA-0041",
+      patientCode: "AAA-0041",
+      uhid: "HMS-MUM-2026-000041",
+      ipdStatus: "UNDER_TREATMENT",
+      name: "Ashabai Thokal",
+      initials: "AT",
+      age: 70,
+      gender: "Female",
+      phone: "+91 9820012345",
+      address: "A/P Nayfad",
+      lastVisit: "Today",
+      allergies: ["Sulfa"],
+      conditions: ["COPD"],
+    }
+
+    const otherPatient: Patient = {
+      id: "pat-discharge-other",
+      displayId: "AAA-0099",
+      patientCode: "AAA-0099",
+      uhid: "HMS-MUM-2026-000099",
+      ipdStatus: "UNDER_TREATMENT",
+      name: "Other Patient",
+      initials: "OP",
+      age: 40,
+      gender: "Male",
+      phone: "+91 9800000099",
+      lastVisit: "Today",
+      allergies: [],
+      conditions: [],
+    }
+
+    const adm = await admitPatientToIpd({
+      clinic_id: clinicId,
+      patient_id: patientId,
+      admission_date: "2026-11-11T17:00",
+      admission_reason: "Shortness of breath",
+      diagnosis: "COPD with Type 2 Respiratory Failure",
+      attending_doctor_name: "Dr. Dilip Bambale",
+      attending_doctor_qualification: "MD Medicine",
+      attending_doctor_registration: "MMC-44891",
+      department: "General Medicine",
+      ward: "ICU",
+      room: "204",
+      bed: "B-4",
+      clinical_notes: "Admitted with acute exacerbation",
+    })
+
+    const pageHtml = renderToString(
+      <DischargePage
+        go={() => {}}
+        patient={patient}
+        admission={adm}
+        clinicId={clinicId}
+        onFinalized={() => {}}
+      />,
+    ).replace(/<!-- -->/g, "")
+
+    // Minimal editor header, collapsible 1-10 sections, individual vitals, essential bottom actions
+    expect(pageHtml).toContain("Discharge Card")
+    expect(pageHtml).toContain("patient-strip")
+    expect(pageHtml).toContain("Save Draft")
+    expect(pageHtml).toContain("Preview Discharge Card")
+    expect(pageHtml).toContain("Finalize &amp; Generate")
+    expect(pageHtml).toContain("Nature of Discharge")
+    expect(pageHtml).toContain("cliniqo-datetime-grid")
+    expect(pageHtml).toContain("cliniqo-datetime-input")
+    expect(pageHtml).toContain('type="date"')
+    expect(pageHtml).toContain('type="time"')
+    expect(pageHtml).toContain('aria-label="Discharge Date"')
+    expect(pageHtml).toContain('aria-label="Discharge Time"')
+    expect(pageHtml).toContain("1. Diagnosis")
+    expect(pageHtml).toContain('class="input textarea" name="finalDiagnosis"')
+    expect(pageHtml).toContain("Diagnosis")
+    expect(pageHtml).not.toContain("Primary Diagnosis")
+    expect((pageHtml.match(/class="dsc-two-col-row"/g) || []).length).toBe(2)
+    expect(pageHtml).toContain("2. Chief Complaints")
+    expect(pageHtml).toContain("3. General / Local Examination")
+    expect(pageHtml).toContain("4. Systemic Examination")
+    expect(pageHtml).toContain("5. Radiological Investigations")
+    expect(pageHtml).toContain("6. Pathological Investigations")
+    expect(pageHtml).toContain("7. Plan of Treatment")
+    expect(pageHtml).toContain("8. Course of Hospital")
+    expect(pageHtml).toContain("9. Treatment Given")
+    expect(pageHtml).toContain("10. Discharge Advice / Follow-up")
+    expect(pageHtml).toContain("vitals-grid")
+    expect(pageHtml).toContain("Discharge Medications")
+    expect(pageHtml).toContain("Add Radiological Investigation")
+    expect(pageHtml).toContain("Add Pathological Investigation")
+    expect(pageHtml).not.toContain("Result / Findings")
+    expect(pageHtml).not.toContain("Add Medicine")
+    expect(pageHtml).not.toContain("dsc-collapsible-trigger")
+    expect(pageHtml).not.toContain("dsc-collapsible-chevron")
+    expect(pageHtml).toContain("dsc-section-card")
+    expect(pageHtml).toContain("dsc-section-header")
+    expect(pageHtml).toContain("dsc-section-body")
+    expect(adm.status).toBe("UNDER_TREATMENT")
+
+    // Draft preview renders cleanly without discharging the patient
+    const draftPreviewHtml = renderToString(
+      <DischargePreview
+        go={() => {}}
+        patient={patient}
+        admission={adm}
+        dischargeRecord={{
+          id: "draft-preview",
+          clinic_id: clinicId,
+          patient_id: patient.id,
+          admission_id: adm.id,
+          uhid: adm.uhid,
+          admission_number: adm.admission_number,
+          discharge_number: "DRAFT",
+          discharge_date: "2026-11-15T17:00",
+          nature_of_discharge: "Discharged",
+          final_diagnosis: "COPD with Type 2 Respiratory Failure",
+          condition_at_discharge: "Improved",
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          local_version: 1,
+        }}
+        clinicId={clinicId}
+        isDraftPreview={true}
+        onEditDischarge={() => {}}
+      />,
+    ).replace(/<!-- -->/g, "")
+    expect(draftPreviewHtml).toContain("Draft Preview")
+    expect(draftPreviewHtml).not.toContain("DISCHARGE SUMMARY / CARD")
+    expect((await getPatientIpdAdmissions(clinicId, patient.id))[0]?.status).toBe(
+      "UNDER_TREATMENT",
+    )
+
+    const saved = await dischargeIpdPatient({
+      clinic_id: clinicId,
+      admission_id: adm.id,
+      discharge_date: "2026-11-15T17:00",
+      nature_of_discharge: "Discharged",
+      final_diagnosis: "COPD with Type 2 Respiratory Failure",
+      secondary_diagnosis: "Acute exacerbation of asthma",
+      associated_conditions: "Hypertension",
+      chief_complaints: [
+        "Severe breathlessness",
+        "Cough with chest pain",
+        "Fever",
+      ],
+      condition_at_discharge: "Improved",
+      clinical_notes: "Admitted with COPD exacerbation; stabilized on BiPAP.",
+      course_of_hospital:
+        "70 yr female admitted with acute breathlessness and CO2 retention. Treated with IV antibiotics, PPI, antiemetics, nebulization, and BiPAP support.",
+      vitals: {
+        systolic: "150",
+        diastolic: "80",
+        heart_rate: "123",
+        spo2: "70",
+        temperature: "99.3",
+        height: "158",
+        weight: "56",
+      },
+      general_examination_findings: "Pallor nil, cyanosis mild on admission",
+      systemic_cvs: "S1 S2 heard",
+      systemic_cns: "Conscious and oriented",
+      systemic_rs: "B/L wheezing and crepts ++",
+      systemic_pa: "Soft, non-tender",
+      radiological_investigations: [
+        { date: "2026-11-11", name: "HRCT Thorax", findings: "WNL" },
+        { date: "2026-11-11", name: "CXR", findings: "B/L hilar haziness ++" },
+      ],
+      pathological_investigations: [
+        {
+          date: "2026-11-11",
+          name: "CBC & Renal",
+          findings: "HB 9.7, WBC 9800, PLT 221000, CRP 22.4",
+        },
+        {
+          date: "2026-11-14",
+          name: "ABG & Electrolytes",
+          findings: "PCO2 92.0, HCO3 41.7, Na 139, K 3.4",
+        },
+      ],
+      treatment_plan_medical: "Medical Management",
+      treatment_summary: "Oxygen supplementation and BiPAP as needed",
+      treatment_given_medicines: [
+        {
+          name: "Emset",
+          formulation: "Inj.",
+          strength: "4 mg",
+          dose: "4 mg",
+          frequency: "BD",
+          route: "IV",
+          duration: "4 days",
+          food: "",
+          directions: "Slow IV",
+        },
+        {
+          name: "Esopraz",
+          formulation: "Inj.",
+          strength: "40 mg",
+          dose: "40 mg",
+          frequency: "BD",
+          route: "IV",
+          duration: "4 days",
+          food: "",
+          directions: "",
+        },
+      ],
+      procedures: [],
+      discharge_medicines: [
+        {
+          name: "Cefixime",
+          formulation: "Tab",
+          strength: "200 mg",
+          dose: "1 tab",
+          frequency: "BD",
+          route: "Oral",
+          duration: "5 days",
+          food: "After food",
+          directions: "Complete course",
+        },
+      ],
+      diet_instructions: "High-protein soft diet and warm fluids",
+      activity_restrictions: "Avoid dust, smoke, and heavy exertion",
+      wound_care: "",
+      follow_up_date: "2026-11-22",
+      discharge_instructions: "Continue inhaler spacer technique.",
+      follow_up_recommendations: "OPD review after 7 days with repeat ABG",
+      emergency_contact_number: "91460 62047",
+      emergency_warning_message:
+        "If you have any of the following symptoms, call immediately",
+      emergency_warning_signs: [
+        "Fever",
+        "Breathing difficulty",
+        "Altered consciousness",
+      ],
+      rmo_name: "Dr. Rohan Nair",
+      rmo_qualification: "MBBS",
+      consultant_name: "Dr. Dilip Bambale",
+      consultant_qualification: "MD Medicine",
+      consultant_registration: "MMC-44891",
+    })
+
+    expect(saved.secondary_diagnosis).toBe("Acute exacerbation of asthma")
+    expect(saved.chief_complaints).toHaveLength(3)
+    expect(saved.radiological_investigations).toHaveLength(2)
+    expect(saved.pathological_investigations).toHaveLength(2)
+    expect(saved.treatment_given_medicines?.[0]?.route).toBe("IV")
+    expect(saved.emergency_contact_number).toBe("91460 62047")
+
+    // Edit finalized discharge card seamlessly
+    const edited = await updateIpdDischargeCard({
+      ...saved,
+      final_diagnosis: "COPD with Type 2 Respiratory Failure — Stabilized",
+    })
+    expect(edited.discharge_number).toBe(saved.discharge_number)
+    expect(edited.local_version).toBe(2)
+
+    const editModeHtml = renderToString(
+      <DischargePage
+        go={() => {}}
+        patient={patient}
+        admission={{ ...adm, status: "DISCHARGED" }}
+        clinicId={clinicId}
+        initialDischarge={edited}
+        onFinalized={() => {}}
+      />,
+    ).replace(/<!-- -->/g, "")
+    expect(editModeHtml).toContain("Edit Discharge Card")
+    expect(editModeHtml).toContain("Update Discharge Card")
+
+    // Multi-page preview follows exact Sushrut section sequence & reuses prescription letterhead
+    const previewHtml = renderToString(
+      <DischargePreview
+        go={() => {}}
+        patient={patient}
+        admission={{ ...adm, status: "DISCHARGED" }}
+        dischargeRecord={edited}
+        clinicId={clinicId}
+        isNewlyFinalized={true}
+        onEditDischarge={() => {}}
+      />,
+    ).replace(/<!-- -->/g, "")
+
+    expect(previewHtml).toContain("rx-header")
+    expect(previewHtml).not.toContain("DISCHARGE SUMMARY / CARD")
+    expect(previewHtml).not.toContain("Page No :")
+    expect(previewHtml).toContain('<div class="rx-page-number">2/')
+    expect(previewHtml).toContain('class="rx-patient"')
+    expect(previewHtml).not.toContain("dsc-patient-box")
+    expect(previewHtml.match(/PATIENT NAME · AGE · GENDER/g)).toHaveLength(1)
+    expect(previewHtml).toContain("ASHABAI THOKAL")
+    expect(previewHtml).toContain("A/P Nayfad")
+    expect(previewHtml).toContain(edited.uhid)
+    expect(previewHtml).toContain("Authorised Signatory")
+    expect(previewHtml).toContain("91460 62047")
+    expect(previewHtml).toContain("Medical Management")
+
+    // Verify exact clinical section sequence in generated output
+    const headingsOrder = [
+      "Diagnosis :",
+      "Chief Complaints on Admission :",
+      "General/Local Examination :",
+      "Systemic Examination :",
+      "Radiological Investigations :",
+      "Pathological Investigations :",
+      "Plan of Treatment :",
+      "Course of Hospital :",
+      "Treatment Given :",
+      "Discharge Advice / Follow-up :",
+    ]
+    let prevPos = -1
+    for (const h of headingsOrder) {
+      const idx = previewHtml.indexOf(h)
+      expect(idx).toBeGreaterThan(prevPos)
+      prevPos = idx
+    }
+
+    // Strict patient isolation: Foreign discharge record is never shown for another patient
+    const crossPatientPreview = renderToString(
+      <DischargePreview
+        go={() => {}}
+        patient={otherPatient}
+        admission={{
+          ...adm,
+          id: "adm-other",
+          patient_id: otherPatient.id,
+          uhid: "HMS-MUM-2026-000099",
+          admission_number: "ADM-HMS-MUM-2026-000099",
+          diagnosis: "Simple viral fever",
+          admission_reason: "Fever",
+        }}
+        dischargeRecord={edited}
+        clinicId={clinicId}
+        onEditDischarge={() => {}}
+      />,
+    ).replace(/<!-- -->/g, "")
+    expect(crossPatientPreview).toContain("OTHER PATIENT")
+    expect(crossPatientPreview).not.toContain("ASHABAI THOKAL")
+    expect(crossPatientPreview).not.toContain("COPD with Type 2 Respiratory Failure")
+  })
+
+  it("automatically marks the authenticated primary doctor as RMO and displays doctor name with designation RMO in the signature section of Discharge Card", async () => {
+    const testClinicId = "clinic-rmo-test"
+    const testPatient: Patient = {
+      id: "pat-rmo-test-1",
+      name: "Ramesh Pawar",
+      initials: "RP",
+      age: 48,
+      gender: "Male",
+      phone: "+91 98200 11223",
+      lastVisit: "Today",
+      allergies: [],
+      conditions: [],
+    }
+
+    const sessionDoctorName = "Dr. Sameer Kulkarni"
+    const sessionContext: DesktopSessionContext = {
+      doctor_id: "doc-rmo-test-1",
+      clinic_id: testClinicId,
+      doctor_email: "sameer@clinic.test",
+      doctor_name: sessionDoctorName,
+      role: "DOCTOR",
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+    }
+
+    const recordWithoutRmo: LocalIpdDischargeRecord = {
+      id: "dsc-no-rmo-1",
+      clinic_id: testClinicId,
+      admission_id: "adm-test-rmo",
+      patient_id: testPatient.id,
+      uhid: "HMS-MUM-2026-000001",
+      admission_number: "ADM-HMS-MUM-2026-000001",
+      discharge_number: "DSC-2026-000001",
+      admission_date: "2026-11-20T10:00:00.000Z",
+      discharge_date: "2026-11-24T12:00:00.000Z",
+      final_diagnosis: "Bilateral Lobar Pneumonia",
+      consultant_name: "Dr. Dilip Bambale",
+      nature_of_discharge: "Discharged",
+      vitals: { systolic: "120", diastolic: "80", heart_rate: "76", spo2: "98", temperature: "98.4" },
+      radiological_investigations: [],
+      pathological_investigations: [],
+    }
+
+    const previewHtml = renderToString(
+      <DischargePreview
+        go={() => {}}
+        patient={testPatient}
+        admission={{
+          id: "adm-test-rmo",
+          clinic_id: testClinicId,
+          patient_id: testPatient.id,
+          uhid: "HMS-MUM-2026-000001",
+          admission_number: "ADM-HMS-MUM-2026-000001",
+          admission_date: "2026-11-20T10:00:00.000Z",
+          diagnosis: "Bilateral Lobar Pneumonia",
+          status: "DISCHARGED",
+          local_version: 1,
+          server_version: 0,
+          dirty_flag: 0,
+          sync_state: "SYNCED",
+          created_at: "2026-11-20T10:00:00.000Z",
+          updated_at: "2026-11-20T10:00:00.000Z",
+        }}
+        dischargeRecord={recordWithoutRmo}
+        clinicId={testClinicId}
+        desktopSession={sessionContext}
+        onEditDischarge={() => {}}
+      />,
+    ).replace(/<!-- -->/g, "")
+
+    // Verify the signature section contains RMO Signature, the authenticated doctor's name, and the designation RMO
+    expect(previewHtml).toContain("RMO Signature")
+    expect(previewHtml).toContain(sessionDoctorName)
+    expect(previewHtml).toContain("dsc-sig-designation")
+    expect(previewHtml).toContain("RMO")
+    expect(previewHtml).toContain("Authorised Signatory")
+    expect(previewHtml).toContain("Dr. Dilip Bambale")
+
+    // Verify DischargePage form automatically populates RMO with the authenticated doctor's name
+    const dischargePageHtml = renderToString(
+      <DischargePage
+        go={() => {}}
+        patient={testPatient}
+        admission={{
+          id: "adm-test-rmo",
+          clinic_id: testClinicId,
+          patient_id: testPatient.id,
+          uhid: "HMS-MUM-2026-000001",
+          admission_number: "ADM-HMS-MUM-2026-000001",
+          admission_date: "2026-11-20T10:00:00.000Z",
+          diagnosis: "Bilateral Lobar Pneumonia",
+          status: "ADMITTED",
+          local_version: 1,
+          server_version: 0,
+          dirty_flag: 0,
+          sync_state: "SYNCED",
+          created_at: "2026-11-20T10:00:00.000Z",
+          updated_at: "2026-11-20T10:00:00.000Z",
+        }}
+        clinicId={testClinicId}
+        desktopSession={sessionContext}
+        onFinalized={() => {}}
+      />,
+    ).replace(/<!-- -->/g, "")
+
+    expect(dischargePageHtml).toContain("RMO (Resident Medical Officer)")
+    expect(dischargePageHtml).toContain(`value="${sessionDoctorName}"`)
+  })
+
+  it("renders Discharge Card Layout settings with emergency visibility controls and excludes removed Hospital stamp / Warning signs UI", () => {
+    const testClinicId = "clinic-layout-test"
+    saveDischargeClinicConfig(testClinicId, {
+      emergencyContactNumber: "+91 98765 43210",
+      emergencyWarningMessage: "Contact emergency desk immediately",
+      showEmergencyContact: false,
+      showEmergencyWarning: true,
+    })
+
+    const layoutHtml = renderToString(
+      <DischargeLayoutSettings go={() => {}} clinicId={testClinicId} />,
+    ).replace(/<!-- -->/g, "")
+
+    expect(layoutHtml).toContain("<h2>Discharge Card</h2>")
+    expect(layoutHtml).toContain("Preview Discharge Card")
+    expect(layoutHtml).toContain("A4 discharge card")
+    expect(layoutHtml).not.toContain("discharge-settings-sample-preview")
+    expect(layoutHtml).not.toContain("ROHAN DESHMUKH")
+    expect(layoutHtml).not.toContain("Discharge Card Layout")
+    expect(layoutHtml).not.toContain("Configure emergency warning details")
+    expect(layoutHtml).not.toContain("Printed card visibility")
+    expect(layoutHtml).not.toContain("Emergency warning details")
+    expect(layoutHtml).toContain("Emergency Contact Number")
+    expect(layoutHtml).toContain("Emergency Warning Message")
+    expect(layoutHtml).toContain("+91 98765 43210")
+    expect(layoutHtml).toContain("Contact emergency desk immediately")
+    expect(layoutHtml).not.toContain("Hospital stamp")
+    expect(layoutHtml).not.toContain("Warning signs shown")
+
+    const rxSettingsHtml = renderToString(
+      <PrescriptionSettings
+        go={() => {}}
+        bannerVisible={true}
+        onBannerVisibleChange={() => {}}
+        bannerImage={null}
+        onBannerImageChange={() => {}}
+        signatureImage={null}
+        onSignatureImageChange={() => {}}
+        showClinicLogo={true}
+        onShowClinicLogoChange={() => {}}
+        showClinicEmail={true}
+        onShowClinicEmailChange={() => {}}
+        showAllergyWarning={true}
+        onShowAllergyWarningChange={() => {}}
+        clinicId={testClinicId}
+      />,
+    ).replace(/<!-- -->/g, "")
+
+    expect(rxSettingsHtml).not.toContain("Hospital stamp")
+    expect(rxSettingsHtml).not.toContain("Warning signs shown")
+    expect(rxSettingsHtml).not.toContain("Discharge card emergency warning instructions")
+
+    const previewHtml = renderToString(
+      <DischargePreview
+        go={() => {}}
+        patient={{
+          id: "pat-layout-1",
+          displayId: "AAA-0010",
+          name: "Test Patient",
+          age: 40,
+          gender: "Male",
+          phone: "9999999999",
+          allergies: [],
+          conditions: [],
+        }}
+        admission={{
+          id: "adm-layout-1",
+          clinic_id: testClinicId,
+          patient_id: "pat-layout-1",
+          uhid: "HMS-MUM-2026-000010",
+          admission_number: "ADM-HMS-MUM-2026-000010",
+          admission_date: "2026-11-20T10:00:00.000Z",
+          diagnosis: "Viral Fever",
+          status: "ADMITTED",
+          local_version: 1,
+          server_version: 0,
+          dirty_flag: 0,
+          sync_state: "SYNCED",
+          created_at: "2026-11-20T10:00:00.000Z",
+          updated_at: "2026-11-20T10:00:00.000Z",
+        }}
+        dischargeRecord={{
+          id: "dsc-layout-1",
+          clinic_id: testClinicId,
+          patient_id: "pat-layout-1",
+          admission_id: "adm-layout-1",
+          uhid: "HMS-MUM-2026-000010",
+          admission_number: "ADM-HMS-MUM-2026-000010",
+          discharge_number: "DSC-0010",
+          discharge_date: "2026-11-21T10:00:00.000Z",
+          final_diagnosis: "Viral Fever",
+          emergency_contact_number: "+91 98765 43210",
+          emergency_warning_message: "Contact emergency desk immediately",
+          created_at: "2026-11-21T10:00:00.000Z",
+          updated_at: "2026-11-21T10:00:00.000Z",
+          local_version: 1,
+        }}
+        clinicId={testClinicId}
+        onEditDischarge={() => {}}
+      />,
+    ).replace(/<!-- -->/g, "")
+
+    expect(previewHtml).toContain("Contact emergency desk immediately")
+    expect(previewHtml).not.toContain("+91 98765 43210")
+    expect(previewHtml).not.toContain("Hospital stamp / seal")
+
+    const samplePreviewHtml = renderToString(
+      <DischargePreview
+        go={() => {}}
+        patient={{
+          id: "sample-p",
+          displayId: "SAMPLE 0001",
+          patientCode: "SAMPLE 0001",
+          uhid: "SAM-PLE-2026-000001",
+          name: "Sample Patient",
+          initials: "SP",
+          age: 42,
+          gender: "Male",
+          phone: "+91 98201 11223",
+          address: "Sample Address",
+        }}
+        admission={{
+          id: "sample-a",
+          clinic_id: testClinicId,
+          patient_id: "sample-p",
+          uhid: "SAM-PLE-2026-000001",
+          admission_number: "ADM-SAM-PLE-2026-00001",
+          admission_date: "2026-11-28T10:15",
+          status: "DISCHARGED",
+          attending_doctor: "Sample Consultant",
+          attending_doctor_name: "Sample Consultant",
+          created_at: "2026-11-28T10:15:00.000Z",
+          updated_at: "2026-11-30T16:30:00.000Z",
+          local_version: 1,
+          server_version: 0,
+          dirty_flag: 0,
+          sync_state: "SYNCED",
+        }}
+        dischargeRecord={{
+          id: "sample-r",
+          clinic_id: testClinicId,
+          patient_id: "sample-p",
+          admission_id: "sample-a",
+          uhid: "SAM-PLE-2026-000001",
+          admission_number: "ADM-SAM-PLE-2026-00001",
+          discharge_number: "DSC-2026-0104",
+          discharge_date: "2026-11-30T16:30",
+          consultant_name: "Sample Consultant",
+          rmo_name: "Doctor",
+          nature_of_discharge: "Discharged",
+          condition_at_discharge: "Improved",
+          final_diagnosis: "Community-Acquired Pneumonia",
+          chief_complaints: ["Fever"],
+          general_examination: "Afebrile",
+          vitals: { bp: "120/78", pulse: "78", spo2: "98", temp: "98.4", respRate: "18" },
+          treatment_plan_medical: "IV Antibiotics",
+          discharge_medicines: [],
+          created_at: "2026-11-30T16:30:00.000Z",
+          updated_at: "2026-11-30T16:30:00.000Z",
+          local_version: 1,
+          server_version: 0,
+          dirty_flag: 0,
+          sync_state: "SYNCED",
+        }}
+        clinicId={testClinicId}
+        desktopSession={{
+          doctor_id: "doc-real",
+          doctor_name: "Dr. Real LoggedIn",
+          doctor_email: "real@clinic.com",
+          clinic_id: testClinicId,
+          access_token: "tok",
+        }}
+        returnPage="settings"
+        isSamplePreview={true}
+        onEditDischarge={() => {}}
+      />,
+    ).replace(/<!-- -->/g, "")
+
+    expect(samplePreviewHtml).toContain("Discharge Card Sample Preview")
+    expect(samplePreviewHtml).toContain("Back to settings")
+    expect(samplePreviewHtml).toContain("SAMPLE PATIENT")
+    expect(samplePreviewHtml).toContain("SAMPLE 0001")
+    expect(samplePreviewHtml).toContain("SAM-PLE-2026-000001")
+    expect(samplePreviewHtml).toContain("ADM-SAM-PLE-2026-00001")
+    expect(samplePreviewHtml).toContain("Sample Consultant")
+    expect(samplePreviewHtml).toContain('<small class="dsc-sig-designation">Consultant</small>')
+    expect(samplePreviewHtml).toContain("<strong>Doctor</strong>")
+    expect(samplePreviewHtml).toContain('<small class="dsc-sig-designation">RMO</small>')
+    expect(samplePreviewHtml).not.toContain("Dr. Real LoggedIn")
+    expect(samplePreviewHtml).not.toContain("Dr. Aarav Sharma")
+    expect(samplePreviewHtml).not.toContain("DISCHARGE SUMMARY / CARD")
+    expect(samplePreviewHtml).not.toContain("Page No :")
+    expect(samplePreviewHtml).toContain("Sample preview using dummy patient and clinical data")
+    expect(samplePreviewHtml).not.toContain("Edit discharge")
+  })
+})

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest"
 import { renderToString } from "react-dom/server"
 import { CompactField } from "./CompactField"
 import { Consultation } from "./Consultation"
+import { AdviceInstructionsField } from "./AdviceInstructionsField"
 import { PrescriptionPreview } from "./PrescriptionPreview"
 import type {
   Patient,
@@ -101,6 +102,22 @@ describe("Consultation Components & UX", () => {
   })
 
   describe("Consultation Form", () => {
+    it("offers a reusable clinic advice library for the advice field", () => {
+      const html = renderToString(
+        <AdviceInstructionsField
+          clinicId="clinic-1"
+          value="Review if symptoms continue"
+          onChange={() => {}}
+        />,
+      ).replace(/<!-- -->/g, "")
+
+      expect(html).toContain('id="advice-instructions"')
+      expect(html).toContain("medicine-combobox")
+      expect(html).toContain("Search and select advice or instructions")
+      expect(html).not.toContain("Saved advice (0)")
+      expect(html).toContain("New advice is saved automatically for reuse.")
+    })
+
     it("renders patient strip, vitals section, clinical notes and medicine rows", () => {
       const rawHtml = renderToString(
         <Consultation

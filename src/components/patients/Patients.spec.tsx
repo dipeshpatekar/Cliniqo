@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest"
 import { renderToString } from "react-dom/server"
-import { PatientsPage } from "./PatientsPage"
+import { PatientsPage, filterAndSortClientPatients } from "./PatientsPage"
 import { PatientProfile } from "./PatientProfile"
 import { PatientForm } from "./PatientForm"
 import { PatientFormSettings } from "../settings/PatientFormSettings"
@@ -73,10 +73,89 @@ describe("Patient Components & UX", () => {
       expect(html).toContain("PC-1002")
       expect(html).toContain("Bill")
       expect(html).toContain("Start consultation")
+      expect(html).not.toContain('aria-label="Delete Aarav Sharma"')
+      expect(html).not.toContain('aria-label="Delete Pooja Verma"')
       expect(html).toContain("Sort by date")
+      expect(html).toContain("All (OPD &amp; IPD)")
+      expect(html).toContain("IPD (All)")
+      expect(html).toContain("OPD only")
+      expect(html).toContain("IPD first")
+      expect(html).toContain("OPD first")
       expect(html).toContain("Select date range")
       expect(html).toContain('class="table-panel"')
       expect(html).toContain('class="table-wrap"')
+    })
+
+    it("filters and sorts patients by OPD / IPD care status accurately", () => {
+      const mixedPatients: Patient[] = [
+        {
+          ...samplePatients[0],
+          id: "pt-opd",
+          displayId: "PC-1047",
+          name: "Vikram Mehta",
+          createdAt: "2026-11-30T14:20:00Z",
+        },
+        {
+          ...samplePatients[1],
+          id: "pt-ipd-admitted",
+          displayId: "AAA-0001",
+          uhid: "HMS-MUM-2026-000002",
+          ipdStatus: "ADMITTED",
+          name: "anannya",
+          createdAt: "2026-11-28T10:00:00Z",
+        },
+        {
+          ...samplePatients[1],
+          id: "pt-ipd-discharged",
+          displayId: "PC-1048",
+          uhid: "HMS-MUM-2026-000001",
+          ipdStatus: "DISCHARGED",
+          name: "Ananya Iyer",
+          createdAt: "2026-11-29T10:00:00Z",
+        },
+      ]
+
+      expect(
+        filterAndSortClientPatients(mixedPatients, {
+          careType: "OPD",
+          includeBrowserIpdSummary: false,
+        }).map((p) => p.id),
+      ).toEqual(["pt-opd"])
+
+      expect(
+        filterAndSortClientPatients(mixedPatients, {
+          careType: "IPD",
+          includeBrowserIpdSummary: false,
+        }).map((p) => p.id),
+      ).toEqual(["pt-ipd-discharged", "pt-ipd-admitted"])
+
+      expect(
+        filterAndSortClientPatients(mixedPatients, {
+          careType: "IPD_ADMITTED",
+          includeBrowserIpdSummary: false,
+        }).map((p) => p.id),
+      ).toEqual(["pt-ipd-admitted"])
+
+      expect(
+        filterAndSortClientPatients(mixedPatients, {
+          careType: "IPD_DISCHARGED",
+          includeBrowserIpdSummary: false,
+        }).map((p) => p.id),
+      ).toEqual(["pt-ipd-discharged"])
+
+      expect(
+        filterAndSortClientPatients(mixedPatients, {
+          sort: "IPD first",
+          includeBrowserIpdSummary: false,
+        }).map((p) => p.id),
+      ).toEqual(["pt-ipd-admitted", "pt-ipd-discharged", "pt-opd"])
+
+      expect(
+        filterAndSortClientPatients(mixedPatients, {
+          sort: "OPD first",
+          includeBrowserIpdSummary: false,
+        }).map((p) => p.id),
+      ).toEqual(["pt-opd", "pt-ipd-discharged", "pt-ipd-admitted"])
     })
 
     it("renders empty state when no patients match", () => {
@@ -118,6 +197,21 @@ describe("Patient Components & UX", () => {
       expect(html).toContain("Patient saved")
       expect(html).toContain("Start consultation")
       expect(html).toContain("Create bill")
+      expect(html).toContain('aria-label="More patient options"')
+    })
+
+    it("renders three-dot options menu trigger next to Start consultation and cleans up the action row", () => {
+      const rawHtml = renderToString(
+        <PatientProfile
+          go={() => {}}
+          patient={samplePatients[0]}
+          onDeletePatient={() => {}}
+        />,
+      )
+      const html = rawHtml.replace(/<!-- -->/g, "")
+
+      expect(html).toContain('aria-label="More patient options"')
+      expect(html).toContain("Start consultation")
     })
   })
 
@@ -141,7 +235,12 @@ describe("Patient Components & UX", () => {
       expect(html).toContain("Mobile number")
       expect(html).toContain("Registration Date")
       expect(html).toContain("form-grid four")
-      expect(html).toContain('type="datetime-local"')
+      expect(html).toContain("cliniqo-datetime-grid")
+      expect(html).not.toContain('type="datetime-local"')
+      expect(html).toContain('type="date"')
+      expect(html).toContain('type="time"')
+      expect(html).toContain('name="registeredAt"')
+      expect(html).toContain('name="dateOfBirth"')
       expect(html).toContain("Save patient")
       expect(html).toContain("start consultation")
       expect(html).toMatch(/autofocus/i)

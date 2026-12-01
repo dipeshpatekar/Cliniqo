@@ -57,6 +57,10 @@ import {
   PaymentStatus,
 } from "../billing/schemas/invoice.schema.js"
 import {
+  AdviceInstruction,
+  AdviceInstructionDocument,
+} from "./schemas/advice-instruction.schema.js"
+import {
   SyncPushDto,
   SyncMutationDto,
   SyncMutationResult,
@@ -94,6 +98,8 @@ export class SyncService {
     private readonly seqCounterModel: Model<ClinicSequenceCounterDocument>,
     @InjectModel(Invoice.name)
     private readonly invoiceModel: Model<InvoiceDocument>,
+    @InjectModel(AdviceInstruction.name)
+    private readonly adviceInstructionModel: Model<AdviceInstructionDocument>,
   ) {}
 
   /**
@@ -286,6 +292,15 @@ export class SyncService {
             )
             break
 
+          case SyncEntityType.ADVICE_INSTRUCTION:
+            finalResult = await this.applyAdviceInstructionMutation(
+              clinicId,
+              doctorId,
+              mutation,
+              session,
+            )
+            break
+
           default:
             finalResult = {
               outboxId: mutation.outboxId,
@@ -340,6 +355,135 @@ export class SyncService {
   // -------------------------------------------------------------------------
   // PATIENT MUTATION HANDLER
   // -------------------------------------------------------------------------
+
+  /**
+   * Persists a reusable advice entry at clinic scope, independent from all patient records.
+   * Older offline edits never replace a newer cloud version; the client receives that version
+   * through the normal change feed pull.
+   */
+  private async applyAdviceInstructionMutation(
+    clinicId: Types.ObjectId,
+    doctorId: Types.ObjectId,
+    mutation: SyncMutationDto,
+    session: ClientSession,
+  ): Promise<SyncMutationResult> {
+    const text =
+      typeof mutation.payload?.text === "string"
+        ? mutation.payload.text.trim()
+        : ""
+    if (!text || text.length > 2000) {
+      return {
+        outboxId: mutation.outboxId,
+        status: "REJECTED",
+        entityType: mutation.entityType,
+        entityId: mutation.entityId,
+        error: "Advice must contain between 1 and 2000 characters.",
+      }
+    }
+
+    const isDeleted =
+      mutation.action === SyncActionType.DELETE ||
+      mutation.payload?.isDeleted === true
+    let entry = await this.adviceInstructionModel.findOne(
+      { clinicId, entryId: mutation.entityId },
+      null,
+      { session },
+    )
+
+    if (!isDeleted) {
+      const normalize = (value: string) =>
+        value.trim().split(/\s+/).join(" ").toLowerCase()
+      const normalizedText = normalize(text)
+      const activeEntries = await this.adviceInstructionModel
+        .find({ clinicId, isDeleted: false }, null, { session })
+        .lean()
+      const duplicate = activeEntries.find(
+        (candidate) =>
+          candidate.entryId !== mutation.entityId &&
+          normalize(candidate.text) === normalizedText,
+      )
+
+      if (duplicate) {
+        if (!entry) {
+          return {
+            outboxId: mutation.outboxId,
+            status: "APPLIED",
+            entityType: mutation.entityType,
+            entityId: mutation.entityId,
+            serverId: duplicate._id.toString(),
+            serverVersion: duplicate.version,
+          }
+        }
+        return {
+          outboxId: mutation.outboxId,
+          status: "REJECTED",
+          entityType: mutation.entityType,
+          entityId: mutation.entityId,
+          error: "An active advice entry already contains this text.",
+        }
+      }
+    }
+
+    if (entry && mutation.clientVersion <= entry.version) {
+      return {
+        outboxId: mutation.outboxId,
+        status: "APPLIED",
+        entityType: mutation.entityType,
+        entityId: mutation.entityId,
+        serverId: entry._id.toString(),
+        serverVersion: entry.version,
+      }
+    }
+
+    const version = Math.max(entry ? entry.version + 1 : 1, mutation.clientVersion)
+    if (!entry) {
+      entry = new this.adviceInstructionModel({
+        clinicId,
+        entryId: mutation.entityId,
+        text,
+        isDeleted,
+        version,
+        createdBy: doctorId,
+        updatedBy: doctorId,
+      })
+    } else {
+      entry.text = text
+      entry.isDeleted = isDeleted
+      entry.version = version
+      entry.updatedBy = doctorId
+    }
+    await entry.save({ session })
+
+    const seq = await this.incrementClinicSeq(clinicId, session)
+    const serverId = entry._id.toString()
+    const committedAt = new Date()
+    await this.changeFeedModel.create(
+      [
+        {
+          clinicId,
+          seq,
+          entityType: SyncEntityType.ADVICE_INSTRUCTION,
+          entityId: mutation.entityId,
+          clientEntityId: mutation.entityId,
+          action: isDeleted ? SyncActionType.DELETE : mutation.action,
+          version,
+          payload: { text, isDeleted, serverId },
+          committedAt,
+          actorDoctorId: doctorId,
+        },
+      ],
+      { session },
+    )
+
+    return {
+      outboxId: mutation.outboxId,
+      status: "APPLIED",
+      entityType: mutation.entityType,
+      entityId: mutation.entityId,
+      serverId,
+      serverVersion: version,
+    }
+  }
 
   /**
    * Normalizes raw gender input into the canonical PatientGender enum.
@@ -990,6 +1134,37 @@ export class SyncService {
         }
       }
 
+      const payloadPatientId = mutation.payload?.patientId
+      if (
+        payloadPatientId &&
+        Types.ObjectId.isValid(payloadPatientId) &&
+        consultation.patientId &&
+        payloadPatientId !== consultation.patientId.toString()
+      ) {
+        return {
+          outboxId: mutation.outboxId,
+          status: "REJECTED",
+          entityType: mutation.entityType,
+          entityId: mutation.entityId,
+          error: "Prescription patientId does not match consultation owner.",
+        }
+      }
+
+      const payloadPatientCode = mutation.payload?.patientCode
+      if (
+        payloadPatientCode &&
+        consultation.patientCode &&
+        payloadPatientCode !== consultation.patientCode
+      ) {
+        return {
+          outboxId: mutation.outboxId,
+          status: "REJECTED",
+          entityType: mutation.entityType,
+          entityId: mutation.entityId,
+          error: "Prescription patientCode does not match consultation owner.",
+        }
+      }
+
       // Check active prescription uniqueness per consultation
       const existingActive = await this.prescriptionModel.findOne(
         { clinicId, consultationId, status: PrescriptionStatus.ACTIVE },
@@ -1150,6 +1325,37 @@ export class SyncService {
           entityType: mutation.entityType,
           entityId: mutation.entityId,
           error: "Prescription not found on server.",
+        }
+      }
+
+      const revPayloadPatientId = mutation.payload?.patientId
+      if (
+        revPayloadPatientId &&
+        Types.ObjectId.isValid(revPayloadPatientId) &&
+        prescription.patientId &&
+        revPayloadPatientId !== prescription.patientId.toString()
+      ) {
+        return {
+          outboxId: mutation.outboxId,
+          status: "REJECTED",
+          entityType: mutation.entityType,
+          entityId: mutation.entityId,
+          error: "Prescription belongs to a different patient.",
+        }
+      }
+
+      const revPayloadPatientCode = mutation.payload?.patientCode
+      if (
+        revPayloadPatientCode &&
+        prescription.patientCode &&
+        revPayloadPatientCode !== prescription.patientCode
+      ) {
+        return {
+          outboxId: mutation.outboxId,
+          status: "REJECTED",
+          entityType: mutation.entityType,
+          entityId: mutation.entityId,
+          error: "Prescription belongs to a different patient.",
         }
       }
 
@@ -1957,7 +2163,7 @@ export class SyncService {
       }
     }
 
-    // 4. prescriptionNumber lookup from payload or entityId
+    // 4. prescriptionNumber lookup from payload or entityId (never match across different patients)
     const rxNumber = mutation.payload?.prescriptionNumber || mutation.entityId
     if (rxNumber && typeof rxNumber === "string") {
       const p = await this.prescriptionModel.findOne(
@@ -1965,7 +2171,18 @@ export class SyncService {
         null,
         { session },
       )
-      if (p) return p
+      if (p) {
+        const pid = mutation.payload?.patientId
+        const pcode = mutation.payload?.patientCode
+        const cid = mutation.payload?.consultationId
+        const patientMismatch =
+          (pid && Types.ObjectId.isValid(pid) && p.patientId && pid !== p.patientId.toString()) ||
+          (pcode && p.patientCode && pcode !== p.patientCode) ||
+          (cid && Types.ObjectId.isValid(cid) && p.consultationId && cid !== p.consultationId.toString())
+        if (!patientMismatch) {
+          return p
+        }
+      }
     }
 
     // 5. Look up clientEntityId in changeFeed for mutation.entityId

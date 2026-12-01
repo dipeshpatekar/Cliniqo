@@ -22,6 +22,9 @@ import {
   getSyncConflicts,
   resolveSyncConflict,
   registerDoctor,
+  getAdviceInstructions,
+  saveAdviceInstruction,
+  deleteAdviceInstruction,
 } from "./desktop-bridge"
 
 describe("Desktop Bridge (Tauri 2 Frontend Integration)", () => {
@@ -63,6 +66,51 @@ describe("Desktop Bridge (Tauri 2 Frontend Integration)", () => {
   it("detects desktop mode when __TAURI_INTERNALS__ is present on window", () => {
     win.__TAURI_INTERNALS__ = {}
     expect(isTauriDesktop()).toBe(true)
+  })
+
+  it("keeps reusable advice clinic-scoped and supports edit and delete in browser fallback", async () => {
+    const saved = await saveAdviceInstruction({
+      clinic_id: "clinic-advice-a",
+      text: "Drink plenty of fluids",
+    })
+    expect(saved).not.toBeNull()
+
+    const duplicate = await saveAdviceInstruction({
+      clinic_id: "clinic-advice-a",
+      text: "  Drink   plenty of fluids  ",
+    })
+    expect(duplicate?.id).toBe(saved?.id)
+
+    const otherClinicEntries = await getAdviceInstructions("clinic-advice-b")
+    expect(otherClinicEntries).toEqual([])
+
+    const edited = await saveAdviceInstruction({
+      clinic_id: "clinic-advice-a",
+      id: saved!.id,
+      text: "Drink plenty of fluids and rest",
+    })
+    expect(edited?.text).toBe("Drink plenty of fluids and rest")
+
+    const persisted = await getAdviceInstructions("clinic-advice-a")
+    expect(persisted).toHaveLength(1)
+    expect(persisted[0].text).toBe("Drink plenty of fluids and rest")
+
+    const second = await saveAdviceInstruction({
+      clinic_id: "clinic-advice-a",
+      text: "Avoid strenuous exercise",
+    })
+    await expect(
+      saveAdviceInstruction({
+        clinic_id: "clinic-advice-a",
+        id: second!.id,
+        text: "  DRINK plenty of fluids and rest  ",
+      }),
+    ).rejects.toThrow("Another saved advice entry already contains this text.")
+
+    await deleteAdviceInstruction("clinic-advice-a", saved!.id)
+    expect(await getAdviceInstructions("clinic-advice-a")).toHaveLength(1)
+    await deleteAdviceInstruction("clinic-advice-a", second!.id)
+    expect(await getAdviceInstructions("clinic-advice-a")).toEqual([])
   })
 
   it("enforces explicit production and dev API constants without credentials", () => {
@@ -1647,6 +1695,7 @@ describe("Desktop Bridge (Tauri 2 Frontend Integration)", () => {
             return Promise.resolve({
               total_patients: 4200,
               seen_today: 18,
+              opd_today: 12,
               allergy_records: 310,
               recorded_conditions: 940,
               recent_consultations: [],
@@ -1666,6 +1715,7 @@ describe("Desktop Bridge (Tauri 2 Frontend Integration)", () => {
       expect(pt?.id).toBe("pat-9")
       expect(summary?.total_patients).toBe(4200)
       expect(summary?.seen_today).toBe(18)
+      expect(summary?.opd_today).toBe(12)
       expect(calls).toEqual([
         {
           cmd: "get_local_patient_by_id",

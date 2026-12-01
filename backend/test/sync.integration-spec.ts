@@ -17,6 +17,11 @@ import {
 } from "../src/auth/schemas/refresh-session.schema.js"
 import { SyncService } from "../src/sync/sync.service.js"
 import {
+  AdviceInstruction,
+  AdviceInstructionSchema,
+  AdviceInstructionDocument,
+} from "../src/sync/schemas/advice-instruction.schema.js"
+import {
   SyncChangeFeed,
   SyncChangeFeedSchema,
   SyncChangeFeedDocument,
@@ -102,6 +107,7 @@ describe("Phase 5A Real MongoDB Replica Set Integration: Sync Engine & Asymmetri
   let revisionModel: Model<PrescriptionRevisionDocument>
   let seqCounterModel: Model<ClinicSequenceCounterDocument>
   let invoiceModel: Model<InvoiceDocument>
+  let adviceInstructionModel: Model<AdviceInstructionDocument>
 
   const clinicId = new Types.ObjectId("672bb0000000000000000001")
   const otherClinicId = new Types.ObjectId("672bb0000000000000000002")
@@ -171,6 +177,10 @@ describe("Phase 5A Real MongoDB Replica Set Integration: Sync Engine & Asymmetri
         Invoice.name,
         InvoiceSchema,
       ) as unknown as Model<InvoiceDocument>)
+      adviceInstructionModel = (connection.model(
+        AdviceInstruction.name,
+        AdviceInstructionSchema,
+      ) as unknown as Model<AdviceInstructionDocument>)
 
       // Sync indexes
       await Promise.all([
@@ -183,6 +193,7 @@ describe("Phase 5A Real MongoDB Replica Set Integration: Sync Engine & Asymmetri
         prescriptionModel.syncIndexes(),
         revisionModel.syncIndexes(),
         seqCounterModel.syncIndexes(),
+        adviceInstructionModel.syncIndexes(),
       ])
 
       // Instantiate services
@@ -214,6 +225,7 @@ describe("Phase 5A Real MongoDB Replica Set Integration: Sync Engine & Asymmetri
         revisionModel,
         seqCounterModel,
         invoiceModel,
+        adviceInstructionModel,
       )
     },
     60000,
@@ -235,6 +247,7 @@ describe("Phase 5A Real MongoDB Replica Set Integration: Sync Engine & Asymmetri
       prescriptionModel.deleteMany({}),
       connection.collection("prescription_revisions").deleteMany({}),
       seqCounterModel.deleteMany({}),
+      adviceInstructionModel.deleteMany({}),
     ])
   })
 
@@ -842,6 +855,89 @@ describe("Phase 5A Real MongoDB Replica Set Integration: Sync Engine & Asymmetri
       expect(rxCount).toBe(0)
       const feedCount = await changeFeedModel.countDocuments({ clinicId })
       expect(feedCount).toBe(0)
+    })
+  })
+
+  describe("Clinic-scoped reusable advice synchronization", () => {
+    it("syncs create, edit, and delete independently for each clinic", async () => {
+      const entryId = "advice-entry-shared-id"
+      const mutations = [
+        {
+          outboxId: "outbox-advice-create",
+          entityType: SyncEntityType.ADVICE_INSTRUCTION,
+          action: SyncActionType.CREATE,
+          idempotencyKey: "idemp-advice-create",
+          entityId: entryId,
+          clientVersion: 1,
+          payload: { text: "Drink extra fluids" },
+        },
+        {
+          outboxId: "outbox-advice-edit",
+          entityType: SyncEntityType.ADVICE_INSTRUCTION,
+          action: SyncActionType.UPDATE,
+          idempotencyKey: "idemp-advice-edit",
+          entityId: entryId,
+          clientVersion: 2,
+          payload: { text: "Drink extra fluids and rest" },
+        },
+        {
+          outboxId: "outbox-advice-delete",
+          entityType: SyncEntityType.ADVICE_INSTRUCTION,
+          action: SyncActionType.DELETE,
+          idempotencyKey: "idemp-advice-delete",
+          entityId: entryId,
+          clientVersion: 3,
+          payload: { text: "Drink extra fluids and rest", isDeleted: true },
+        },
+      ]
+
+      for (const mutation of mutations) {
+        const result = await syncService.push(clinicId, doctorId, {
+          mutations: [mutation],
+        })
+        expect(result.results[0].status).toBe("APPLIED")
+      }
+
+      const clinicAEntry = await adviceInstructionModel.findOne({
+        clinicId,
+        entryId,
+      })
+      expect(clinicAEntry?.text).toBe("Drink extra fluids and rest")
+      expect(clinicAEntry?.isDeleted).toBe(true)
+      expect(clinicAEntry?.version).toBe(3)
+
+      const clinicBCreate = await syncService.push(otherClinicId, doctorId, {
+        mutations: [
+          {
+            outboxId: "outbox-advice-clinic-b",
+            entityType: SyncEntityType.ADVICE_INSTRUCTION,
+            action: SyncActionType.CREATE,
+            idempotencyKey: "idemp-advice-clinic-b",
+            entityId: entryId,
+            clientVersion: 1,
+            payload: { text: "Clinic B only" },
+          },
+        ],
+      })
+      expect(clinicBCreate.results[0].status).toBe("APPLIED")
+
+      const clinicBEntry = await adviceInstructionModel.findOne({
+        clinicId: otherClinicId,
+        entryId,
+      })
+      expect(clinicBEntry?.text).toBe("Clinic B only")
+      expect(clinicBEntry?.isDeleted).toBe(false)
+
+      const pulledA = await syncService.pull(clinicId, { sinceSeq: 0 })
+      expect(pulledA.changes).toHaveLength(3)
+      expect(pulledA.changes[0].entityType).toBe(
+        SyncEntityType.ADVICE_INSTRUCTION,
+      )
+      expect(pulledA.changes[2].payload.isDeleted).toBe(true)
+
+      const pulledB = await syncService.pull(otherClinicId, { sinceSeq: 0 })
+      expect(pulledB.changes).toHaveLength(1)
+      expect(pulledB.changes[0].payload.text).toBe("Clinic B only")
     })
   })
 })

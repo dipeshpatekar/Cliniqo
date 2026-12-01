@@ -92,7 +92,7 @@ export function Field({
   className?: string
 }) {
   return (
-    <label className={cn("field", className)}>
+    <div className={cn("field", className)}>
       <span className="field-label">
         {label}
         {required && <span className="required"> *</span>}
@@ -103,15 +103,128 @@ export function Field({
           {error || hint}
         </span>
       )}
-    </label>
+    </div>
   )
 }
 
 export function TextInput({
   className,
   ...props
-}: React.InputHTMLAttributes<HTMLInputElement>) {
+}: React.ComponentPropsWithRef<"input">) {
   return <input className={cn("input", className)} {...props} />
+}
+
+export interface DateTimeFieldProps {
+  /** Combined ISO-local datetime value (`YYYY-MM-DDTHH:mm` or `YYYY-MM-DD`). */
+  value?: string
+  /** Callback when combined `value` changes. */
+  onChange?: (nextValue: string) => void
+  /** Separate date (`YYYY-MM-DD`) when using split props. */
+  dateValue?: string
+  /** Separate time (`HH:mm`) when using split props. */
+  timeValue?: string
+  /** Callback when date changes in split-prop mode. */
+  onDateChange?: (nextDate: string) => void
+  /** Callback when time changes in split-prop mode. */
+  onTimeChange?: (nextTime: string) => void
+  dateAriaLabel?: string
+  timeAriaLabel?: string
+  name?: string
+  required?: boolean
+  disabled?: boolean
+  className?: string
+  fallbackDate?: string
+  fallbackTime?: string
+}
+
+/**
+ * Standardized two-box Date + Time input field with equal 50:50 widths and identical dimensions.
+ * Supports both combined `YYYY-MM-DDTHH:mm` (`value`/`onChange`) and split (`dateValue`/`timeValue`) modes.
+ */
+export function DateTimeField({
+  value,
+  onChange,
+  dateValue,
+  timeValue,
+  onDateChange,
+  onTimeChange,
+  dateAriaLabel = "Date",
+  timeAriaLabel = "Time",
+  name,
+  required,
+  disabled,
+  className,
+  fallbackDate = "",
+  fallbackTime = "00:00",
+}: DateTimeFieldProps) {
+  const splitCombined = (raw?: string): { d: string; t: string } => {
+    const trimmed = (raw || "").trim()
+    if (!trimmed) return { d: "", t: "" }
+    if (trimmed.includes("T")) {
+      const [dPart, tPart = ""] = trimmed.split("T")
+      return { d: dPart, t: tPart.slice(0, 5) }
+    }
+    if (trimmed.includes(" ")) {
+      const [dPart, tPart = ""] = trimmed.split(" ")
+      return { d: dPart, t: tPart.slice(0, 5) }
+    }
+    return { d: trimmed.slice(0, 10), t: "" }
+  }
+
+  const parsed = value !== undefined ? splitCombined(value) : null
+  const resolvedDate = dateValue !== undefined ? dateValue : parsed?.d ?? ""
+  const resolvedTime = timeValue !== undefined ? timeValue : parsed?.t ?? ""
+  const combinedHidden =
+    value !== undefined
+      ? value
+      : resolvedDate && resolvedTime
+        ? `${resolvedDate}T${resolvedTime}`
+        : resolvedDate
+
+  return (
+    <div className={cn("cliniqo-datetime-grid", className)}>
+      {name && <input type="hidden" name={name} value={combinedHidden} />}
+      <TextInput
+        type="date"
+        required={required}
+        disabled={disabled}
+        aria-label={dateAriaLabel}
+        value={resolvedDate}
+        onChange={(e) => {
+          const nextDate = e.target.value
+          if (onDateChange) {
+            onDateChange(nextDate)
+          }
+          if (onChange) {
+            const tPart = resolvedTime || fallbackTime
+            onChange(nextDate ? (tPart ? `${nextDate}T${tPart}` : nextDate) : "")
+          }
+        }}
+        className="cliniqo-datetime-input"
+      />
+      <TextInput
+        type="time"
+        required={required}
+        disabled={disabled}
+        aria-label={timeAriaLabel}
+        value={resolvedTime}
+        onChange={(e) => {
+          const nextTime = e.target.value
+          if (onTimeChange) {
+            onTimeChange(nextTime)
+          }
+          if (onChange) {
+            const dPart =
+              resolvedDate ||
+              fallbackDate ||
+              new Date().toISOString().slice(0, 10)
+            onChange(nextTime ? `${dPart}T${nextTime}` : dPart)
+          }
+        }}
+        className="cliniqo-datetime-input"
+      />
+    </div>
+  )
 }
 
 export function SelectInput(
@@ -138,6 +251,9 @@ export function SearchableOptionSelect({
   ariaLabel,
   emptyMessage,
   numericShortcuts,
+  showAllOptionsOnFocus = false,
+  renderOptionAction,
+  onInputBlur,
 }: {
   id: string
   value: string
@@ -148,10 +264,15 @@ export function SearchableOptionSelect({
   ariaLabel: string
   emptyMessage: string
   numericShortcuts?: Record<string, string>
+  showAllOptionsOnFocus?: boolean
+  renderOptionAction?: (option: SearchOptionItem) => ReactNode
+  onInputBlur?: () => void
 }) {
   const [open, setOpen] = useState(false)
   const [highlightedIndex, setHighlightedIndex] = useState(-1)
   const listRef = useRef<HTMLDivElement>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const [showAllOptions, setShowAllOptions] = useState(false)
   const listId = `searchable-options-${id}`
 
   // Normalize options into SearchOptionItem
@@ -173,7 +294,7 @@ export function SearchableOptionSelect({
         (o.label && o.label.toLowerCase() === lowerVal),
     )
 
-  const filteredOptions = isExactSelectedOption
+  const filteredOptions = showAllOptions || isExactSelectedOption
     ? uniqueOptions
     : uniqueOptions.filter(
         (option) =>
@@ -218,6 +339,7 @@ export function SearchableOptionSelect({
   const selectOption = (option: SearchOptionItem) => {
     setOpen(false)
     setHighlightedIndex(-1)
+    setShowAllOptions(false)
     if (onSelectOption) {
       onSelectOption(option)
     } else {
@@ -254,6 +376,7 @@ export function SearchableOptionSelect({
       e.preventDefault()
       if (!open) {
         setOpen(true)
+        if (showAllOptionsOnFocus) setShowAllOptions(true)
         setHighlightedIndex(0)
       } else if (filteredOptions.length > 0) {
         setHighlightedIndex((prev) =>
@@ -281,12 +404,14 @@ export function SearchableOptionSelect({
         e.preventDefault()
         setOpen(false)
         setHighlightedIndex(-1)
+        setShowAllOptions(false)
       }
     }
   }
 
   return (
     <div
+      ref={rootRef}
       className={cn(
         "medicine-combobox",
         open && "medicine-combobox-open option-menu-open",
@@ -311,6 +436,7 @@ export function SearchableOptionSelect({
           placeholder={placeholder}
           onFocus={(e) => {
             setOpen(true)
+            if (showAllOptionsOnFocus) setShowAllOptions(true)
             try {
               e.currentTarget.select()
             } catch {}
@@ -321,7 +447,19 @@ export function SearchableOptionSelect({
             )
             setHighlightedIndex(matchIdx >= 0 ? matchIdx : 0)
           }}
-          onBlur={() => window.setTimeout(() => setOpen(false), 150)}
+          onBlur={(event) => {
+            const nextTarget = event.relatedTarget
+            if (nextTarget instanceof Node && rootRef.current?.contains(nextTarget)) {
+              return
+            }
+            onInputBlur?.()
+            window.setTimeout(() => {
+              if (!rootRef.current?.contains(document.activeElement)) {
+                setOpen(false)
+                setShowAllOptions(false)
+              }
+            }, 150)
+          }}
           onKeyDown={handleKeyDown}
           onChange={(event) => {
             const rawVal = event.target.value
@@ -348,6 +486,7 @@ export function SearchableOptionSelect({
             }
             onChange(rawVal)
             setOpen(true)
+            setShowAllOptions(false)
             setHighlightedIndex(0)
           }}
         />
@@ -364,7 +503,8 @@ export function SearchableOptionSelect({
             filteredOptions.map((option, idx) => {
               const isHighlighted = idx === highlightedIndex
               const isSelected = value === option.value
-              return (
+              const action = renderOptionAction?.(option)
+              const optionButton = (
                 <button
                   key={option.value}
                   id={`${listId}-opt-${idx}`}
@@ -382,7 +522,7 @@ export function SearchableOptionSelect({
                     gap: "2px",
                     padding: "8px 12px",
                     textAlign: "left",
-                    width: "100%",
+                    width: action ? "auto" : "100%",
                   }}
                 >
                   <div
@@ -455,6 +595,16 @@ export function SearchableOptionSelect({
                   )}
                 </button>
               )
+              return action ? (
+                <div
+                  key={option.value}
+                  className="medicine-option-row"
+                  role="presentation"
+                >
+                  {optionButton}
+                  {action}
+                </div>
+              ) : optionButton
             })
           ) : (
             <div className="medicine-no-results">{emptyMessage}</div>

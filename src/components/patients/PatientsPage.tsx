@@ -7,7 +7,6 @@ import {
   AlertCircle,
   ReceiptIndianRupee,
   PencilLine,
-  Trash2,
   MoreHorizontal,
   Calendar,
 } from "lucide-react"
@@ -23,14 +22,21 @@ import {
   type Patient,
 } from "../../types"
 import {
+  getBrowserPatientIpdSummary,
   getLocalPatientsPage,
   isTauriDesktop,
   type DesktopSessionContext,
 } from "../../desktop/desktop-bridge"
-import { Button, IconButton, SelectInput, ConfirmDialog } from "../common"
+import {
+  Button,
+  IconButton,
+  SelectInput,
+  StatusPill,
+} from "../common"
 import { AppHeader } from "../layout"
 import { cn } from "../../utils/cn"
 import { hasGenuineAllergies } from "../../utils/allergy"
+import { getPatientCareStatusMeta } from "./ipdHelpers"
 
 export interface PatientsPageProps {
   go: (page: Page) => void
@@ -99,6 +105,145 @@ function parsePatientDate(patient: Patient): number {
   return 0
 }
 
+function getCareSortRank(patient: Patient, mode: "ipd" | "opd"): number {
+  const meta = getPatientCareStatusMeta(patient)
+  if (mode === "ipd") {
+    return meta.hasActiveAdmission ? 0 : meta.isIpdPatient ? 1 : 2
+  }
+  return !meta.isIpdPatient ? 0 : !meta.hasActiveAdmission ? 1 : 2
+}
+
+function compareByCreatedDesc(a: Patient, b: Patient): number {
+  const timeA = parsePatientCreationDate(a)
+  const timeB = parsePatientCreationDate(b)
+  if (timeA !== timeB) return timeB - timeA
+  const numA = Number(getPublicPatientId(a).replace(/\D/g, "")) || 0
+  const numB = Number(getPublicPatientId(b).replace(/\D/g, "")) || 0
+  return numB - numA
+}
+
+/** Filters and sorts patient records in browser mode using the same criteria as SQLite pagination. */
+export function filterAndSortClientPatients(
+  patients: Patient[],
+  options: {
+    clinicId?: string
+    query?: string
+    careType?: string
+    gender?: string
+    sort?: string
+    startDate?: string
+    endDate?: string
+    includeBrowserIpdSummary?: boolean
+  },
+): Patient[] {
+  const clinicKey = options.clinicId || "default"
+  const normalizedQuery = (options.query || "").trim().toLowerCase()
+  const careType = options.careType || "ALL"
+  const gender = options.gender || "All patients"
+  const sort = options.sort || "Created Date (newest first)"
+  const startDate = options.startDate || ""
+  const endDate = options.endDate || ""
+  const includeBrowserSummary = options.includeBrowserIpdSummary ?? !isTauriDesktop()
+
+  const matches = patients
+    .map((patient) => {
+      if (!includeBrowserSummary) return patient
+      const summary = getBrowserPatientIpdSummary(clinicKey, patient.id)
+      if (!summary.uhid && !summary.ipdStatus && !summary.activeAdmissionId) {
+        return patient
+      }
+      return {
+        ...patient,
+        uhid: summary.uhid || patient.uhid,
+        ipdStatus: summary.ipdStatus || patient.ipdStatus,
+        activeAdmissionId: summary.activeAdmissionId,
+      }
+    })
+    .filter((patient) => {
+      const publicId = getPublicPatientId(patient)
+      const searchTarget =
+        `${patient.name} ${publicId} ${patient.uhid || ""} ${patient.phone} ${patient.id}`.toLowerCase()
+      const matchesQuery = searchTarget.includes(normalizedQuery)
+      const matchesGender =
+        gender === "All patients" || patient.gender === gender
+      const careMeta = getPatientCareStatusMeta(patient)
+      const matchesCareType =
+        careType === "ALL" ||
+        (careType === "OPD" && !careMeta.isIpdPatient) ||
+        (careType === "IPD" && careMeta.isIpdPatient) ||
+        (careType === "IPD_ADMITTED" && careMeta.hasActiveAdmission) ||
+        (careType === "IPD_DISCHARGED" &&
+          careMeta.isIpdPatient &&
+          !careMeta.hasActiveAdmission)
+
+      let matchesDate = true
+      if (startDate || endDate) {
+        const patientMs = parsePatientDate(patient)
+        if (!patientMs) {
+          matchesDate = false
+        } else {
+          if (startDate) {
+            const [sY, sM, sD] = startDate.split("-").map(Number)
+            const startMs = new Date(sY, sM - 1, sD, 0, 0, 0, 0).getTime()
+            if (patientMs < startMs) matchesDate = false
+          }
+          if (endDate) {
+            const [eY, eM, eD] = endDate.split("-").map(Number)
+            const endMs = new Date(eY, eM - 1, eD, 23, 59, 59, 999).getTime()
+            if (patientMs > endMs) matchesDate = false
+          }
+        }
+      }
+
+      return matchesQuery && matchesGender && matchesCareType && matchesDate
+    })
+
+  if (sort === "IPD first" || sort === "OPD first") {
+    const mode = sort === "IPD first" ? "ipd" : "opd"
+    return [...matches].sort((a, b) => {
+      const rankDiff = getCareSortRank(a, mode) - getCareSortRank(b, mode)
+      return rankDiff !== 0 ? rankDiff : compareByCreatedDesc(a, b)
+    })
+  }
+  if (
+    sort === "Created Date (newest first)" ||
+    sort === "Newest added" ||
+    sort === "Created Date → Newest to Oldest (DESC)"
+  ) {
+    return [...matches].sort(compareByCreatedDesc)
+  }
+  if (sort === "Created Date (oldest first)") {
+    return [...matches].sort((a, b) => compareByCreatedDesc(b, a))
+  }
+  if (sort === "Name A–Z") {
+    return [...matches].sort((a, b) => a.name.localeCompare(b.name))
+  }
+  if (sort === "Name Z–A") {
+    return [...matches].sort((a, b) => b.name.localeCompare(a.name))
+  }
+  if (
+    sort === "Sort by date" ||
+    sort === "Recent visit" ||
+    sort === "Date (newest first)"
+  ) {
+    return [...matches].sort((a, b) => {
+      const timeA = parsePatientDate(a)
+      const timeB = parsePatientDate(b)
+      if (timeA !== timeB) return timeB - timeA
+      return compareByCreatedDesc(a, b)
+    })
+  }
+  if (sort === "Date (oldest first)") {
+    return [...matches].sort((a, b) => {
+      const timeA = parsePatientDate(a)
+      const timeB = parsePatientDate(b)
+      if (timeA !== timeB) return timeA - timeB
+      return compareByCreatedDesc(b, a)
+    })
+  }
+  return matches
+}
+
 export const PatientsPage = memo(function PatientsPage({
   go,
   patients,
@@ -111,14 +256,13 @@ export const PatientsPage = memo(function PatientsPage({
   onDeletePatient,
 }: PatientsPageProps) {
   const [query, setQuery] = useState("")
+  const [careType, setCareType] = useState("ALL")
   const [gender, setGender] = useState("All patients")
   const [sort, setSort] = useState("Created Date (newest first)")
   const [startDate, setStartDate] = useState("")
   const [endDate, setEndDate] = useState("")
   const [showDateFilter, setShowDateFilter] = useState(false)
   const [currentPage, setCurrentPage] = useState(1)
-  const [patientPendingDelete, setPatientPendingDelete] =
-    useState<Patient | null>(null)
   const [remoteItems, setRemoteItems] = useState<Patient[] | null>(null)
   const [remoteTotal, setRemoteTotal] = useState(0)
   const [remoteClinicTotal, setRemoteClinicTotal] = useState(0)
@@ -149,6 +293,7 @@ export const PatientsPage = memo(function PatientsPage({
         clinic_id: desktopSession.clinic_id,
         query: query.trim() || null,
         gender,
+        care_type: careType,
         sort,
         start_date: startDate || null,
         end_date: endDate || null,
@@ -191,6 +336,7 @@ export const PatientsPage = memo(function PatientsPage({
     useDesktopPagination,
     desktopSession?.clinic_id,
     query,
+    careType,
     gender,
     sort,
     startDate,
@@ -203,92 +349,27 @@ export const PatientsPage = memo(function PatientsPage({
     if (useDesktopPagination) {
       return []
     }
-    const normalizedQuery = query.trim().toLowerCase()
-    const matches = patients.filter((patient) => {
-      const publicId = getPublicPatientId(patient)
-      const searchTarget =
-        `${patient.name} ${publicId} ${patient.phone} ${patient.id}`.toLowerCase()
-      const matchesQuery = searchTarget.includes(normalizedQuery)
-      const matchesGender =
-        gender === "All patients" || patient.gender === gender
-
-      let matchesDate = true
-      if (startDate || endDate) {
-        const patientMs = parsePatientDate(patient)
-        if (!patientMs) {
-          matchesDate = false
-        } else {
-          if (startDate) {
-            const [sY, sM, sD] = startDate.split("-").map(Number)
-            const startMs = new Date(sY, sM - 1, sD, 0, 0, 0, 0).getTime()
-            if (patientMs < startMs) matchesDate = false
-          }
-          if (endDate) {
-            const [eY, eM, eD] = endDate.split("-").map(Number)
-            const endMs = new Date(eY, eM - 1, eD, 23, 59, 59, 999).getTime()
-            if (patientMs > endMs) matchesDate = false
-          }
-        }
-      }
-
-      return matchesQuery && matchesGender && matchesDate
+    return filterAndSortClientPatients(patients, {
+      clinicId: desktopSession?.clinic_id,
+      query,
+      careType,
+      gender,
+      sort,
+      startDate,
+      endDate,
     })
-    if (
-      sort === "Created Date (newest first)" ||
-      sort === "Newest added" ||
-      sort === "Created Date → Newest to Oldest (DESC)"
-    ) {
-      return [...matches].sort((a, b) => {
-        const timeA = parsePatientCreationDate(a)
-        const timeB = parsePatientCreationDate(b)
-        if (timeA !== timeB) return timeB - timeA
-        const numA = Number(getPublicPatientId(a).replace(/\D/g, "")) || 0
-        const numB = Number(getPublicPatientId(b).replace(/\D/g, "")) || 0
-        return numB - numA
-      })
-    }
-    if (sort === "Created Date (oldest first)") {
-      return [...matches].sort((a, b) => {
-        const timeA = parsePatientCreationDate(a)
-        const timeB = parsePatientCreationDate(b)
-        if (timeA !== timeB) return timeA - timeB
-        const numA = Number(getPublicPatientId(a).replace(/\D/g, "")) || 0
-        const numB = Number(getPublicPatientId(b).replace(/\D/g, "")) || 0
-        return numA - numB
-      })
-    }
-    if (sort === "Name A–Z") {
-      return [...matches].sort((a, b) => a.name.localeCompare(b.name))
-    }
-    if (sort === "Name Z–A") {
-      return [...matches].sort((a, b) => b.name.localeCompare(a.name))
-    }
-    if (
-      sort === "Sort by date" ||
-      sort === "Recent visit" ||
-      sort === "Date (newest first)"
-    ) {
-      return [...matches].sort((a, b) => {
-        const timeA = parsePatientDate(a)
-        const timeB = parsePatientDate(b)
-        if (timeA !== timeB) return timeB - timeA
-        const numA = Number(getPublicPatientId(a).replace(/\D/g, "")) || 0
-        const numB = Number(getPublicPatientId(b).replace(/\D/g, "")) || 0
-        return numB - numA
-      })
-    }
-    if (sort === "Date (oldest first)") {
-      return [...matches].sort((a, b) => {
-        const timeA = parsePatientDate(a)
-        const timeB = parsePatientDate(b)
-        if (timeA !== timeB) return timeA - timeB
-        const numA = Number(getPublicPatientId(a).replace(/\D/g, "")) || 0
-        const numB = Number(getPublicPatientId(b).replace(/\D/g, "")) || 0
-        return numA - numB
-      })
-    }
-    return matches
-  }, [useDesktopPagination, patients, query, gender, sort, startDate, endDate])
+  }, [
+    useDesktopPagination,
+    patients,
+    query,
+    careType,
+    gender,
+    sort,
+    startDate,
+    endDate,
+    refreshTrigger,
+    desktopSession?.clinic_id,
+  ])
 
   const totalMatching = useDesktopPagination
     ? remoteItems !== null
@@ -314,6 +395,11 @@ export const PatientsPage = memo(function PatientsPage({
   const updateGender = (next: string) => {
     setCurrentPage(1)
     setGender(next)
+  }
+
+  const updateCareType = (next: string) => {
+    setCurrentPage(1)
+    setCareType(next)
   }
 
   const updateSort = (next: string) => {
@@ -374,13 +460,6 @@ export const PatientsPage = memo(function PatientsPage({
     setEndDate("")
   }
 
-  const handleConfirmDelete = () => {
-    if (patientPendingDelete && onDeletePatient) {
-      onDeletePatient(patientPendingDelete.id)
-    }
-    setPatientPendingDelete(null)
-  }
-
   return (
     <>
       <AppHeader
@@ -417,7 +496,7 @@ export const PatientsPage = memo(function PatientsPage({
               aria-label="Search patients"
               value={query}
               onChange={(e) => updateQuery(e.target.value)}
-              placeholder="Search by name, patient ID, or phone"
+              placeholder="Search by name, patient ID, UHID, or phone"
             />
             {query && (
               <IconButton label="Clear search" onClick={() => updateQuery("")}>
@@ -457,6 +536,17 @@ export const PatientsPage = memo(function PatientsPage({
             )}
           </button>
           <SelectInput
+            aria-label="Filter by OPD or IPD"
+            value={careType}
+            onChange={(e) => updateCareType(e.target.value)}
+          >
+            <option value="ALL">All (OPD &amp; IPD)</option>
+            <option value="OPD">OPD only</option>
+            <option value="IPD">IPD (All)</option>
+            <option value="IPD_ADMITTED">IPD · Admitted</option>
+            <option value="IPD_DISCHARGED">IPD · Discharged</option>
+          </SelectInput>
+          <SelectInput
             aria-label="Filter patients"
             value={gender}
             onChange={(e) => updateGender(e.target.value)}
@@ -476,6 +566,8 @@ export const PatientsPage = memo(function PatientsPage({
             <option>Sort by date</option>
             <option>Date (newest first)</option>
             <option>Date (oldest first)</option>
+            <option>IPD first</option>
+            <option>OPD first</option>
             <option>Name A–Z</option>
             <option>Name Z–A</option>
             <option>Newest added</option>
@@ -600,7 +692,9 @@ export const PatientsPage = memo(function PatientsPage({
                   </tr>
                 </thead>
                 <tbody>
-                  {visiblePatients.map((patient) => (
+                  {visiblePatients.map((patient) => {
+                    const careMeta = getPatientCareStatusMeta(patient)
+                    return (
                     <tr key={patient.id}>
                       <td>
                         <button
@@ -621,9 +715,26 @@ export const PatientsPage = memo(function PatientsPage({
                         </button>
                       </td>
                       <td>
-                        <span className="mono-id">
-                          {getPublicPatientId(patient)}
-                        </span>
+                        <div className="patient-id-status-cell">
+                          <div className="patient-id-pill-row">
+                            <span className="mono-id">
+                              {getPublicPatientId(patient)}
+                            </span>
+                            {careMeta.isIpdPatient && (
+                              <StatusPill tone="info">
+                                {careMeta.department}
+                              </StatusPill>
+                            )}
+                            <StatusPill tone={careMeta.tone}>
+                              {careMeta.shortStatusLabel}
+                            </StatusPill>
+                          </div>
+                          {patient.uhid && (
+                            <span className="mono-id udi-sub">
+                              {patient.uhid}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td>
                         {formatPatientAge(patient.age, "yrs", patient.ageMonths)}{" "}
@@ -662,14 +773,6 @@ export const PatientsPage = memo(function PatientsPage({
                           >
                             <PencilLine size={16} />
                           </IconButton>
-                          {onDeletePatient && (
-                            <IconButton
-                              label={`Delete ${patient.name}`}
-                              onClick={() => setPatientPendingDelete(patient)}
-                            >
-                              <Trash2 size={16} />
-                            </IconButton>
-                          )}
                           <IconButton
                             label={`More actions for ${patient.name}`}
                             onClick={() => onOpenPatient(patient)}
@@ -679,7 +782,8 @@ export const PatientsPage = memo(function PatientsPage({
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    )
+                  })}
                 </tbody>
               </table>
             </div>
@@ -693,6 +797,7 @@ export const PatientsPage = memo(function PatientsPage({
                 onClick={() => {
                   setCurrentPage(1)
                   setQuery("")
+                  setCareType("ALL")
                   setGender("All patients")
                   setStartDate("")
                   setEndDate("")
@@ -740,20 +845,6 @@ export const PatientsPage = memo(function PatientsPage({
           </div>
         </section>
       </div>
-
-      <ConfirmDialog
-        isOpen={Boolean(patientPendingDelete)}
-        title="Delete Patient Record"
-        description={
-          patientPendingDelete
-            ? `Are you sure you want to delete patient "${patientPendingDelete.name}" (${patientPendingDelete.id})? This action removes the local record.`
-            : ""
-        }
-        confirmLabel="Delete Patient"
-        confirmVariant="danger"
-        onConfirm={handleConfirmDelete}
-        onCancel={() => setPatientPendingDelete(null)}
-      />
     </>
   )
 })

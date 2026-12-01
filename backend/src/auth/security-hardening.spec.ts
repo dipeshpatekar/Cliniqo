@@ -248,5 +248,6 @@ describe("Phase 5 Security Hardening & Non-Clinical Audit Suite", () => {
     expect(names).toContain("RefreshSession")
     expect(names).toContain("ClinicMembership")
     expect(names).toContain("FormularyItem")
+    expect(names).toContain("AdviceInstruction")
   })
 })

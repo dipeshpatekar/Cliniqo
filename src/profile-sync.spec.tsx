@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest"
 import { renderToString } from "react-dom/server"
 import { Sidebar } from "./components/layout/index"
 import { PrescriptionPreview } from "./components/consultation/PrescriptionPreview"
+import { PrescriptionLetterhead } from "./components/consultation/PrescriptionLetterhead"
 import { BillPreview } from "./components/billing/BillPreview"
 import type { DesktopSessionContext } from "./desktop/desktop-bridge"
 import type { Patient, ConsultationData, BillData } from "./types"
@@ -372,6 +373,53 @@ describe("Doctor and Clinic Profile Global Live Synchronization", () => {
 
       expect(billHtml).toContain("rx-custom-banner")
       expect(billHtml).toContain('src="https://example.com/banner.png"')
+    })
+
+    it("renders co-doctor details on PrescriptionLetterhead when co-doctor profile is configured", () => {
+      const html = renderToString(
+        <PrescriptionLetterhead
+          bannerVisible={false}
+          bannerImage={null}
+          showClinicLogo={true}
+          showClinicEmail={true}
+          clinicLogo={null}
+          clinicProfile={{
+            name: "Metro Polyclinic",
+            city: "Mumbai",
+            phone: "+91 99999 88888",
+          }}
+          doctorProfile={{
+            doctor_id: "doc-1",
+            full_name: "Dr. Arvind Rao",
+            email: "arvind@clinic.test",
+            gender: "Male",
+            qualification: "MBBS, MD (Medicine)",
+            registration_number: "MMC 2018/02/1000",
+            phone: "+91 91234 56789",
+            co_doctors: [
+              {
+                name: "Dr. Priya Deshmukh",
+                qualification: "MS, DNB (General Surgery)",
+              },
+              {
+                name: "Dr. Rajesh Kulkarni",
+                qualification: "MD (Pediatrics)",
+              },
+            ],
+          }}
+          desktopSession={dummySession}
+        />,
+      )
+
+      expect(html).toContain("Dr. Arvind Rao")
+      expect(html).toContain("MBBS, MD (Medicine)")
+      expect(html).toContain("rx-co-doctor")
+      expect(html).toContain("Dr. Priya Deshmukh")
+      expect(html).toContain("MS, DNB (General Surgery)")
+      expect(html).toContain("Dr. Rajesh Kulkarni")
+      expect(html).toContain("MD (Pediatrics)")
+      // Registration number for co-doctors is removed
+      expect(html).not.toContain("MMC 2021/04/4567")
     })
   })
 })

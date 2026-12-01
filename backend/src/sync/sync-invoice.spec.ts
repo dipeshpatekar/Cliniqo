@@ -135,6 +135,7 @@ describe("SyncService Invoice Sync Mutations", () => {
       mockRevisionModel,
       mockSeqCounterModel,
       mockInvoiceModel,
+      { findOne: vi.fn().mockResolvedValue(null) } as any,
     )
   })
 

@@ -10,11 +10,14 @@ use crate::crypto::key_manager::KeyManager;
 use crate::db::DatabaseManager;
 use crate::db::operations::DbOperations;
 use crate::db::schema::{
-    CatalogueCacheStats, ClinicalImportBatchInput, ClinicalImportBatchRecord, ClinicalImportSummary,
-    ClinicalMedicineRecord, ConsultationRecord, DashboardSummaryRecord, FormularyRecord,
-    InvoiceRecord, LocalCatalogueItem, PatientRecord, PatientsPageQueryArgs, PatientsPageResult,
-    PrescriptionRecord, SaveCatalogueCacheItemArgs, SaveClinicalMedicineArgs, SaveFormularyArgs,
-    SaveInvoiceArgs, SyncConflictRecord, SyncOutboxSummary, SyncStateRecord,
+    AdviceInstructionRecord, AdmitPatientToIpdArgs, CatalogueCacheStats, ClinicalImportBatchInput, ClinicalImportBatchRecord,
+    ClinicalImportSummary, ClinicalMedicineRecord, ConsultationRecord, CreateIpdDischargeArgs,
+    DashboardSummaryRecord, FormularyRecord, InvoiceRecord, IpdAdmissionRecord,
+    IpdDischargeRecord, LocalCatalogueItem, PatientRecord, PatientsPageQueryArgs,
+    PatientsPageResult, PrescriptionRecord, RegisterIpdPatientArgs, RegisterIpdPatientResult,
+    SaveAdviceInstructionArgs, SaveCatalogueCacheItemArgs, SaveClinicalMedicineArgs,
+    SaveFormularyArgs, SaveInvoiceArgs, SyncConflictRecord, SyncOutboxSummary, SyncStateRecord,
+    UpdateIpdAdmissionArgs,
 };
 use crate::sync::{SyncStatusInfo, SyncWorkerHandle};
 
@@ -341,6 +344,10 @@ pub async fn login_desktop(
                 qualification: doc.qualification.clone().unwrap_or_default(),
                 registration_number: doc.registration_number.clone().unwrap_or_default(),
                 gender: doc.gender.clone().unwrap_or_else(|| "Male".to_string()),
+                co_doctor_name: None,
+                co_doctor_qualification: None,
+                co_doctor_registration_number: None,
+                co_doctors_json: None,
                 updated_at: None,
             },
         );
@@ -589,6 +596,10 @@ pub async fn register_desktop(
                                         qualification: doc.qualification.clone().unwrap_or_default(),
                                         registration_number: doc.registration_number.clone().unwrap_or_default(),
                                         gender: doc.gender.clone().unwrap_or_else(|| "Male".to_string()),
+                                        co_doctor_name: None,
+                                        co_doctor_qualification: None,
+                                        co_doctor_registration_number: None,
+                                        co_doctors_json: None,
                                         updated_at: None,
                                     },
                                 );
@@ -644,6 +655,10 @@ pub async fn register_desktop(
                 qualification: reg_data.doctor.qualification.clone().unwrap_or_default(),
                 registration_number: reg_data.doctor.registration_number.clone().unwrap_or_default(),
                 gender: reg_data.doctor.gender.clone().unwrap_or_else(|| "Male".to_string()),
+                co_doctor_name: None,
+                co_doctor_qualification: None,
+                co_doctor_registration_number: None,
+                co_doctors_json: None,
                 updated_at: None,
             },
         );
@@ -708,6 +723,10 @@ pub async fn login_desktop_session(
                 qualification: claims.qualification.unwrap_or_default(),
                 registration_number: claims.registration_number.unwrap_or_default(),
                 gender: "Male".to_string(),
+                co_doctor_name: None,
+                co_doctor_qualification: None,
+                co_doctor_registration_number: None,
+                co_doctors_json: None,
                 updated_at: None,
             },
         );
@@ -1438,6 +1457,10 @@ pub struct SaveDoctorProfileCommandArgs {
     pub qualification: Option<String>,
     pub registration_number: Option<String>,
     pub gender: Option<String>,
+    pub co_doctor_name: Option<String>,
+    pub co_doctor_qualification: Option<String>,
+    pub co_doctor_registration_number: Option<String>,
+    pub co_doctors_json: Option<String>,
 }
 
 #[tauri::command]
@@ -1483,6 +1506,10 @@ pub async fn get_doctor_profile(
                                 qualification: json.get("qualification").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                                 registration_number: json.get("registrationNumber").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                                 gender: json.get("gender").and_then(|v| v.as_str()).unwrap_or("Male").to_string(),
+                                co_doctor_name: json.get("coDoctorName").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                                co_doctor_qualification: json.get("coDoctorQualification").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                                co_doctor_registration_number: json.get("coDoctorRegistrationNumber").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                                co_doctors_json: json.get("coDoctorsJson").and_then(|v| v.as_str()).map(|s| s.to_string()),
                                 updated_at: None,
                             };
                             {
@@ -1526,6 +1553,10 @@ pub async fn save_doctor_profile(
     let qualification = args.qualification.unwrap_or_default().trim().to_string();
     let registration_number = args.registration_number.unwrap_or_default().trim().to_string();
     let gender = args.gender.unwrap_or_else(|| "Male".to_string()).trim().to_string();
+    let co_doctor_name = args.co_doctor_name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let co_doctor_qualification = args.co_doctor_qualification.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let co_doctor_registration_number = args.co_doctor_registration_number.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let co_doctors_json = args.co_doctors_json.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
 
     let record = crate::db::schema::DoctorProfileRecord {
         doctor_id: doctor_id.clone(),
@@ -1535,6 +1566,10 @@ pub async fn save_doctor_profile(
         qualification,
         registration_number,
         gender,
+        co_doctor_name,
+        co_doctor_qualification,
+        co_doctor_registration_number,
+        co_doctors_json,
         updated_at: None,
     };
 
@@ -2299,6 +2334,10 @@ pub struct UpdatePrescriptionArgs {
     pub clinic_id: String,
     pub prescription_id: String,
     pub items_json: String,
+    #[serde(default)]
+    pub patient_id: Option<String>,
+    #[serde(default)]
+    pub consultation_id: Option<String>,
 }
 
 #[tauri::command]
@@ -2315,12 +2354,14 @@ pub async fn update_local_prescription(
     tokio::task::spawn_blocking(move || {
         let mut conn = db.get_connection();
         let dek = db.get_dek();
-        DbOperations::update_prescription(
+        DbOperations::update_prescription_checked(
             &mut conn,
             dek,
             &args.clinic_id,
             &args.prescription_id,
             &args.items_json,
+            args.patient_id.as_deref(),
+            args.consultation_id.as_deref(),
         )
         .map_err(|e| e.to_string())
     })
@@ -2469,6 +2510,8 @@ pub struct RevisePrescriptionArgs {
     pub items_json: String,
     #[serde(default)]
     pub reason_for_revision: Option<String>,
+    #[serde(default)]
+    pub patient_id: Option<String>,
     pub new_consultation_id: Option<String>,
     pub new_consultation_date: Option<String>,
     pub new_chief_complaint: Option<String>,
@@ -2507,7 +2550,7 @@ pub async fn revise_local_prescription(
             None
         };
 
-        DbOperations::revise_prescription_with_snapshot(
+        DbOperations::revise_prescription_with_snapshot_checked(
             &mut conn,
             dek,
             &args.clinic_id,
@@ -2516,10 +2559,30 @@ pub async fn revise_local_prescription(
             &args.items_json,
             reason,
             &verified_doctor_id,
+            args.patient_id.as_deref(),
             args.new_consultation_id.as_deref(),
             snapshot_opt,
         )
         .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Blocking task join error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_prescription_integrity_audit(
+    state: State<'_, AppState>,
+    clinic_id: String,
+) -> Result<Vec<crate::db::schema::PrescriptionIntegrityAuditRecord>, String> {
+    let _session = state
+        .session_mgr
+        .validate_session(Some(&clinic_id))
+        .map_err(|e| e.to_string())?;
+
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        let mut conn = db.get_connection();
+        DbOperations::audit_prescription_integrity(&mut conn, &clinic_id).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("Blocking task join error: {e}"))?
@@ -2573,6 +2636,62 @@ pub fn get_sync_state(
 
     let conn = state.db.get_connection();
     DbOperations::get_sync_state(&conn, &clinic_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_advice_instructions(
+    state: State<'_, AppState>,
+    clinic_id: String,
+) -> Result<Vec<AdviceInstructionRecord>, String> {
+    state
+        .session_mgr
+        .validate_session(Some(&clinic_id))
+        .map_err(|e| e.to_string())?;
+
+    let conn = state.db.get_read_connection().map_err(|e| e.to_string())?;
+    DbOperations::get_advice_instructions(&conn, state.db.get_dek(), &clinic_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn save_advice_instruction(
+    state: State<'_, AppState>,
+    args: SaveAdviceInstructionArgs,
+) -> Result<AdviceInstructionRecord, String> {
+    state
+        .session_mgr
+        .validate_session(Some(&args.clinic_id))
+        .map_err(|e| e.to_string())?;
+
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        let mut conn = db.get_connection();
+        DbOperations::save_advice_instruction(&mut conn, db.get_dek(), args)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Blocking task join error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn delete_advice_instruction(
+    state: State<'_, AppState>,
+    clinic_id: String,
+    id: String,
+) -> Result<(), String> {
+    state
+        .session_mgr
+        .validate_session(Some(&clinic_id))
+        .map_err(|e| e.to_string())?;
+
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        let mut conn = db.get_connection();
+        DbOperations::delete_advice_instruction(&mut conn, db.get_dek(), &clinic_id, &id)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Blocking task join error: {e}"))?
 }
 
 #[tauri::command]
@@ -3732,6 +3851,172 @@ pub async fn download_and_launch_update(
     .await
 }
 
+#[tauri::command]
+pub async fn register_ipd_patient(
+    state: State<'_, AppState>,
+    args: RegisterIpdPatientArgs,
+) -> Result<RegisterIpdPatientResult, String> {
+    let _session = state
+        .session_mgr
+        .validate_session(Some(&args.clinic_id))
+        .map_err(|e| e.to_string())?;
+
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        let mut conn = db.get_connection();
+        let dek = db.get_dek();
+        DbOperations::register_ipd_patient(&mut conn, dek, args).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Blocking task join error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn admit_patient_to_ipd(
+    state: State<'_, AppState>,
+    args: AdmitPatientToIpdArgs,
+) -> Result<IpdAdmissionRecord, String> {
+    let _session = state
+        .session_mgr
+        .validate_session(Some(&args.clinic_id))
+        .map_err(|e| e.to_string())?;
+
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        let mut conn = db.get_connection();
+        let dek = db.get_dek();
+        DbOperations::admit_patient_to_ipd(&mut conn, dek, args).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Blocking task join error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_patient_ipd_admissions(
+    state: State<'_, AppState>,
+    clinic_id: String,
+    patient_id: String,
+) -> Result<Vec<IpdAdmissionRecord>, String> {
+    let _session = state
+        .session_mgr
+        .validate_session(Some(&clinic_id))
+        .map_err(|e| e.to_string())?;
+
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        let conn = db.get_read_connection().map_err(|e| e.to_string())?;
+        let dek = db.get_dek();
+        DbOperations::get_patient_ipd_admissions(&conn, dek, &clinic_id, &patient_id)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Blocking task join error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn update_ipd_admission(
+    state: State<'_, AppState>,
+    args: UpdateIpdAdmissionArgs,
+) -> Result<IpdAdmissionRecord, String> {
+    let _session = state
+        .session_mgr
+        .validate_session(Some(&args.clinic_id))
+        .map_err(|e| e.to_string())?;
+
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        let mut conn = db.get_connection();
+        let dek = db.get_dek();
+        DbOperations::update_ipd_admission(&mut conn, dek, args).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Blocking task join error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn discharge_ipd_patient(
+    state: State<'_, AppState>,
+    args: CreateIpdDischargeArgs,
+) -> Result<IpdDischargeRecord, String> {
+    let _session = state
+        .session_mgr
+        .validate_session(Some(&args.clinic_id))
+        .map_err(|e| e.to_string())?;
+
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        let mut conn = db.get_connection();
+        let dek = db.get_dek();
+        DbOperations::discharge_ipd_patient(&mut conn, dek, args).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Blocking task join error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn update_ipd_discharge_card(
+    state: State<'_, AppState>,
+    args: CreateIpdDischargeArgs,
+) -> Result<IpdDischargeRecord, String> {
+    let _session = state
+        .session_mgr
+        .validate_session(Some(&args.clinic_id))
+        .map_err(|e| e.to_string())?;
+
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        let mut conn = db.get_connection();
+        let dek = db.get_dek();
+        DbOperations::update_ipd_discharge(&mut conn, dek, args).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Blocking task join error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_ipd_discharge_card(
+    state: State<'_, AppState>,
+    clinic_id: String,
+    admission_id: String,
+) -> Result<Option<IpdDischargeRecord>, String> {
+    let _session = state
+        .session_mgr
+        .validate_session(Some(&clinic_id))
+        .map_err(|e| e.to_string())?;
+
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        let conn = db.get_read_connection().map_err(|e| e.to_string())?;
+        let dek = db.get_dek();
+        DbOperations::get_ipd_discharge_by_admission(&conn, dek, &clinic_id, &admission_id)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Blocking task join error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_patient_ipd_discharges(
+    state: State<'_, AppState>,
+    clinic_id: String,
+    patient_id: String,
+) -> Result<Vec<IpdDischargeRecord>, String> {
+    let _session = state
+        .session_mgr
+        .validate_session(Some(&clinic_id))
+        .map_err(|e| e.to_string())?;
+
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        let conn = db.get_read_connection().map_err(|e| e.to_string())?;
+        let dek = db.get_dek();
+        DbOperations::get_patient_ipd_discharges(&conn, dek, &clinic_id, &patient_id)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Blocking task join error: {e}"))?
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -3981,6 +4266,10 @@ D1d0B/9iI/8p4iH21N3W7B3gT9D9e/9Y2Z3b4K5L6M7N8P9Q0R1S2T3U4V5W6X7Y
                         qualification: "MBBS".to_string(),
                         registration_number: "REG-12345".to_string(),
                         gender: "Male".to_string(),
+                        co_doctor_name: None,
+                        co_doctor_qualification: None,
+                        co_doctor_registration_number: None,
+                        co_doctors_json: None,
                         updated_at: None,
                     },
                 ).unwrap();
@@ -4169,6 +4458,10 @@ D1d0B/9iI/8p4iH21N3W7B3gT9D9e/9Y2Z3b4K5L6M7N8P9Q0R1S2T3U4V5W6X7Y
                         qualification: "MBBS".to_string(),
                         registration_number: "MCI-9988".to_string(),
                         gender: "Male".to_string(),
+                        co_doctor_name: None,
+                        co_doctor_qualification: None,
+                        co_doctor_registration_number: None,
+                        co_doctors_json: None,
                         updated_at: None,
                     },
                 ).unwrap();

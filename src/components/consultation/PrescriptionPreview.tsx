@@ -5,7 +5,6 @@ import {
   MessageCircle,
   AlertCircle,
   Edit3,
-  HeartPulse,
   FileText,
   Paperclip,
   RefreshCw,
@@ -39,6 +38,7 @@ import {
   type LocalPrescriptionRecord,
 } from "../../desktop/desktop-bridge"
 import { PrescriptionEditModal } from "./PrescriptionEditModal"
+import { PrescriptionLetterhead } from "./PrescriptionLetterhead"
 
 export const BookmarkSuccessIcon = SavedBookmarkIcon
 
@@ -364,103 +364,16 @@ export function PrescriptionPreview({
             ["--rx-top-spacing" as any]: `${topSpacingMm || 0}mm`,
           }}
         >
-          <div
-            className={cn(
-              "rx-banner-slot",
-              !bannerVisible && "rx-content-hidden",
-            )}
-          >
-            {bannerImage ? (
-              <div className="rx-custom-banner">
-                <img src={bannerImage.src} alt="Custom prescription banner" />
-              </div>
-            ) : (
-              <header className="rx-header">
-                <div className="rx-clinic">
-                  <span
-                    className={cn(
-                      "rx-logo",
-                      !showClinicLogo && "rx-content-hidden",
-                    )}
-                  >
-                    {clinicLogo ? (
-                      <img
-                        src={clinicLogo}
-                        alt="Clinic logo"
-                        style={{
-                          width: "100%",
-                          height: "100%",
-                          objectFit: "contain",
-                          borderRadius: "4px",
-                        }}
-                      />
-                    ) : (
-                      <HeartPulse size={24} />
-                    )}
-                  </span>
-                  <div>
-                    <h2>
-                      {clinicProfile?.name ||
-                        (desktopSession?.clinic_id
-                          ? `Clinic ${desktopSession.clinic_id}`
-                          : "Medical Clinic")}
-                    </h2>
-                    <p>
-                      {[
-                        clinicProfile?.street,
-                        clinicProfile?.city,
-                        clinicProfile?.state,
-                        clinicProfile?.postal_code,
-                      ]
-                        .filter(Boolean)
-                        .join(", ") ||
-                        (desktopSession?.clinic_id
-                          ? "Registered Healthcare Facility"
-                          : "Local Clinic Workspace")}
-                    </p>
-                    {clinicProfile?.phone && (
-                      <p
-                        style={{
-                          fontSize: "12px",
-                          color: "#1e293b",
-                        }}
-                      >
-                        Ph: {clinicProfile.phone}
-                      </p>
-                    )}
-                    {(clinicProfile?.email || desktopSession?.doctor_email) && (
-                      <p>
-                        <span
-                          className={cn(
-                            !showClinicEmail && "rx-content-hidden",
-                          )}
-                        >
-                          {clinicProfile?.email || desktopSession?.doctor_email}
-                        </span>
-                      </p>
-                    )}
-                  </div>
-                </div>
-                <div className="rx-doctor">
-                  <strong>
-                    {doctorProfile?.full_name ||
-                      desktopSession?.doctor_name ||
-                      "Doctor"}
-                  </strong>
-                  <span>
-                    {doctorProfile?.qualification ||
-                      "Registered Medical Practitioner"}
-                  </span>
-                  {doctorProfile?.registration_number && (
-                    <span>Reg. No: {doctorProfile.registration_number}</span>
-                  )}
-                  {doctorProfile?.phone && (
-                    <span>Ph: {doctorProfile.phone}</span>
-                  )}
-                </div>
-              </header>
-            )}
-          </div>
+          <PrescriptionLetterhead
+            bannerVisible={bannerVisible}
+            bannerImage={bannerImage}
+            showClinicLogo={showClinicLogo}
+            showClinicEmail={showClinicEmail}
+            clinicLogo={clinicLogo}
+            clinicProfile={clinicProfile}
+            doctorProfile={doctorProfile}
+            desktopSession={desktopSession}
+          />
 
           {/* Patient Info Row: PATIENT NAME · AGE · GENDER | PATIENT ID | RX NO. | DATE */}
           <section className="rx-patient">

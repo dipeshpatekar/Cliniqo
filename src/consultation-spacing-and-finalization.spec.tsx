@@ -349,14 +349,18 @@ describe("Cliniqo — UI Spacing & Prescription Finalization Fixes", () => {
       expect(consultSource).not.toMatch(/<Field\s+[^>]*label="Consultation date"/)
       expect(consultSource).not.toMatch(/<Field\s+[^>]*label="Consultation time"/)
 
-      // Direct inputs present with aria-labels and correct classes
+      // Direct inputs present with aria-labels and standardized DateTimeField
       expect(consultSource).toContain('className="consultation-datetime-inputs')
-      expect(consultSource).toContain('type="date"')
-      expect(consultSource).toContain('aria-label="Consultation date"')
-      expect(consultSource).toContain('type="time"')
-      expect(consultSource).toContain('aria-label="Consultation time"')
-      expect(consultSource).toContain("value={data.date}")
-      expect(consultSource).toContain("value={data.time}")
+      expect(consultSource).toContain('dateAriaLabel="Consultation date"')
+      expect(consultSource).toContain('timeAriaLabel="Consultation time"')
+      expect(consultSource).toContain("dateValue={data.date}")
+      expect(consultSource).toContain("timeValue={data.time}")
+      const commonSource = fs.readFileSync(
+        path.resolve("src/components/common/index.tsx"),
+        "utf8",
+      )
+      expect(commonSource).toContain('type="date"')
+      expect(commonSource).toContain('type="time"')
     })
 
     it("verifies scoped CSS rules for consultation-datetime-section in src/index.css", () => {

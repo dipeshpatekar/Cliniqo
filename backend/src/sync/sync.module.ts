@@ -41,6 +41,10 @@ import {
 } from "../clinic/schemas/clinic-membership.schema.js"
 import { Clinic, ClinicSchema } from "../clinic/schemas/clinic.schema.js"
 import { Invoice, InvoiceSchema } from "../billing/schemas/invoice.schema.js"
+import {
+  AdviceInstruction,
+  AdviceInstructionSchema,
+} from "./schemas/advice-instruction.schema.js"
 import { SyncService } from "./sync.service.js"
 import { SyncController } from "./sync.controller.js"
 
@@ -59,6 +63,7 @@ import { SyncController } from "./sync.controller.js"
       { name: ClinicMembership.name, schema: ClinicMembershipSchema },
       { name: Clinic.name, schema: ClinicSchema },
       { name: Invoice.name, schema: InvoiceSchema },
+      { name: AdviceInstruction.name, schema: AdviceInstructionSchema },
     ]),
     ClinicModule,
     AuthModule,

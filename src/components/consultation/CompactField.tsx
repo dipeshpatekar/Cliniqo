@@ -12,6 +12,7 @@ export interface CompactFieldProps {
   onSecondaryChange?: (value: string) => void
   step?: string
   wide?: boolean
+  readOnly?: boolean
 }
 
 export function CompactField({
@@ -26,6 +27,7 @@ export function CompactField({
   onSecondaryChange,
   step = "1",
   wide = false,
+  readOnly = false,
 }: CompactFieldProps) {
   return (
     <label className={cn("compact-field", wide && "wide")}>
@@ -41,6 +43,7 @@ export function CompactField({
           onChange={(event) => onChange(event.target.value)}
           placeholder={placeholder}
           aria-label={secondaryPlaceholder ? `${label} systolic` : label}
+          readOnly={readOnly}
         />
         {secondaryPlaceholder && (
           <>
@@ -54,6 +57,7 @@ export function CompactField({
               onChange={(event) => onSecondaryChange?.(event.target.value)}
               placeholder={secondaryPlaceholder}
               aria-label={`${label} diastolic`}
+              readOnly={readOnly}
             />
           </>
         )}

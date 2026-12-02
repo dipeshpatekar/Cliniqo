@@ -143,6 +143,8 @@ export function Sidebar({
               [
                 "patient-form",
                 "patient-profile",
+                "discharge",
+                "discharge-preview",
                 "consultation",
                 "preview",
                 "bill-form",

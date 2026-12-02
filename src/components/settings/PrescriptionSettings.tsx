@@ -27,6 +27,7 @@ export interface PrescriptionSettingsProps {
   onShowAllergyWarningChange: (visible: boolean) => void
   topSpacingMm?: number
   onTopSpacingMmChange?: (spacing: number) => void
+  clinicId?: string | null
 }
 
 export function PrescriptionSettings({
@@ -45,6 +46,7 @@ export function PrescriptionSettings({
   onShowAllergyWarningChange,
   topSpacingMm = 0,
   onTopSpacingMmChange,
+  clinicId,
 }: PrescriptionSettingsProps) {
   const bannerInputRef = useRef<HTMLInputElement | null>(null)
   const signatureInputRef = useRef<HTMLInputElement | null>(null)
@@ -97,49 +99,62 @@ export function PrescriptionSettings({
       <div className="settings-title">
         <h2>Prescription layout</h2>
       </div>
-      <div className="option-list">
-        <label>
-          <span>
-            <strong>Show prescription banner</strong>
-          </span>
-          <input
-            type="checkbox"
-            checked={bannerVisible}
-            onChange={(event) => onBannerVisibleChange(event.target.checked)}
-          />
-        </label>
-        <label>
-          <span>
-            <strong>Show clinic logo</strong>
-          </span>
-          <input
-            type="checkbox"
-            checked={showClinicLogo}
-            onChange={(event) => onShowClinicLogoChange(event.target.checked)}
-          />
-        </label>
-        <label>
-          <span>
-            <strong>Show clinic email</strong>
-          </span>
-          <input
-            type="checkbox"
-            checked={showClinicEmail}
-            onChange={(event) => onShowClinicEmailChange(event.target.checked)}
-          />
-        </label>
-        <label>
-          <span>
-            <strong>Include allergy warning</strong>
-          </span>
-          <input
-            type="checkbox"
-            checked={showAllergyWarning}
-            onChange={(event) =>
-              onShowAllergyWarningChange(event.target.checked)
-            }
-          />
-        </label>
+      <div
+        className="settings-toggle-list"
+        role="group"
+        aria-label="Prescription layout visibility"
+      >
+        {[
+          {
+            key: "banner",
+            label: "Show prescription banner",
+            enabled: bannerVisible,
+            onToggle: () => onBannerVisibleChange(!bannerVisible),
+          },
+          {
+            key: "logo",
+            label: "Show clinic logo",
+            enabled: showClinicLogo,
+            onToggle: () => onShowClinicLogoChange(!showClinicLogo),
+          },
+          {
+            key: "email",
+            label: "Show clinic email",
+            enabled: showClinicEmail,
+            onToggle: () => onShowClinicEmailChange(!showClinicEmail),
+          },
+          {
+            key: "allergy",
+            label: "Include allergy warning",
+            enabled: showAllergyWarning,
+            onToggle: () => onShowAllergyWarningChange(!showAllergyWarning),
+          },
+        ].map(({ key, label, enabled, onToggle }) => (
+          <button
+            key={key}
+            type="button"
+            className="settings-toggle-row"
+            role="switch"
+            aria-checked={enabled}
+            aria-label={`Toggle ${label}`}
+            onClick={onToggle}
+          >
+            <div className="settings-toggle-info">
+              <span className="settings-toggle-label">{label}</span>
+            </div>
+            <div className="settings-toggle-control">
+              <span className={cn("settings-toggle-state", enabled && "on")}>
+                {enabled ? "SHOW" : "HIDE"}
+              </span>
+              <span
+                className={cn("toggle-switch", enabled && "active")}
+                aria-hidden="true"
+              >
+                <span />
+              </span>
+            </div>
+          </button>
+        ))}
       </div>
 
       <h3 className="subsection-title">Custom banner image</h3>
@@ -264,9 +279,6 @@ export function PrescriptionSettings({
         <div className="top-spacing-header">
           <div>
             <strong>Top page spacing</strong>
-            <p>
-              Adjust vertical gap from the top edge for pre-printed letterheads
-            </p>
           </div>
           <div className="top-spacing-badge">
             <span>{topSpacingMm} mm</span>

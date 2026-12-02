@@ -1,11 +1,34 @@
-import type { LocalPatientRecord } from "../desktop/desktop-bridge"
+import type {
+  IpdAdmissionStatus,
+  LocalPatientRecord,
+} from "../desktop/desktop-bridge"
 
-export type Page = "login" | "register" | "setup" | "dashboard" | "patients" | "patient-form" | "patient-profile" | "consultation" | "preview" | "bill-form" | "bill-preview" | "settings"
+export type Page = "login" | "register" | "setup" | "dashboard" | "patients" | "patient-form" | "patient-profile" | "discharge" | "discharge-preview" | "consultation" | "preview" | "bill-form" | "bill-preview" | "settings"
+
+export type PatientCareType = "OPD" | "IPD"
+
+export type IpdAdmissionInput = {
+  admissionDate: string
+  admissionReason: string
+  diagnosis: string
+  attendingDoctorId?: string
+  attendingDoctorName: string
+  attendingDoctorQualification?: string
+  attendingDoctorRegistration?: string
+  department: string
+  ward: string
+  room: string
+  bed: string
+  clinicalNotes?: string
+}
 
 export type Patient = {
   id: string
   displayId?: string
   patientCode?: string
+  uhid?: string
+  ipdStatus?: IpdAdmissionStatus
+  activeAdmissionId?: string
   name: string
   initials: string
   age: number
@@ -1085,6 +1108,18 @@ export function mapLocalRecordToPatient(rec: LocalPatientRecord): Patient {
     id: rec.id,
     displayId,
     patientCode: displayId,
+    uhid: rec.uhid && rec.uhid.trim() ? rec.uhid.trim() : undefined,
+    ipdStatus:
+      rec.ipd_status === "ADMITTED"
+        ? "UNDER_TREATMENT"
+        : rec.ipd_status === "UNDER_TREATMENT" ||
+            rec.ipd_status === "DISCHARGED"
+          ? rec.ipd_status
+          : undefined,
+    activeAdmissionId:
+      rec.active_admission_id && rec.active_admission_id.trim()
+        ? rec.active_admission_id.trim()
+        : undefined,
     name,
     initials,
     age: rec.age ?? 0,

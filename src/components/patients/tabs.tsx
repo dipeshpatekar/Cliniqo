@@ -15,9 +15,17 @@ import {
 import type {
   DesktopSessionContext,
   LocalConsultationRecord,
+  LocalIpdAdmissionRecord,
   LocalPrescriptionRecord,
 } from "../../desktop/desktop-bridge"
 import {
+  formatDoctorDisplayName,
+  formatIpdStatusLabel,
+  getPatientCareStatusMeta,
+} from "./ipdHelpers"
+import {
+  BedDouble,
+  CheckCircle2,
   ClipboardList,
   FileText,
   Stethoscope,
@@ -31,16 +39,22 @@ export function OverviewTab({
   hasHistory,
   consultations = [],
   prescriptions = [],
+  ipdAdmissions = [],
   onEditPatient,
   onStartConsultation,
   onResumeConsultation,
   onViewPrescription,
+  onAdmitToIpd,
+  onEditIpdAdmission,
+  onOpenDischargeModal,
+  onViewDischargeSummary,
 }: {
   go: (page: Page) => void
   patient: Patient
   hasHistory: boolean
   consultations?: LocalConsultationRecord[]
   prescriptions?: LocalPrescriptionRecord[]
+  ipdAdmissions?: LocalIpdAdmissionRecord[]
   onEditPatient?: (patient: Patient) => void
   onStartConsultation?: (patient: Patient) => void
   onResumeConsultation?: (
@@ -48,7 +62,15 @@ export function OverviewTab({
     draft: LocalConsultationRecord,
   ) => void
   onViewPrescription?: (rx: LocalPrescriptionRecord) => void
+  onAdmitToIpd?: () => void
+  onEditIpdAdmission?: (admission: LocalIpdAdmissionRecord) => void
+  onOpenDischargeModal?: (admission: LocalIpdAdmissionRecord) => void
+  onViewDischargeSummary?: (admission: LocalIpdAdmissionRecord) => void
 }) {
+  const statusMeta = getPatientCareStatusMeta(patient, ipdAdmissions)
+  const latestAdmission = ipdAdmissions[0] || null
+  const effectiveUhid = patient.uhid || latestAdmission?.uhid
+
   return (
     <div className="profile-grid">
       <section className="panel detail-panel">
@@ -81,6 +103,26 @@ export function OverviewTab({
           <div>
             <dt>Patient ID</dt>
             <dd>{getPublicPatientId(patient)}</dd>
+          </div>
+          {effectiveUhid && (
+            <div>
+              <dt>Permanent UHID</dt>
+              <dd className="mono-id">{effectiveUhid}</dd>
+            </div>
+          )}
+          <div>
+            <dt>Department</dt>
+            <dd>
+              <StatusPill tone={statusMeta.isIpdPatient ? "info" : "neutral"}>
+                {statusMeta.department}
+              </StatusPill>
+            </dd>
+          </div>
+          <div>
+            <dt>Patient status</dt>
+            <dd>
+              <StatusPill tone={statusMeta.tone}>{statusMeta.label}</StatusPill>
+            </dd>
           </div>
           {patient.registeredAt && (
             <div>
@@ -152,6 +194,136 @@ export function OverviewTab({
           <strong>No significant history recorded</strong>
         </div>
       </section>
+      {latestAdmission && (
+        <section
+          className="panel detail-panel ipd-overview-panel wide"
+          data-testid="active-ipd-overview-card"
+        >
+          <div className="panel-head">
+            <div>
+              <h2>
+                {latestAdmission.status === "DISCHARGED"
+                  ? "IPD Admission Summary"
+                  : "Active IPD Admission"}
+              </h2>
+              <p>
+                Admission ID: {latestAdmission.admission_number} · Permanent UHID:{" "}
+                {latestAdmission.uhid}
+              </p>
+            </div>
+            <div className="patient-id-pill-row">
+              <StatusPill tone="info">IPD</StatusPill>
+              <StatusPill
+                tone={
+                  latestAdmission.status === "DISCHARGED" ? "success" : "warning"
+                }
+              >
+                {formatIpdStatusLabel(latestAdmission.status)}
+              </StatusPill>
+            </div>
+          </div>
+          <dl className="details-list">
+            <div>
+              <dt>Current Admission ID</dt>
+              <dd className="mono-id">{latestAdmission.admission_number}</dd>
+            </div>
+            <div>
+              <dt>Permanent UHID</dt>
+              <dd className="mono-id">{latestAdmission.uhid}</dd>
+            </div>
+            <div>
+              <dt>Admission Date & Time</dt>
+              <dd>{formatDateTimeDDMMYYYY(latestAdmission.admission_date)}</dd>
+            </div>
+            <div>
+              <dt>Department / Ward</dt>
+              <dd>
+                {[latestAdmission.department, latestAdmission.ward]
+                  .filter(Boolean)
+                  .join(" · ") || "—"}
+              </dd>
+            </div>
+            <div>
+              <dt>Room & Bed</dt>
+              <dd>
+                {[
+                  latestAdmission.room ? `Room ${latestAdmission.room}` : "",
+                  latestAdmission.bed ? `Bed ${latestAdmission.bed}` : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ") || "—"}
+              </dd>
+            </div>
+            <div>
+              <dt>Attending Doctor</dt>
+              <dd>
+                {formatDoctorDisplayName(latestAdmission.attending_doctor_name) ||
+                  "—"}
+              </dd>
+            </div>
+            {latestAdmission.discharged_at && (
+              <div>
+                <dt>Discharged Date</dt>
+                <dd>{formatDateTimeDDMMYYYY(latestAdmission.discharged_at)}</dd>
+              </div>
+            )}
+            <div className="wide">
+              <dt>Admission Diagnosis</dt>
+              <dd>
+                {latestAdmission.diagnosis}
+                {latestAdmission.admission_reason
+                  ? ` — ${latestAdmission.admission_reason}`
+                  : ""}
+              </dd>
+            </div>
+          </dl>
+          <div className="ipd-admission-card-actions">
+            {(latestAdmission.status === "ADMITTED" ||
+              latestAdmission.status === "UNDER_TREATMENT") &&
+              onEditIpdAdmission && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => onEditIpdAdmission(latestAdmission)}
+                >
+                  Update Admission
+                </Button>
+              )}
+            {(latestAdmission.status === "ADMITTED" ||
+              latestAdmission.status === "UNDER_TREATMENT") &&
+              onOpenDischargeModal && (
+                <Button
+                  size="sm"
+                  icon={CheckCircle2}
+                  onClick={() => onOpenDischargeModal(latestAdmission)}
+                >
+                  Discharge
+                </Button>
+              )}
+            {latestAdmission.status === "DISCHARGED" &&
+              onViewDischargeSummary && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={FileText}
+                  onClick={() => onViewDischargeSummary(latestAdmission)}
+                >
+                  View / Print Discharge
+                </Button>
+              )}
+            {latestAdmission.status === "DISCHARGED" && onAdmitToIpd && (
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={BedDouble}
+                onClick={onAdmitToIpd}
+              >
+                Admit to IPD
+              </Button>
+            )}
+          </div>
+        </section>
+      )}
       <section className="panel timeline-panel">
         <div className="panel-head">
           <div>
@@ -480,6 +652,168 @@ export function PrescriptionsTab({
           <FileText size={25} />
           <h2>No prescriptions yet</h2>
           <p>Finalized prescriptions and revisions will appear here.</p>
+        </div>
+      )}
+    </section>
+  )
+}
+
+export function IpdAdmissionsTab({
+  patient,
+  admissions = [],
+  loading = false,
+  onAdmitToIpd,
+  onEditAdmission,
+  onOpenDischargeModal,
+  onViewDischargeSummary,
+}: {
+  patient: Patient
+  admissions?: LocalIpdAdmissionRecord[]
+  loading?: boolean
+  onAdmitToIpd?: () => void
+  onEditAdmission?: (admission: LocalIpdAdmissionRecord) => void
+  onOpenDischargeModal?: (admission: LocalIpdAdmissionRecord) => void
+  onViewDischargeSummary?: (admission: LocalIpdAdmissionRecord) => void
+}) {
+  const hasActive = admissions.some(
+    (a) => a.status === "ADMITTED" || a.status === "UNDER_TREATMENT",
+  )
+
+  return (
+    <section className="panel detail-panel ipd-admissions-panel">
+      <div className="panel-head">
+        <div>
+          <h2>IPD Admissions & Inpatient History</h2>
+          {Boolean(patient.uhid || admissions[0]?.uhid) && (
+            <p>UHID: {patient.uhid || admissions[0]?.uhid}</p>
+          )}
+        </div>
+        {!hasActive && onAdmitToIpd && (
+          <Button size="sm" icon={BedDouble} onClick={onAdmitToIpd}>
+            Admit to IPD
+          </Button>
+        )}
+      </div>
+
+      {loading && admissions.length === 0 ? (
+        <div className="empty-state compact">
+          <p>Loading admission records...</p>
+        </div>
+      ) : admissions.length > 0 ? (
+        <div className="ipd-admission-cards">
+          {admissions.map((adm) => {
+            const isActive =
+              adm.status === "ADMITTED" || adm.status === "UNDER_TREATMENT"
+            const statusTone =
+              adm.status === "DISCHARGED" ? "success" : "warning"
+            return (
+              <article key={adm.id} className="ipd-admission-card">
+                <div className="ipd-admission-card-head">
+                  <div>
+                    <strong className="ipd-adm-number">
+                      {adm.admission_number}
+                    </strong>
+                    <span className="ipd-adm-sub">
+                      UHID {adm.uhid} · Admitted{" "}
+                      {formatDateTimeDDMMYYYY(adm.admission_date)}
+                      {adm.discharged_at
+                        ? ` · Discharged ${formatDateTimeDDMMYYYY(adm.discharged_at)}`
+                        : ""}
+                    </span>
+                  </div>
+                  <div className="patient-id-pill-row">
+                    <StatusPill tone="info">IPD</StatusPill>
+                    <StatusPill tone={statusTone}>
+                      {formatIpdStatusLabel(adm.status)}
+                    </StatusPill>
+                  </div>
+                </div>
+
+                <dl className="ipd-admission-meta">
+                  <div>
+                    <dt>Department</dt>
+                    <dd>{adm.department || "—"}</dd>
+                  </div>
+                  <div>
+                    <dt>Ward / Room / Bed</dt>
+                    <dd>
+                      {[
+                        adm.ward,
+                        adm.room ? `Rm ${adm.room}` : "",
+                        adm.bed ? `Bed ${adm.bed}` : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ") || "—"}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Attending Doctor</dt>
+                    <dd>
+                      {formatDoctorDisplayName(adm.attending_doctor_name) || "—"}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Diagnosis</dt>
+                    <dd>{adm.diagnosis || "—"}</dd>
+                  </div>
+                  <div>
+                    <dt>Admission Reason</dt>
+                    <dd>{adm.admission_reason || "—"}</dd>
+                  </div>
+                  {adm.clinical_notes && (
+                    <div className="wide">
+                      <dt>Clinical Notes</dt>
+                      <dd>{adm.clinical_notes}</dd>
+                    </div>
+                  )}
+                </dl>
+
+                {((isActive && (onEditAdmission || onOpenDischargeModal)) ||
+                  (adm.status === "DISCHARGED" && onViewDischargeSummary)) && (
+                  <div className="ipd-admission-card-actions">
+                    {isActive && onEditAdmission && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => onEditAdmission(adm)}
+                      >
+                        Update Admission
+                      </Button>
+                    )}
+                    {isActive && onOpenDischargeModal && (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        icon={CheckCircle2}
+                        onClick={() => onOpenDischargeModal(adm)}
+                      >
+                        Discharge
+                      </Button>
+                    )}
+                    {adm.status === "DISCHARGED" && onViewDischargeSummary && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        icon={FileText}
+                        onClick={() => onViewDischargeSummary(adm)}
+                      >
+                        View / Print Discharge
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </article>
+            )
+          })}
+        </div>
+      ) : (
+        <div className="empty-state compact">
+          <BedDouble size={25} />
+          <h2>No IPD admissions</h2>
+          <p>
+            This patient is currently managed under OPD with no inpatient stays
+            recorded.
+          </p>
         </div>
       )}
     </section>

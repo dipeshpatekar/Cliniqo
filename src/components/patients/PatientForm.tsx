@@ -9,21 +9,41 @@ import {
   SelectInput,
   TextArea,
   TextInput,
+  DateTimeField,
 } from "../common"
 import { AppHeader } from "../layout"
-import type { Page, Patient, PatientFormFieldPreferences } from "../../types"
+import type {
+  IpdAdmissionInput,
+  Page,
+  Patient,
+  PatientCareType,
+  PatientFormFieldPreferences,
+} from "../../types"
 import {
   defaultPatientFormFieldPreferences,
   getIndiaDateTimeLocalString,
   mapLocalRecordToPatient,
 } from "../../types"
-import { AlertCircle, ArrowLeft, Stethoscope, UserRound, Check, Loader2 } from "lucide-react"
+import {
+  AlertCircle,
+  ArrowLeft,
+  BedDouble,
+  Stethoscope,
+  UserRound,
+  Check,
+  Loader2,
+} from "lucide-react"
 import {
   getLocalPatientsPage,
   isTauriDesktop,
   type PatientSaveDiagnostic,
   type DesktopSessionContext,
 } from "../../desktop/desktop-bridge"
+import {
+  isValidDoctorName,
+  resolveRegisteredDoctorProfile,
+} from "./ipdHelpers"
+import { AttendingDoctorSelect } from "./AttendingDoctorSelect"
 
 export function PatientForm({
   go,
@@ -35,6 +55,7 @@ export function PatientForm({
   fieldPreferences = defaultPatientFormFieldPreferences,
   desktopSession,
   registerNavigationInterceptor,
+  initialCareType = "OPD",
 }: {
   go: (page: Page) => void
   onSave: (
@@ -42,7 +63,8 @@ export function PatientForm({
     startConsultation?: boolean,
     clientMutationId?: string,
     navigateAfterSave?: boolean,
-  ) => Promise<Patient | void> | void
+    ipdAdmission?: IpdAdmissionInput,
+  ) => Promise<Patient | null | void> | void
   onReviewPatient: (patient: Patient) => void
   patient: Patient | null
   patients: Patient[]
@@ -52,11 +74,41 @@ export function PatientForm({
   registerNavigationInterceptor?: (
     interceptor: ((next: Page) => Promise<boolean | void> | boolean | void) | null,
   ) => () => void
+  initialCareType?: PatientCareType
 }) {
   const [submitted, setSubmitted] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false)
   const [saveError, setSaveError] = useState<PatientSaveDiagnostic | null>(null)
+  const [careType, setCareType] = useState<PatientCareType>(initialCareType)
+  const careTypeRef = useRef<PatientCareType>(initialCareType)
+  careTypeRef.current = careType
+  const [admissionDate, setAdmissionDate] = useState(() =>
+    getIndiaDateTimeLocalString(),
+  )
+  const [registeredAt, setRegisteredAt] = useState(() =>
+    patient?.registeredAt
+      ? getIndiaDateTimeLocalString(patient.registeredAt)
+      : getIndiaDateTimeLocalString(),
+  )
+  const [dateOfBirth, setDateOfBirth] = useState(patient?.dateOfBirth || "")
+  const [admissionReason, setAdmissionReason] = useState("")
+  const [ipdDiagnosis, setIpdDiagnosis] = useState("")
+  const [attendingDoctorName, setAttendingDoctorName] = useState(
+    isValidDoctorName(desktopSession?.doctor_name)
+      ? desktopSession!.doctor_name.trim()
+      : "",
+  )
+  const attendingDoctorEditedRef = useRef(false)
+  const [attendingDoctorQualification, setAttendingDoctorQualification] =
+    useState("")
+  const [attendingDoctorRegistration, setAttendingDoctorRegistration] =
+    useState("")
+  const [department, setDepartment] = useState("General Medicine")
+  const [ward, setWard] = useState("General Ward")
+  const [room, setRoom] = useState("")
+  const [bed, setBed] = useState("")
+  const [ipdClinicalNotes, setIpdClinicalNotes] = useState("")
   const [name, setName] = useState(patient?.name || "")
   const [phone, setPhone] = useState(patient?.phone || "")
   const [dirty, setDirty] = useState(false)
@@ -67,6 +119,28 @@ export function PatientForm({
   const isInitialDraftLoadedRef = useRef(false)
   const createdPatientIdRef = useRef<string | null>(patient?.id || null)
   const draftPatientKey = `cliniqo_draft_patient_${desktopSession?.clinic_id || "default"}`
+
+  useEffect(() => {
+    if (patient) return
+    let active = true
+    resolveRegisteredDoctorProfile(desktopSession)
+      .then((doc) => {
+        if (!active) return
+        if (doc.name && !attendingDoctorEditedRef.current) {
+          setAttendingDoctorName(doc.name)
+        }
+        if (doc.qualification) {
+          setAttendingDoctorQualification(doc.qualification)
+        }
+        if (doc.registrationNumber) {
+          setAttendingDoctorRegistration(doc.registrationNumber)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [desktopSession?.doctor_id, desktopSession?.doctor_name, patient])
 
   const formRef = useRef<HTMLFormElement>(null)
   const isSavingRef = useRef(false)
@@ -112,7 +186,7 @@ export function PatientForm({
               ;(form.elements.namedItem("gender") as HTMLSelectElement).value = parsed.gender
             }
             if (parsed.dateOfBirth && form.elements.namedItem("dateOfBirth")) {
-              ;(form.elements.namedItem("dateOfBirth") as HTMLInputElement).value = parsed.dateOfBirth
+              setDateOfBirth(parsed.dateOfBirth)
             }
             if (parsed.alternatePhone && form.elements.namedItem("alternatePhone")) {
               ;(form.elements.namedItem("alternatePhone") as HTMLInputElement).value = parsed.alternatePhone
@@ -121,7 +195,7 @@ export function PatientForm({
               ;(form.elements.namedItem("address") as HTMLTextAreaElement).value = parsed.address
             }
             if (parsed.registeredAt && form.elements.namedItem("registeredAt")) {
-              ;(form.elements.namedItem("registeredAt") as HTMLInputElement).value = parsed.registeredAt
+              setRegisteredAt(parsed.registeredAt)
             }
           }
           setAutoSaveStatus("saved")
@@ -173,6 +247,11 @@ export function PatientForm({
       }
       window.localStorage.setItem(draftPatientKey, JSON.stringify(payload))
     } catch {}
+
+    // For unconfirmed IPD registrations, keep crash-recovery draft local without creating a premature OPD record
+    if (!patient && careTypeRef.current === "IPD") {
+      return
+    }
 
     // Only persist if at least some patient info is entered
     if (!currentName && !currentPhone && !currentAddress) {
@@ -342,25 +421,28 @@ export function PatientForm({
 
   const duplicatePatient = localDuplicatePatient || remoteDuplicatePatient
 
+  const executePatientAutoSaveRef = useRef(executePatientAutoSave)
+  executePatientAutoSaveRef.current = executePatientAutoSave
+
   useEffect(() => {
     if (!registerNavigationInterceptor) return
     const unregister = registerNavigationInterceptor(async () => {
       if (autoSaveTimerRef.current) {
         clearTimeout(autoSaveTimerRef.current)
       }
-      await executePatientAutoSave()
+      await executePatientAutoSaveRef.current()
     })
     return unregister
-  }, [registerNavigationInterceptor, name, phone, patient, nextPatientId])
+  }, [registerNavigationInterceptor])
 
   useEffect(() => {
     const handleVisibilityChange = () => {
       if (document.visibilityState === "hidden") {
-        executePatientAutoSave()
+        executePatientAutoSaveRef.current()
       }
     }
     const handleBeforeUnload = () => {
-      executePatientAutoSave()
+      executePatientAutoSaveRef.current()
     }
     document.addEventListener("visibilitychange", handleVisibilityChange)
     window.addEventListener("beforeunload", handleBeforeUnload)
@@ -368,7 +450,7 @@ export function PatientForm({
       document.removeEventListener("visibilitychange", handleVisibilityChange)
       window.removeEventListener("beforeunload", handleBeforeUnload)
     }
-  }, [name, phone, patient, nextPatientId])
+  }, [])
 
   const leave = async () => {
     if (autoSaveTimerRef.current) {
@@ -387,13 +469,57 @@ export function PatientForm({
     if (!form) return
     setSubmitted(true)
 
+    const isIpdNewRegistration = !patient && careType === "IPD"
+    const ipdDoctorInvalid =
+      isIpdNewRegistration && !isValidDoctorName(attendingDoctorName)
+    const ipdValidationMissing =
+      isIpdNewRegistration &&
+      (!admissionDate.trim() ||
+        !admissionReason.trim() ||
+        !ipdDiagnosis.trim() ||
+        ipdDoctorInvalid ||
+        !department.trim() ||
+        !ward.trim() ||
+        !bed.trim())
+
     if (
       !form.checkValidity() ||
       !name.trim() ||
-      (phone.trim() && normalizedPhone.length !== 10)
+      (phone.trim() && normalizedPhone.length !== 10) ||
+      ipdValidationMissing
     ) {
+      if (ipdDoctorInvalid) {
+        setSaveError({
+          category: "DATABASE_CONSTRAINT",
+          stage: "validation",
+          command: "register_ipd_patient",
+          message:
+            "Please enter a valid Attending Doctor name (placeholders like 'na' are not permitted).",
+          retryable: false,
+        })
+      }
       return form.reportValidity()
     }
+
+    const ipdAdmissionPayload: IpdAdmissionInput | undefined =
+      isIpdNewRegistration
+        ? {
+            admissionDate: admissionDate.trim(),
+            admissionReason: admissionReason.trim(),
+            diagnosis: ipdDiagnosis.trim(),
+            attendingDoctorId: desktopSession?.doctor_id || undefined,
+            attendingDoctorName: attendingDoctorName.trim(),
+            attendingDoctorQualification:
+              attendingDoctorQualification.trim() || undefined,
+            attendingDoctorRegistration:
+              attendingDoctorRegistration.trim() || undefined,
+            department: department.trim(),
+            ward: ward.trim(),
+            room: room.trim(),
+            bed: bed.trim(),
+            clinicalNotes: ipdClinicalNotes.trim() || undefined,
+          }
+        : undefined
 
     if (!duplicatePatient) {
       isSavingRef.current = true
@@ -440,7 +566,7 @@ export function PatientForm({
             lastVisit:
               patient?.lastVisit && patient.lastVisit !== "No visits yet"
                 ? patient.lastVisit
-                : registeredAtVal || currentRegisteredAt || new Date().toISOString(),
+                : registeredAtVal || patient?.registeredAt || new Date().toISOString(),
             allergies: patient?.allergies || [],
             conditions: patient?.conditions || [],
             dateOfBirth: String(
@@ -458,6 +584,7 @@ export function PatientForm({
           startConsultation,
           clientMutationIdRef.current,
           true,
+          ipdAdmissionPayload,
         )
         setDirty(false)
         try {
@@ -510,16 +637,19 @@ export function PatientForm({
     }
   }
 
+  const performSaveRef = useRef(performSave)
+  performSaveRef.current = performSave
+
   useEffect(() => {
     const handleShortcut = (e: Event) => {
       const customEvent = e as CustomEvent<{ action: string }>
       if (customEvent.detail?.action === "save-and-start-consultation") {
-        performSave(true)
+        performSaveRef.current(!patient && careTypeRef.current === "IPD" ? false : true)
       } else if (
         customEvent.detail?.action === "save-draft" ||
         customEvent.detail?.action === "save-patient"
       ) {
-        performSave(false)
+        performSaveRef.current(false)
       }
     }
 
@@ -531,7 +661,7 @@ export function PatientForm({
       ) {
         e.preventDefault()
         e.stopPropagation()
-        performSave(false)
+        performSaveRef.current(false)
       }
     }
 
@@ -541,16 +671,7 @@ export function PatientForm({
       window.removeEventListener("cliniqo-shortcut", handleShortcut)
       window.removeEventListener("keydown", handleKeyDown)
     }
-  }, [
-    name,
-    phone,
-    normalizedPhone,
-    duplicatePatient,
-    patient,
-    nextPatientId,
-    onSave,
-    isSaving,
-  ])
+  }, [patient])
 
   return (
     <>
@@ -593,25 +714,40 @@ export function PatientForm({
             </button>
           </span>
         )}
-        <Button
-          type="submit"
-          form="patient-form"
-          disabled={isSaving}
-          loading={isSaving}
-        >
-          {editing ? "Save changes" : "Save patient"}
-        </Button>
-        <Button
-          type="submit"
-          form="patient-form"
-          value="consultation"
-          icon={Stethoscope}
-          title="Save & start consultation (Ctrl+Shift+C)"
-          disabled={isSaving}
-          loading={isSaving}
-        >
-          Save & start consultation
-        </Button>
+        {!editing && careType === "IPD" ? (
+          <Button
+            type="submit"
+            form="patient-form"
+            icon={BedDouble}
+            disabled={isSaving}
+            loading={isSaving}
+            data-testid="admit-ipd-header-btn"
+          >
+            Admit to IPD
+          </Button>
+        ) : (
+          <>
+            <Button
+              type="submit"
+              form="patient-form"
+              disabled={isSaving}
+              loading={isSaving}
+            >
+              {editing ? "Save changes" : "Save patient"}
+            </Button>
+            <Button
+              type="submit"
+              form="patient-form"
+              value="consultation"
+              icon={Stethoscope}
+              title="Save & start consultation (Ctrl+Shift+C)"
+              disabled={isSaving}
+              loading={isSaving}
+            >
+              Save & start consultation
+            </Button>
+          </>
+        )}
       </AppHeader>
 
       <form
@@ -732,141 +868,181 @@ export function PatientForm({
             </div>
           )}
 
-          <FormSection icon={UserRound} title="Personal details">
-            <div className="form-grid four">
-              <Field
-                label="Full name"
-                required
-                error={
-                  submitted && !name.trim()
-                    ? "Full name is required"
-                    : undefined
+          {!editing && (
+            <div
+              className="patient-care-toggle"
+              role="group"
+              aria-label="Visit type"
+            >
+              <button
+                type="button"
+                data-testid="care-type-opd"
+                aria-pressed={careType === "OPD"}
+                className={
+                  careType === "OPD"
+                    ? "care-type-btn care-type-btn-active"
+                    : "care-type-btn"
                 }
+                onClick={() => setCareType("OPD")}
               >
-                <TextInput
-                  ref={nameInputRef}
-                  autoFocus
-                  name="name"
-                  required
-                  value={name}
-                  onChange={(event) => setName(event.target.value)}
-                  placeholder="Enter patient's full name"
-                  aria-invalid={submitted && !name.trim()}
-                />
-              </Field>
+                <Stethoscope size={16} />
+                <span>OPD</span>
+              </button>
+              <button
+                type="button"
+                data-testid="care-type-ipd"
+                aria-pressed={careType === "IPD"}
+                className={
+                  careType === "IPD"
+                    ? "care-type-btn care-type-btn-active"
+                    : "care-type-btn"
+                }
+                onClick={() => setCareType("IPD")}
+              >
+                <BedDouble size={16} />
+                <span>IPD</span>
+              </button>
+            </div>
+          )}
 
-              <Field label="Patient ID">
-                <TextInput value={patient?.id || nextPatientId} readOnly />
-              </Field>
-
-              <Field label="Age">
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "1fr 1fr",
-                    gap: "8px",
-                  }}
-                >
-                  <TextInput
-                    name="age"
-                    type="number"
-                    defaultValue={
-                      patient?.age !== undefined && patient?.age !== null
-                        ? patient.age
-                        : ""
-                    }
-                    placeholder="Years"
-                    min="0"
-                    max="120"
-                    aria-label="Age in years"
-                  />
-                  <TextInput
-                    name="ageMonths"
-                    type="number"
-                    defaultValue={
-                      patient?.ageMonths !== undefined &&
-                      patient?.ageMonths !== null
-                        ? patient.ageMonths
-                        : ""
-                    }
-                    placeholder="Months"
-                    min="0"
-                    max="11"
-                    aria-label="Age in months"
-                  />
-                </div>
-              </Field>
-
-              <Field label="Gender">
-                <SelectInput
-                  name="gender"
-                  defaultValue={patient?.gender || ""}
-                  style={{ height: "40px" }}
-                >
-                  <option value="">Select gender</option>
-                  <option>Female</option>
-                  <option>Male</option>
-                  <option>Non-binary</option>
-                  <option>Prefer not to say</option>
-                </SelectInput>
-              </Field>
-
-              <Field label="Registration Date & Time">
-                <TextInput
-                  name="registeredAt"
-                  type="datetime-local"
-                  defaultValue={
-                    patient?.registeredAt
-                      ? getIndiaDateTimeLocalString(patient.registeredAt)
-                      : getIndiaDateTimeLocalString()
-                  }
-                />
-              </Field>
-
-              {showDob && (
-                <Field label="Date of birth">
-                  <TextInput
-                    name="dateOfBirth"
-                    type="date"
-                    defaultValue={patient?.dateOfBirth || ""}
-                  />
-                </Field>
-              )}
-
-              {showPhone && (
+          <FormSection icon={UserRound} title="Personal details">
+            <div className="patient-personal-fields">
+              <div className="form-grid patient-personal-row-1">
                 <Field
-                  label="Mobile number"
+                  label="Full name"
+                  required
                   error={
-                    submitted && phone.trim() && normalizedPhone.length !== 10
-                      ? "Enter a valid 10-digit mobile number"
+                    submitted && !name.trim()
+                      ? "Full name is required"
                       : undefined
                   }
                 >
                   <TextInput
-                    name="phone"
-                    type="tel"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="+91 00000 00000"
-                    aria-invalid={
-                      submitted &&
-                      Boolean(phone.trim()) &&
-                      normalizedPhone.length !== 10
-                    }
+                    ref={nameInputRef}
+                    autoFocus
+                    name="name"
+                    required
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                    placeholder="Enter patient's full name"
+                    aria-invalid={submitted && !name.trim()}
                   />
                 </Field>
-              )}
 
-              {showAlternatePhone && (
-                <Field label="Alternate phone">
-                  <TextInput
-                    name="alternatePhone"
-                    type="tel"
-                    defaultValue={patient?.alternatePhone || ""}
-                    placeholder="+91 00000 00000"
+                <Field label="Patient ID">
+                  <TextInput value={patient?.id || nextPatientId} readOnly />
+                </Field>
+
+                <Field label="Age">
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "1fr 1fr",
+                      gap: "8px",
+                    }}
+                  >
+                    <TextInput
+                      name="age"
+                      type="number"
+                      defaultValue={
+                        patient?.age !== undefined && patient?.age !== null
+                          ? patient.age
+                          : ""
+                      }
+                      placeholder="Years"
+                      min="0"
+                      max="120"
+                      aria-label="Age in years"
+                    />
+                    <TextInput
+                      name="ageMonths"
+                      type="number"
+                      defaultValue={
+                        patient?.ageMonths !== undefined &&
+                        patient?.ageMonths !== null
+                          ? patient.ageMonths
+                          : ""
+                      }
+                      placeholder="Months"
+                      min="0"
+                      max="11"
+                      aria-label="Age in months"
+                    />
+                  </div>
+                </Field>
+
+                <Field label="Gender">
+                  <SelectInput
+                    name="gender"
+                    defaultValue={patient?.gender || ""}
+                    style={{ height: "40px" }}
+                  >
+                    <option value="">Select gender</option>
+                    <option>Female</option>
+                    <option>Male</option>
+                    <option>Non-binary</option>
+                    <option>Prefer not to say</option>
+                  </SelectInput>
+                </Field>
+              </div>
+
+              <div className="form-grid patient-personal-row-2">
+                <Field label="Registration Date & Time">
+                  <DateTimeField
+                    name="registeredAt"
+                    dateAriaLabel="Registration Date"
+                    timeAriaLabel="Registration Time"
+                    value={registeredAt}
+                    onChange={(val) => setRegisteredAt(val)}
                   />
                 </Field>
-              )}
+
+                {showDob && (
+                  <Field label="Date of birth">
+                    <TextInput
+                      name="dateOfBirth"
+                      type="date"
+                      value={dateOfBirth}
+                      onChange={(e) => setDateOfBirth(e.target.value)}
+                    />
+                  </Field>
+                )}
+
+                {showPhone && (
+                  <Field
+                    label="Mobile number"
+                    error={
+                      submitted && phone.trim() && normalizedPhone.length !== 10
+                        ? "Enter a valid 10-digit mobile number"
+                        : undefined
+                    }
+                  >
+                    <TextInput
+                      name="phone"
+                      type="tel"
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder="+91 00000 00000"
+                      aria-invalid={
+                        submitted &&
+                        Boolean(phone.trim()) &&
+                        normalizedPhone.length !== 10
+                      }
+                    />
+                  </Field>
+                )}
+
+                {showAlternatePhone && (
+                  <Field label="Alternate phone">
+                    <TextInput
+                      name="alternatePhone"
+                      type="tel"
+                      defaultValue={patient?.alternatePhone || ""}
+                      placeholder="+91 00000 00000"
+                    />
+                  </Field>
+                )}
+              </div>
 
               {showAddress && (
                 <Field label="Address" className="full">
@@ -881,26 +1057,208 @@ export function PatientForm({
             </div>
           </FormSection>
 
+          {!editing && careType === "IPD" && (
+            <FormSection icon={BedDouble} title="IPD Admission Details">
+              <div className="form-grid four">
+                <Field
+                  label="Admission Date & Time"
+                  required
+                  error={
+                    submitted && !admissionDate.trim()
+                      ? "Admission date & time is required"
+                      : undefined
+                  }
+                >
+                  <DateTimeField
+                    name="admissionDate"
+                    dateAriaLabel="Admission Date"
+                    timeAriaLabel="Admission Time"
+                    required
+                    value={admissionDate}
+                    onChange={(val) => setAdmissionDate(val)}
+                  />
+                </Field>
+
+                <Field
+                  label="Department"
+                  required
+                  error={
+                    submitted && !department.trim()
+                      ? "Department is required"
+                      : undefined
+                  }
+                >
+                  <TextInput
+                    name="department"
+                    required
+                    value={department}
+                    onChange={(e) => setDepartment(e.target.value)}
+                    placeholder="e.g. General Medicine, Surgery, Pediatrics"
+                  />
+                </Field>
+
+                <Field
+                  label="Attending Doctor"
+                  required
+                  className="two-col-span"
+                  error={
+                    submitted && !isValidDoctorName(attendingDoctorName)
+                      ? "Valid attending doctor name is required"
+                      : undefined
+                  }
+                >
+                  <AttendingDoctorSelect
+                    name="attendingDoctorName"
+                    required
+                    value={attendingDoctorName}
+                    desktopSession={desktopSession}
+                    onChange={(val) => {
+                      attendingDoctorEditedRef.current = true
+                      setAttendingDoctorName(val)
+                    }}
+                    onSelectDoctor={(doc) => {
+                      attendingDoctorEditedRef.current = true
+                      setAttendingDoctorName(doc.name)
+                      if (doc.qualification) {
+                        setAttendingDoctorQualification(doc.qualification)
+                      }
+                      if (doc.registrationNumber) {
+                        setAttendingDoctorRegistration(doc.registrationNumber)
+                      }
+                    }}
+                    placeholder="Registered doctor name"
+                  />
+                </Field>
+
+                <Field
+                  label="Ward"
+                  required
+                  error={
+                    submitted && !ward.trim() ? "Ward is required" : undefined
+                  }
+                >
+                  <TextInput
+                    name="ward"
+                    required
+                    value={ward}
+                    onChange={(e) => setWard(e.target.value)}
+                    placeholder="e.g. General Ward, ICU, Private"
+                  />
+                </Field>
+
+                <Field label="Room">
+                  <TextInput
+                    name="room"
+                    value={room}
+                    onChange={(e) => setRoom(e.target.value)}
+                    placeholder="e.g. Room 204"
+                  />
+                </Field>
+
+                <Field
+                  label="Bed"
+                  required
+                  className="two-col-span"
+                  error={
+                    submitted && !bed.trim() ? "Bed is required" : undefined
+                  }
+                >
+                  <TextInput
+                    name="bed"
+                    required
+                    value={bed}
+                    onChange={(e) => setBed(e.target.value)}
+                    placeholder="e.g. Bed B-02"
+                  />
+                </Field>
+
+                <Field
+                  label="Admission Reason"
+                  required
+                  className="two-col-span"
+                  error={
+                    submitted && !admissionReason.trim()
+                      ? "Admission reason is required"
+                      : undefined
+                  }
+                >
+                  <TextInput
+                    name="admissionReason"
+                    required
+                    value={admissionReason}
+                    onChange={(e) => setAdmissionReason(e.target.value)}
+                    placeholder="Chief reason for inpatient admission"
+                  />
+                </Field>
+
+                <Field
+                  label="Diagnosis"
+                  required
+                  className="two-col-span"
+                  error={
+                    submitted && !ipdDiagnosis.trim()
+                      ? "Admission diagnosis is required"
+                      : undefined
+                  }
+                >
+                  <TextInput
+                    name="ipdDiagnosis"
+                    required
+                    value={ipdDiagnosis}
+                    onChange={(e) => setIpdDiagnosis(e.target.value)}
+                    placeholder="Provisional or primary diagnosis"
+                  />
+                </Field>
+
+                <Field label="Clinical Admission Notes" className="full">
+                  <TextArea
+                    name="ipdClinicalNotes"
+                    rows={2}
+                    value={ipdClinicalNotes}
+                    onChange={(e) => setIpdClinicalNotes(e.target.value)}
+                    placeholder="Monitoring instructions, initial inpatient plan, or nursing notes"
+                  />
+                </Field>
+              </div>
+            </FormSection>
+          )}
+
           <div className="patient-form-bottom-actions">
-            <Button
-              type="submit"
-              variant="primary"
-              value="profile"
-              disabled={isSaving}
-              loading={isSaving}
-            >
-              {editing ? "Save changes" : "Save patient"}
-            </Button>
-            <Button
-              type="submit"
-              value="consultation"
-              icon={Stethoscope}
-              title="Save & start consultation (Ctrl+Shift+C)"
-              disabled={isSaving}
-              loading={isSaving}
-            >
-              Save & start consultation
-            </Button>
+            {!editing && careType === "IPD" ? (
+              <Button
+                type="submit"
+                variant="primary"
+                icon={BedDouble}
+                value="profile"
+                disabled={isSaving}
+                loading={isSaving}
+                data-testid="admit-ipd-bottom-btn"
+              >
+                Admit to IPD
+              </Button>
+            ) : (
+              <>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  value="profile"
+                  disabled={isSaving}
+                  loading={isSaving}
+                >
+                  {editing ? "Save changes" : "Save patient"}
+                </Button>
+                <Button
+                  type="submit"
+                  value="consultation"
+                  icon={Stethoscope}
+                  title="Save & start consultation (Ctrl+Shift+C)"
+                  disabled={isSaving}
+                  loading={isSaving}
+                >
+                  Save & start consultation
+                </Button>
+              </>
+            )}
           </div>
         </div>
       </form>

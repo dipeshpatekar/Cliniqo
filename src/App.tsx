@@ -31,6 +31,7 @@ import type {
   BillData,
   BillItem,
   BillLayoutPreferences,
+  IpdAdmissionInput,
   PatientFormFieldPreferences,
   PrescriptionRevisionData,
   Medicine,
@@ -84,6 +85,12 @@ const PatientForm = lazy(() =>
     default: m.PatientForm,
   })),
 )
+const DischargePage = lazy(
+  () => import("./components/patients/DischargePage"),
+)
+const DischargePreview = lazy(
+  () => import("./components/patients/DischargePreview"),
+)
 const Consultation = lazy(() => import("./components/consultation/Consultation"))
 const BillForm = lazy(() => import("./components/billing/BillForm"))
 const SettingsPage = lazy(() => import("./components/settings/SettingsPage"))
@@ -104,6 +111,12 @@ import {
   getNextPatientCode,
   saveLocalPatient,
   deleteLocalPatient,
+  registerIpdPatient,
+  admitPatientToIpd,
+  getIpdDischargeCard,
+  getBrowserPatientIpdSummary,
+  loadBrowserPatientsStore,
+  saveBrowserPatientsStore,
   getLocalFormulary,
   saveLocalFormularyItem,
   getSyncStatus,
@@ -126,6 +139,8 @@ import {
   setConsultationActiveState,
   type DesktopSessionContext,
   type LocalInvoiceRecord,
+  type LocalIpdAdmissionRecord,
+  type LocalIpdDischargeRecord,
   type LocalPrescriptionRecord,
   PatientSaveError,
   type LocalConsultationRecord,
@@ -141,6 +156,7 @@ import {
   reconstructHistoricalPrescription,
   computePrescriptionPreviewState,
   executePrescriptionRevision,
+  doesRecordBelongToPatient,
   type PrescriptionPreviewReturnPage,
   type BillPreviewReturnPage,
   type ViewingHistoricalPrescriptionState,
@@ -252,6 +268,135 @@ const SAMPLE_PREVIEW_BILL: BillData = {
   ],
 }
 
+const SAMPLE_PREVIEW_DISCHARGE_PATIENT: Patient = {
+  id: "sample-discharge-patient",
+  displayId: "SAMPLE 0001",
+  patientCode: "SAMPLE 0001",
+  uhid: "SAM2026000001",
+  name: "Sample Patient",
+  initials: "SP",
+  age: 42,
+  gender: "Male",
+  phone: "+91 98201 11223",
+  lastVisit: "30/11/2026",
+  address: "B-402, Neelkanth Residency, Dadar West, Mumbai - 400028",
+  allergies: [],
+  conditions: ["Type 2 Diabetes Mellitus (Controlled)"],
+}
+
+const SAMPLE_PREVIEW_DISCHARGE_ADMISSION: LocalIpdAdmissionRecord = {
+  id: "sample-discharge-admission",
+  clinic_id: "sample-clinic",
+  patient_id: "sample-discharge-patient",
+  uhid: "SAM2026000001",
+  admission_number: "202600001",
+  admission_date: "2026-11-28T10:15",
+  status: "DISCHARGED",
+  discharged_at: "2026-11-30T16:30",
+  admission_reason: "High-grade fever with productive cough and breathlessness",
+  diagnosis: "Community-Acquired Pneumonia (Right Lower Lobe)",
+  attending_doctor_name: "Sample Consultant",
+  department: "General Medicine",
+  ward: "General Ward",
+  room: "204",
+  bed: "B-02",
+  has_discharge_card: true,
+  sync_status: "SYNCED",
+  local_version: 1,
+  created_at: "2026-11-28T10:15:00.000Z",
+  updated_at: "2026-11-30T16:30:00.000Z",
+}
+
+const SAMPLE_PREVIEW_DISCHARGE_RECORD: LocalIpdDischargeRecord = {
+  id: "sample-discharge-record",
+  clinic_id: "sample-clinic",
+  patient_id: "sample-discharge-patient",
+  admission_id: "sample-discharge-admission",
+  uhid: "SAM2026000001",
+  admission_number: "202600001",
+  discharge_number: "DSC-2026-0104",
+  admission_date: "2026-11-28T10:15",
+  discharge_date: "2026-11-30T16:30",
+  attending_doctor_name: "Sample Consultant",
+  department: "General Medicine",
+  ward: "General Ward",
+  room: "204",
+  bed: "B-02",
+  consultant_name: "Sample Consultant",
+  rmo_name: "Doctor",
+  nature_of_discharge: "Discharged",
+  condition_at_discharge: "Improved",
+  final_diagnosis: "Community-Acquired Pneumonia (Right Lower Lobe)",
+  treatment_summary:
+    "Inj. Ceftriaxone 1g IV BD x 3 days; Neb. Duolin + Budecort TDS; Tab. Paracetamol 650mg SOS",
+  procedures: [],
+  discharge_medicines: [],
+  chief_complaints: [
+    "High-grade fever with chills for 4 days",
+    "Productive cough with yellowish expectoration",
+    "Mild breathlessness on exertion",
+  ],
+  general_examination_findings:
+    "Conscious, well oriented to time, place, and person. Afebrile at discharge. No pallor, icterus, cyanosis, clubbing, or pedal edema.",
+  vitals: {
+    systolic: "120",
+    diastolic: "78",
+    heart_rate: "78",
+    spo2: "98",
+    temperature: "98.4",
+    height: "170",
+    weight: "68",
+  },
+  systemic_cvs: "S1 S2 heard, no murmur",
+  systemic_cns: "Conscious, well oriented, no focal neurological deficit",
+  systemic_rs: "B/L air entry equal, scattered crepitations resolved",
+  systemic_pa: "Soft, non-tender, no organomegaly",
+  radiological_investigations: [
+    {
+      date: "2026-11-28",
+      name: "Chest X-Ray PA View",
+      findings: "",
+    },
+    {
+      date: "2026-11-29",
+      name: "USG Thorax (Screening)",
+      findings: "",
+    },
+  ],
+  pathological_investigations: [
+    {
+      date: "2026-11-28",
+      name: "CBC, CRP, ESR, Serum Electrolytes",
+      findings: "",
+    },
+    {
+      date: "2026-11-29",
+      name: "Renal Function Test & Liver Function Test",
+      findings: "",
+    },
+  ],
+  treatment_plan_medical:
+    "IV empirical broad-spectrum antibiotics followed by oral step-down therapy, bronchodilator nebulisation, and adequate hydration.",
+  treatment_plan_other:
+    "Chest physiotherapy, incentive spirometry, and SpO2 monitoring.",
+  course_of_hospital:
+    "Patient was admitted with high-grade fever, cough, and mild breathlessness. Initial evaluation revealed right lower lobe consolidation. Managed with IV Ceftriaxone, nebulisation, antipyretics, and supportive care. Fever subsided within 48 hours, inflammatory markers trended down, and oxygen saturation remained stable on room air. Patient is hemodynamically stable and fit for discharge.",
+  discharge_medicines_text:
+    "Tab. Cefuroxime 500mg BD x 5 days (After food)\nTab. Montelukast + Levocetirizine OD HS x 7 days\nSyp. Ambroxol 10ml TDS x 5 days",
+  diet_instructions: "Soft nutritious diet with adequate oral hydration.",
+  activity_restrictions:
+    "Avoid cold exposure, dust, and strenuous physical exertion for 5 days.",
+  follow_up_date: "2026-12-07",
+  follow_up_recommendations:
+    "Review in General Medicine OPD at 10:30 AM with repeat Chest X-Ray.",
+  discharge_instructions:
+    "Complete the prescribed antibiotic course and continue incentive spirometry.",
+  sync_status: "SYNCED",
+  created_at: "2026-11-30T16:30:00.000Z",
+  updated_at: "2026-11-30T16:30:00.000Z",
+  local_version: 1,
+}
+
 export default function App({
   initialPage = "login",
   initialDesktopSession = null,
@@ -303,30 +448,58 @@ export default function App({
     useState<UpdateCompletionStatus | null>(null)
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(true)
-  const [patientRecords, setPatientRecords] = useState<Patient[]>(() =>
-    isTauriDesktop() ? [] : initialPatients,
-  )
-  const [selectedPatient, setSelectedPatient] = useState<Patient>(
-    () =>
-      initialSelectedPatient ||
-      (isTauriDesktop()
-        ? {
-            id: "PT-INIT",
-            name: "No patient selected",
-            initials: "--",
-            age: 0,
-            gender: "Other",
-            phone: "",
-            lastVisit: "No visits yet",
-            allergies: [],
-            conditions: [],
-          }
-        : initialPatients[0]),
-  )
+  const [patientRecords, setPatientRecords] = useState<Patient[]>(() => {
+    if (isTauriDesktop()) return []
+    return loadBrowserPatientsStore(
+      initialDesktopSession?.clinic_id || "default",
+      initialPatients,
+    )
+  })
+  const [selectedPatient, setSelectedPatient] = useState<Patient>(() => {
+    if (initialSelectedPatient) return initialSelectedPatient
+    if (isTauriDesktop()) {
+      return {
+        id: "PT-INIT",
+        name: "No patient selected",
+        initials: "--",
+        age: 0,
+        gender: "Other",
+        phone: "",
+        lastVisit: "No visits yet",
+        allergies: [],
+        conditions: [],
+      }
+    }
+    const hydrated = loadBrowserPatientsStore(
+      initialDesktopSession?.clinic_id || "default",
+      initialPatients,
+    )
+    return hydrated[0] || initialPatients[0]
+  })
   const [editingPatient, setEditingPatient] = useState<Patient | null>(null)
+  const [dischargeTargetAdmission, setDischargeTargetAdmission] =
+    useState<LocalIpdAdmissionRecord | null>(null)
+  const [activeDischargeRecord, setActiveDischargeRecord] =
+    useState<LocalIpdDischargeRecord | null>(null)
+  const [isDischargeNewlyFinalized, setIsDischargeNewlyFinalized] =
+    useState(false)
+  const [isDischargeDraftPreview, setIsDischargeDraftPreview] =
+    useState(false)
+  const [autoPrintDischarge, setAutoPrintDischarge] = useState(false)
+  const [dischargePreviewReturnPage, setDischargePreviewReturnPage] = useState<
+    "patient-profile" | "discharge" | "settings"
+  >("patient-profile")
   const [newPatientFormKey, setNewPatientFormKey] = useState(0)
   const [patientSaveFeedback, setPatientSaveFeedback] =
     useState<"added" | "updated" | null>(null)
+
+  useEffect(() => {
+    if (!patientSaveFeedback) return
+    const timer = window.setTimeout(() => {
+      setPatientSaveFeedback(null)
+    }, 3100)
+    return () => window.clearTimeout(timer)
+  }, [patientSaveFeedback])
   const [settingsKey, setSettingsKey] = useState(0)
   const [settingsInitialTab, setSettingsInitialTab] = useState("Doctor profile")
   const [activeDraftConsultationId, setActiveDraftConsultationId] =
@@ -370,6 +543,34 @@ export default function App({
     activeConsultationPrescriptionRecord,
     setActiveConsultationPrescriptionRecord,
   ] = useState<LocalPrescriptionRecord | null>(null)
+  useEffect(() => {
+    if (
+      activeConsultationPrescriptionRecord &&
+      !doesRecordBelongToPatient(
+        activeConsultationPrescriptionRecord.patient_id,
+        selectedPatient,
+      )
+    ) {
+      setActiveConsultationPrescriptionRecord(null)
+      setCommittedFinalizedPreview(null)
+      setActiveDraftConsultationId(null)
+    }
+    if (
+      viewingHistoricalPrescription &&
+      !doesRecordBelongToPatient(
+        viewingHistoricalPrescription.record.patient_id,
+        selectedPatient,
+      )
+    ) {
+      setViewingHistoricalPrescription(null)
+    }
+  }, [
+    selectedPatient?.id,
+    selectedPatient?.displayId,
+    selectedPatient?.patientCode,
+    activeConsultationPrescriptionRecord,
+    viewingHistoricalPrescription,
+  ])
   const [billPreviewReturnPage, setBillPreviewReturnPage] =
     useState<"bill-form" | "settings" | "patient-profile">(
       initialBillPreviewReturnPage,
@@ -1318,6 +1519,29 @@ export default function App({
         setViewingHistoricalPrescription(null)
       }
     }
+    if (next === "consultation") {
+      if (
+        !selectedPatient ||
+        !selectedPatient.id ||
+        selectedPatient.id === "PT-INIT"
+      ) {
+        setActiveConsultationPrescriptionRecord(null)
+        setActiveDraftConsultationId(null)
+        setCommittedFinalizedPreview(null)
+        setViewingHistoricalPrescription(null)
+      } else if (
+        activeConsultationPrescriptionRecord &&
+        !doesRecordBelongToPatient(
+          activeConsultationPrescriptionRecord.patient_id,
+          selectedPatient,
+        )
+      ) {
+        setActiveConsultationPrescriptionRecord(null)
+        setActiveDraftConsultationId(null)
+        setCommittedFinalizedPreview(null)
+        setViewingHistoricalPrescription(null)
+      }
+    }
     if (next !== "preview") {
       hasFinalizedActiveConsultationRef.current = false
       setCommittedFinalizedPreview(null)
@@ -1367,7 +1591,18 @@ export default function App({
       setEditingPatient(null)
       setNewPatientFormKey((k) => k + 1)
     }
-    if (next === "settings" && page !== "preview" && page !== "bill-preview") {
+    if (next === "discharge-preview" && page === "settings") {
+      setDischargePreviewReturnPage("settings")
+      setIsDischargeNewlyFinalized(false)
+      setIsDischargeDraftPreview(false)
+      setSettingsInitialTab("Discharge Card")
+    }
+    if (
+      next === "settings" &&
+      page !== "preview" &&
+      page !== "bill-preview" &&
+      page !== "discharge-preview"
+    ) {
       setSettingsInitialTab("Doctor profile")
     }
     setPage(next)
@@ -1400,6 +1635,11 @@ export default function App({
       conditions: [],
     })
     setConsultationData(createEmptyConsultationData())
+    setActiveDraftConsultationId(null)
+    setViewingHistoricalPrescription(null)
+    setCommittedFinalizedPreview(null)
+    setActiveConsultationPrescriptionRecord(null)
+    hasFinalizedActiveConsultationRef.current = false
     setVitals({
       systolic: "",
       diastolic: "",
@@ -1416,11 +1656,48 @@ export default function App({
     setConsultationActiveState(page === "consultation").catch(() => {})
   }, [page])
 
+  useEffect(() => {
+    if (isTauriDesktop()) return
+    saveBrowserPatientsStore(
+      desktopSession?.clinic_id || "default",
+      patientRecords,
+    )
+  }, [patientRecords, desktopSession?.clinic_id])
+
   const openPatient = (patient: Patient) => {
-    setSelectedPatient(patient)
+    let resolvedPatient = patient
+    if (!isTauriDesktop()) {
+      const summary = getBrowserPatientIpdSummary(
+        desktopSession?.clinic_id || "default",
+        patient.id,
+      )
+      if (summary.uhid || summary.ipdStatus || summary.activeAdmissionId) {
+        resolvedPatient = {
+          ...patient,
+          uhid: summary.uhid || patient.uhid,
+          ipdStatus: summary.ipdStatus || patient.ipdStatus,
+          activeAdmissionId: summary.activeAdmissionId,
+        }
+      }
+    }
+    setSelectedPatient(resolvedPatient)
+    if (isTauriDesktop() && desktopSession?.clinic_id) {
+      getLocalPatientById(desktopSession.clinic_id, patient.id)
+        .then((fresh) => {
+          if (fresh) {
+            const mapped = mapLocalRecordToPatient(fresh)
+            setSelectedPatient((curr) => (curr.id === patient.id ? mapped : curr))
+          }
+        })
+        .catch(() => {})
+    }
     setPatientSaveFeedback(null)
     setActiveDraftConsultationId(null)
     setConsultationData(createEmptyConsultationData())
+    setViewingHistoricalPrescription(null)
+    setCommittedFinalizedPreview(null)
+    setActiveConsultationPrescriptionRecord(null)
+    hasFinalizedActiveConsultationRef.current = false
     setVitals({
       systolic: "",
       diastolic: "",
@@ -1430,11 +1707,165 @@ export default function App({
       height: "",
       weight: "",
     })
-    setViewingHistoricalPrescription(null)
-    setCommittedFinalizedPreview(null)
-    setActiveConsultationPrescriptionRecord(null)
+    setDischargeTargetAdmission(null)
+    setActiveDischargeRecord(null)
+    setIsDischargeNewlyFinalized(false)
+    setIsDischargeDraftPreview(false)
     setPatientProfileTab("Overview")
     go("patient-profile")
+  }
+
+  const syncPatientIpdState = async (
+    patientId: string,
+    latestAdmission?: LocalIpdAdmissionRecord,
+  ) => {
+    setPatientsRefreshTrigger((v) => v + 1)
+    if (latestAdmission) {
+      setDischargeTargetAdmission((curr) =>
+        curr &&
+        curr.id === latestAdmission.id &&
+        curr.patient_id === patientId
+          ? latestAdmission
+          : curr,
+      )
+    }
+    const applyIpdUpdate = (p: Patient): Patient => {
+      if (p.id !== patientId) return p
+      if (latestAdmission) {
+        return {
+          ...p,
+          uhid: latestAdmission.uhid,
+          ipdStatus: latestAdmission.status,
+          activeAdmissionId:
+            latestAdmission.status === "ADMITTED" ||
+            latestAdmission.status === "UNDER_TREATMENT"
+              ? latestAdmission.id
+              : undefined,
+        }
+      }
+      return {
+        ...p,
+        ipdStatus: "DISCHARGED",
+        activeAdmissionId: undefined,
+      }
+    }
+    if (isTauriDesktop() && desktopSession?.clinic_id) {
+      try {
+        const fresh = await getLocalPatientById(
+          desktopSession.clinic_id,
+          patientId,
+        )
+        if (fresh) {
+          const mapped = mapLocalRecordToPatient(fresh)
+          setSelectedPatient(mapped)
+          setPatientRecords((recs) =>
+            recs.map((r) => (r.id === patientId ? mapped : r)),
+          )
+          return
+        }
+      } catch {}
+    }
+    setSelectedPatient((prev) => applyIpdUpdate(prev))
+    setPatientRecords((recs) => recs.map(applyIpdUpdate))
+  }
+
+  const syncClinicalLibraryFromMedicines = (
+    medicines: Array<{
+      name?: string
+      formulation?: string
+      strength?: string
+      dose?: string
+      frequency?: string
+      duration?: string
+      food?: string
+    }>,
+  ) => {
+    let currentLib = clinicalLibrary
+    const clinicId = desktopSession?.clinic_id
+    for (const m of medicines) {
+      if (m.name?.trim()) {
+        currentLib = addClinicalLibraryItem(
+          currentLib,
+          "Medicines",
+          m.name.trim(),
+          clinicId,
+        )
+      }
+      if (m.formulation?.trim()) {
+        currentLib = addClinicalLibraryItem(
+          currentLib,
+          "Formulations",
+          m.formulation.trim(),
+          clinicId,
+        )
+      }
+      if (m.strength?.trim()) {
+        currentLib = addClinicalLibraryItem(
+          currentLib,
+          "Strengths",
+          m.strength.trim(),
+          clinicId,
+        )
+      }
+      if (m.dose?.trim()) {
+        currentLib = addClinicalLibraryItem(
+          currentLib,
+          "Doses",
+          m.dose.trim(),
+          clinicId,
+        )
+      }
+      if (m.frequency?.trim()) {
+        currentLib = addClinicalLibraryItem(
+          currentLib,
+          "Frequencies",
+          m.frequency.trim(),
+          clinicId,
+        )
+      }
+      if (m.duration?.trim()) {
+        currentLib = addClinicalLibraryItem(
+          currentLib,
+          "Durations",
+          m.duration.trim(),
+          clinicId,
+        )
+      }
+      if (m.food?.trim()) {
+        currentLib = addClinicalLibraryItem(
+          currentLib,
+          "FoodInstructions",
+          m.food.trim(),
+          clinicId,
+        )
+      }
+    }
+    setClinicalLibrary(currentLib)
+  }
+
+  const openDischargePage = (admission: LocalIpdAdmissionRecord) => {
+    setDischargeTargetAdmission(admission)
+    setActiveDischargeRecord(null)
+    setIsDischargeNewlyFinalized(false)
+    setIsDischargeDraftPreview(false)
+    go("discharge")
+  }
+
+  const openDischargePreview = async (admission: LocalIpdAdmissionRecord) => {
+    setDischargeTargetAdmission(admission)
+    setIsDischargeNewlyFinalized(false)
+    setIsDischargeDraftPreview(false)
+    setDischargePreviewReturnPage("patient-profile")
+    try {
+      const card = await getIpdDischargeCard(
+        desktopSession?.clinic_id || "default",
+        admission.id,
+      )
+      setActiveDischargeRecord(card)
+    } catch {
+      setActiveDischargeRecord(null)
+    }
+    go("discharge-preview")
   }
 
   const startConsultation = async (patient: Patient) => {
@@ -1657,6 +2088,16 @@ export default function App({
     if (!targetRecord) {
       throw new Error("No active prescription selected.")
     }
+    if (
+      selectedPatient &&
+      selectedPatient.id &&
+      selectedPatient.id !== "PT-INIT" &&
+      !doesRecordBelongToPatient(targetRecord.patient_id, selectedPatient)
+    ) {
+      throw new Error(
+        `Ownership mismatch: Prescription '${targetRecord.id}' belongs to a different patient.`,
+      )
+    }
     if (!isTauriDesktop() || !desktopSession?.clinic_id) {
       throw new Error(
         "Active clinic session is required to revise prescriptions.",
@@ -1835,10 +2276,26 @@ export default function App({
       }
     }
 
+    if (
+      selectedPatient &&
+      selectedPatient.id &&
+      selectedPatient.id !== "PT-INIT" &&
+      !doesRecordBelongToPatient(targetRecord.patient_id, selectedPatient)
+    ) {
+      throw new Error(
+        `Ownership mismatch: Prescription '${targetRecord.id}' belongs to a different patient.`,
+      )
+    }
     const newRecord = await executePrescriptionRevision({
       currentRecord: targetRecord,
       clinicId: desktopSession.clinic_id,
-      patientId: selectedPatient?.id || targetRecord.patient_id,
+      patientId: targetRecord.patient_id || selectedPatient.id,
+      expectedPatientId: targetRecord.patient_id,
+      expectedPatientIds: [
+        selectedPatient?.id,
+        selectedPatient?.displayId,
+        selectedPatient?.patientCode,
+      ].filter((v): v is string => typeof v === "string" && v.length > 0),
       medicines,
       reasonForRevision: effectiveReason,
       newConsultationSnapshot,
@@ -1873,6 +2330,16 @@ export default function App({
     const targetRecord = activeConsultationPrescriptionRecord
     if (!targetRecord) {
       throw new Error("No active prescription selected.")
+    }
+    if (
+      selectedPatient &&
+      selectedPatient.id &&
+      selectedPatient.id !== "PT-INIT" &&
+      !doesRecordBelongToPatient(targetRecord.patient_id, selectedPatient)
+    ) {
+      throw new Error(
+        `Ownership mismatch: Prescription '${targetRecord.id}' belongs to a different patient.`,
+      )
     }
 
     const isFullData = !Array.isArray(medicinesOrData)
@@ -1919,7 +2386,7 @@ export default function App({
 
         const updatedRes = await finalizeConsultationWithPrescription({
           clinic_id: desktopSession.clinic_id,
-          patient_id: selectedPatient?.id || targetRecord.patient_id,
+          patient_id: targetRecord.patient_id || selectedPatient.id,
           draft_consultation_id: targetRecord.consultation_id,
           consultation_date: combinedConsultationDate,
           chief_complaint: medicinesOrData.chiefComplaint,
@@ -1961,6 +2428,8 @@ export default function App({
           clinic_id: desktopSession.clinic_id,
           prescription_id: targetRecord.id,
           items_json: JSON.stringify(medicines),
+          patient_id: targetRecord.patient_id,
+          consultation_id: targetRecord.consultation_id,
         })
         setCommittedFinalizedPreview({
           record: committedRecord,
@@ -2228,6 +2697,7 @@ export default function App({
     startConsultation = false,
     clientMutationId?: string,
     navigateAfterSave = true,
+    ipdAdmission?: IpdAdmissionInput,
   ): Promise<Patient | null> => {
     if (isSavingPatientRef.current) return null
     isSavingPatientRef.current = true
@@ -2306,50 +2776,114 @@ export default function App({
           ageMonths: patient.ageMonths !== undefined ? patient.ageMonths : 0,
         }
 
-        const saveRes = await saveLocalPatient({
-          id: wasEditing ? targetId : null,
-          clinic_id: desktopSession.clinic_id,
-          patient_code: publicCode,
-          name: effectivePatient.name,
-          phone: effectivePatient.phone,
-          gender: effectivePatient.gender,
-          date_of_birth: effectivePatient.dateOfBirth || null,
-          age: effectivePatient.age,
-          allergies: effectivePatient.allergies,
-          conditions: effectivePatient.conditions,
-          sensitive_notes: JSON.stringify(notesObj),
-          client_mutation_id: clientMutationId || null,
-        })
-
-        if (saveRes) {
-          const canonicalId = saveRes.id
-          const canonicalCode = saveRes.patient_code
+        if (ipdAdmission && !wasEditing) {
+          const regIpdRes = await registerIpdPatient({
+            id: null,
+            clinic_id: desktopSession.clinic_id,
+            patient_code: publicCode,
+            name: effectivePatient.name,
+            phone: effectivePatient.phone,
+            gender: effectivePatient.gender,
+            date_of_birth: effectivePatient.dateOfBirth || null,
+            age: effectivePatient.age,
+            allergies: effectivePatient.allergies,
+            conditions: effectivePatient.conditions,
+            sensitive_notes: JSON.stringify(notesObj),
+            client_mutation_id: clientMutationId || null,
+            admission_date: ipdAdmission.admissionDate,
+            admission_reason: ipdAdmission.admissionReason,
+            diagnosis: ipdAdmission.diagnosis,
+            attending_doctor_id: ipdAdmission.attendingDoctorId || null,
+            attending_doctor_name: ipdAdmission.attendingDoctorName,
+            attending_doctor_qualification:
+              ipdAdmission.attendingDoctorQualification || null,
+            attending_doctor_registration:
+              ipdAdmission.attendingDoctorRegistration || null,
+            department: ipdAdmission.department,
+            ward: ipdAdmission.ward,
+            room: ipdAdmission.room,
+            bed: ipdAdmission.bed,
+            clinical_notes: ipdAdmission.clinicalNotes || null,
+          })
           effectivePatient = {
-            ...patient,
-            id: wasEditing ? (targetId || patient.id) : canonicalId,
-            displayId: canonicalCode,
-            patientCode: canonicalCode,
-            ageMonths: patient.ageMonths !== undefined ? patient.ageMonths : 0,
+            ...mapLocalRecordToPatient(regIpdRes.patient),
+            uhid: regIpdRes.admission.uhid,
+            ipdStatus: regIpdRes.admission.status,
+            activeAdmissionId: regIpdRes.admission.id,
           }
-          try {
-            const hydratedRecord =
-              saveRes.patient ??
-              (await getLocalPatientById(desktopSession.clinic_id, canonicalId))
-            if (hydratedRecord) {
-              effectivePatient = mapLocalRecordToPatient(hydratedRecord)
-            }
-          } catch {}
           setPatientsRefreshTrigger((v) => v + 1)
         } else {
-          throw new PatientSaveError({
-            category: "UNKNOWN_SAVE_FAILURE",
-            stage: "save_local_patient",
-            command: "save_local_patient",
-            message: wasEditing
-              ? "Desktop bridge returned empty result for patient update."
-              : "Desktop bridge returned empty result for patient save.",
-            retryable: true,
+          const saveRes = await saveLocalPatient({
+            id: wasEditing ? targetId : null,
+            clinic_id: desktopSession.clinic_id,
+            patient_code: publicCode,
+            name: effectivePatient.name,
+            phone: effectivePatient.phone,
+            gender: effectivePatient.gender,
+            date_of_birth: effectivePatient.dateOfBirth || null,
+            age: effectivePatient.age,
+            allergies: effectivePatient.allergies,
+            conditions: effectivePatient.conditions,
+            sensitive_notes: JSON.stringify(notesObj),
+            client_mutation_id: clientMutationId || null,
           })
+
+          if (saveRes) {
+            const canonicalId = saveRes.id
+            const canonicalCode = saveRes.patient_code
+            effectivePatient = {
+              ...patient,
+              id: wasEditing ? (targetId || patient.id) : canonicalId,
+              displayId: canonicalCode,
+              patientCode: canonicalCode,
+              ageMonths: patient.ageMonths !== undefined ? patient.ageMonths : 0,
+            }
+            try {
+              const hydratedRecord =
+                saveRes.patient ??
+                (await getLocalPatientById(desktopSession.clinic_id, canonicalId))
+              if (hydratedRecord) {
+                effectivePatient = mapLocalRecordToPatient(hydratedRecord)
+              }
+            } catch {}
+            if (ipdAdmission && !editingPatient) {
+              const adm = await admitPatientToIpd({
+                clinic_id: desktopSession.clinic_id,
+                patient_id: effectivePatient.id,
+                admission_date: ipdAdmission.admissionDate,
+                admission_reason: ipdAdmission.admissionReason,
+                diagnosis: ipdAdmission.diagnosis,
+                attending_doctor_id: ipdAdmission.attendingDoctorId || null,
+                attending_doctor_name: ipdAdmission.attendingDoctorName,
+                attending_doctor_qualification:
+                  ipdAdmission.attendingDoctorQualification || null,
+                attending_doctor_registration:
+                  ipdAdmission.attendingDoctorRegistration || null,
+                department: ipdAdmission.department,
+                ward: ipdAdmission.ward,
+                room: ipdAdmission.room,
+                bed: ipdAdmission.bed,
+                clinical_notes: ipdAdmission.clinicalNotes || null,
+              })
+              effectivePatient = {
+                ...effectivePatient,
+                uhid: adm.uhid,
+                ipdStatus: adm.status,
+                activeAdmissionId: adm.id,
+              }
+            }
+            setPatientsRefreshTrigger((v) => v + 1)
+          } else {
+            throw new PatientSaveError({
+              category: "UNKNOWN_SAVE_FAILURE",
+              stage: "save_local_patient",
+              command: "save_local_patient",
+              message: wasEditing
+                ? "Desktop bridge returned empty result for patient update."
+                : "Desktop bridge returned empty result for patient save.",
+              retryable: true,
+            })
+          }
         }
       }
 
@@ -2376,6 +2910,35 @@ export default function App({
             : patient.lastVisit && patient.lastVisit !== "No visits yet"
               ? patient.lastVisit
               : regTime,
+      }
+
+      if (!isTauriDesktop() && ipdAdmission && !editingPatient) {
+        const clinicId = desktopSession?.clinic_id || "default"
+        const adm = await admitPatientToIpd({
+          clinic_id: clinicId,
+          patient_id: effectivePatient.id,
+          admission_date: ipdAdmission.admissionDate,
+          admission_reason: ipdAdmission.admissionReason,
+          diagnosis: ipdAdmission.diagnosis,
+          attending_doctor_id: ipdAdmission.attendingDoctorId || null,
+          attending_doctor_name: ipdAdmission.attendingDoctorName,
+          attending_doctor_qualification:
+            ipdAdmission.attendingDoctorQualification || null,
+          attending_doctor_registration:
+            ipdAdmission.attendingDoctorRegistration || null,
+          department: ipdAdmission.department,
+          ward: ipdAdmission.ward,
+          room: ipdAdmission.room,
+          bed: ipdAdmission.bed,
+          clinical_notes: ipdAdmission.clinicalNotes || null,
+        })
+        effectivePatient = {
+          ...effectivePatient,
+          uhid: adm.uhid,
+          ipdStatus: adm.status,
+          activeAdmissionId: adm.id,
+        }
+        setPatientsRefreshTrigger((v) => v + 1)
       }
 
       setPatientRecords((records) => [
@@ -2415,7 +2978,20 @@ export default function App({
       if (navigateAfterSave) {
         setEditingPatient(null)
         if (startConsultation) {
-          setConsultationData(createEmptyConsultationData())
+          hasFinalizedActiveConsultationRef.current = false
+          setActiveDraftConsultationId(null)
+          setViewingHistoricalPrescription(null)
+          setCommittedFinalizedPreview(null)
+          setActiveConsultationPrescriptionRecord(null)
+          try {
+            window.localStorage.removeItem(
+              `cliniqo_draft_consultation_${desktopSession?.clinic_id || "default"}_${effectivePatient.id}`,
+            )
+          } catch {}
+          const emptyData = createEmptyConsultationData()
+          emptyData.conditions = effectivePatient.conditions || []
+          emptyData.allergies = effectivePatient.allergies || []
+          setConsultationData(emptyData)
           setVitals({
             systolic: "",
             diastolic: "",
@@ -2614,7 +3190,16 @@ export default function App({
               go("patients")
               break
             case 3:
-              go("consultation")
+              if (
+                selectedPatient &&
+                selectedPatient.id &&
+                selectedPatient.id !== "PT-INIT" &&
+                page !== "consultation"
+              ) {
+                void startConsultation(selectedPatient)
+              } else {
+                go("consultation")
+              }
               break
             case 4:
               go("bill-form")
@@ -2976,6 +3561,9 @@ export default function App({
         onResumeConsultation={resumeConsultation}
         onViewPrescription={viewHistoricalPrescription}
         onEditPatient={editPatient}
+        onOpenDischargePage={openDischargePage}
+        onOpenDischargePreview={openDischargePreview}
+        onPatientIpdChanged={syncPatientIpdState}
         activeTab={patientProfileTab}
         onTabChange={setPatientProfileTab}
         initialPrescriptions={
@@ -2988,9 +3576,109 @@ export default function App({
         }
       />
     )
+  } else if (page === "discharge" && dischargeTargetAdmission) {
+    content = (
+      <DischargePage
+        key={`dsc-edit-${selectedPatient.id}-${dischargeTargetAdmission.id}`}
+        go={go}
+        patient={selectedPatient}
+        admission={dischargeTargetAdmission}
+        clinicId={desktopSession?.clinic_id || "default"}
+        clinicalLibrary={clinicalLibrary}
+        desktopSession={desktopSession}
+        signatureImage={doctorSignatureImage}
+        initialDischarge={activeDischargeRecord}
+        onFinalized={async (discharge, _isEdit, shouldPrint) => {
+          setActiveDischargeRecord(discharge)
+          setIsDischargeNewlyFinalized(true)
+          setIsDischargeDraftPreview(false)
+          setAutoPrintDischarge(Boolean(shouldPrint))
+          setDischargePreviewReturnPage("patient-profile")
+          setDischargeTargetAdmission((curr) =>
+            curr && curr.id === discharge.admission_id
+              ? {
+                  ...curr,
+                  status: "DISCHARGED",
+                  discharged_at: discharge.discharge_date,
+                  has_discharge_card: true,
+                  discharge_card_id: discharge.id,
+                }
+              : curr,
+          )
+          syncClinicalLibraryFromMedicines([
+            ...(discharge.treatment_given_medicines || []),
+            ...(discharge.discharge_medicines || []),
+          ])
+          await syncPatientIpdState(selectedPatient.id)
+          go("discharge-preview")
+        }}
+      />
+    )
+  } else if (
+    page === "discharge-preview" &&
+    (dischargeTargetAdmission || dischargePreviewReturnPage === "settings")
+  ) {
+    const isSampleDischargePreview = dischargePreviewReturnPage === "settings"
+    content = (
+      <DischargePreview
+        key={
+          isSampleDischargePreview
+            ? "dsc-sample-preview"
+            : `dsc-prev-${selectedPatient.id}-${dischargeTargetAdmission!.id}`
+        }
+        go={go}
+        patient={
+          isSampleDischargePreview
+            ? SAMPLE_PREVIEW_DISCHARGE_PATIENT
+            : selectedPatient
+        }
+        admission={
+          isSampleDischargePreview
+            ? SAMPLE_PREVIEW_DISCHARGE_ADMISSION
+            : dischargeTargetAdmission!
+        }
+        dischargeRecord={
+          isSampleDischargePreview
+            ? SAMPLE_PREVIEW_DISCHARGE_RECORD
+            : activeDischargeRecord
+        }
+        clinicId={desktopSession?.clinic_id || "default"}
+        desktopSession={desktopSession}
+        bannerVisible={prescriptionBannerVisible}
+        bannerImage={prescriptionBannerImage}
+        signatureImage={doctorSignatureImage}
+        showClinicLogo={showClinicLogo}
+        showClinicEmail={showClinicEmail}
+        topSpacingMm={prescriptionTopSpacingMm}
+        isNewlyFinalized={
+          isSampleDischargePreview ? false : isDischargeNewlyFinalized
+        }
+        isDraftPreview={
+          isSampleDischargePreview ? false : isDischargeDraftPreview
+        }
+        isSamplePreview={isSampleDischargePreview}
+        autoPrint={isSampleDischargePreview ? false : autoPrintDischarge}
+        onAutoPrintComplete={() => setAutoPrintDischarge(false)}
+        returnPage={dischargePreviewReturnPage}
+        onEditDischarge={() => {
+          setIsDischargeNewlyFinalized(false)
+          go("discharge")
+        }}
+        onAddPatient={openNewPatientForm}
+      />
+    )
   } else if (page === "consultation") {
+    const ownedActivePrescription =
+      activeConsultationPrescriptionRecord &&
+      doesRecordBelongToPatient(
+        activeConsultationPrescriptionRecord.patient_id,
+        selectedPatient,
+      )
+        ? activeConsultationPrescriptionRecord
+        : null
     content = (
       <Consultation
+        key={`consult-${selectedPatient.id}-${activeDraftConsultationId || "new"}`}
         go={go}
         patient={selectedPatient}
         clinicalLibrary={clinicalLibrary}
@@ -3000,7 +3688,7 @@ export default function App({
         onDataChange={setConsultationData}
         onAddMedicine={addMedicineDefinition}
         desktopSession={desktopSession}
-        activePrescriptionRecord={activeConsultationPrescriptionRecord}
+        activePrescriptionRecord={ownedActivePrescription}
         activeDraftConsultationId={activeDraftConsultationId}
         registerNavigationInterceptor={registerNavigationInterceptor}
         onUpdatePatientMedicalInfo={updatePatientMedicalInfo}
@@ -3049,7 +3737,7 @@ export default function App({
               return { ...p, lastVisit: effectiveTime }
             }),
           )
-          if (rxRecord) {
+          if (rxRecord && doesRecordBelongToPatient(rxRecord.patient_id, selectedPatient)) {
             setActiveConsultationPrescriptionRecord(rxRecord)
             if (consultationRecord) {
               const committedReconstructed = reconstructHistoricalPrescription(

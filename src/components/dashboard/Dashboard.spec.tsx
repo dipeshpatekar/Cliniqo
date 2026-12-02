@@ -61,11 +61,13 @@ describe("Dashboard Patient Creation & Real-Time Visibility", () => {
     // Panel title must say "Recent patients" when no consultations exist
     expect(html2).toContain("Recent patients")
 
-    // Newly added patient must be displayed
+    // Newly added patient must be displayed with OPD status (no generic activity text)
     expect(html2).toContain("Priya Nair")
     expect(html2).toContain("PT-002 · 28 yrs")
-    expect(html2).toContain("Newly registered patient")
-    expect(html2).toContain("New Patient")
+    expect(html2).not.toContain("Newly registered patient")
+    expect(html2).not.toContain("New Patient")
+    expect(html2).not.toContain("Recorded visit")
+    expect(html2).toContain(">OPD<")
     expect(html2).toContain("Recently added")
   })
 
@@ -76,6 +78,8 @@ describe("Dashboard Patient Creation & Real-Time Visibility", () => {
 
     expect(html).toContain("No patients or consultations recorded yet.")
     expect(html).toContain("<strong>0</strong>")
+    expect(html).toContain("OPD today")
+    expect(html).not.toContain("Recorded conditions")
   })
 
   it("renders visible global patient search input in top-right header next to Add Patient button", () => {
@@ -102,5 +106,43 @@ describe("Dashboard Patient Creation & Real-Time Visibility", () => {
 
     // Verify the old search icon button is removed
     expect(html).not.toContain('title="Search patients (Ctrl+K)"')
+  })
+
+  it("renders IPD care status once per recent patient row without duplicate text", () => {
+    const dischargedIpdPatient: Patient = {
+      ...initialPatient,
+      id: "PT-IPD-1",
+      displayId: "AAA-0028",
+      name: "tggt gt",
+      initials: "TG",
+      uhid: "HMS-MUM-2026-000003",
+      ipdStatus: "DISCHARGED",
+      lastVisit: "2026-11-29T16:32:00",
+    }
+
+    const admittedIpdPatient: Patient = {
+      ...initialPatient,
+      id: "PT-IPD-2",
+      displayId: "AAA-0029",
+      name: "Active Admitted",
+      initials: "AA",
+      uhid: "HMS-MUM-2026-000004",
+      ipdStatus: "UNDER_TREATMENT",
+      lastVisit: "2026-11-29T17:00:00",
+    }
+
+    const rawHtml = renderToString(
+      <Dashboard
+        go={vi.fn()}
+        patients={[dischargedIpdPatient, admittedIpdPatient]}
+        onOpenPatient={vi.fn()}
+      />,
+    )
+    const html = rawHtml.replace(/<!-- -->/g, "")
+
+    expect(html.match(/IPD · Discharged/g)).toHaveLength(1)
+    expect(html.match(/IPD · Admitted/g)).toHaveLength(1)
+    expect(html).not.toContain("Recorded visit")
+    expect(html).not.toContain("Inpatient admission")
   })
 })

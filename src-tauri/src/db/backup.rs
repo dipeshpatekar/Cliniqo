@@ -20,7 +20,7 @@ type HmacSha256 = Hmac<Sha256>;
 pub const BACKUP_MAGIC_V1: &[u8; 18] = b"CLINIQO_BACKUP_V1\0";
 pub const FLAG_CLINIC_KEY: u8 = 0;
 pub const FLAG_PASSPHRASE: u8 = 1;
-pub const CURRENT_SCHEMA_VERSION: i32 = 15;
+pub const CURRENT_SCHEMA_VERSION: i32 = 22;
 pub const AUTO_BACKUP_PREFIX: &str = "cliniqo_autobackup_";
 pub const MANUAL_BACKUP_PREFIX: &str = "cliniqo_backup_";
 const MIN_FREE_DISK_MARGIN_BYTES: u64 = 5 * 1024 * 1024;
@@ -80,6 +80,10 @@ pub struct BackupManifest {
     pub prescriptions_count: u64,
     pub invoices_count: u64,
     pub outbox_count: u64,
+    #[serde(default)]
+    pub ipd_admissions_count: u64,
+    #[serde(default)]
+    pub ipd_discharges_count: u64,
     pub db_sha256: String,
 }
 
@@ -334,7 +338,16 @@ impl BackupManager {
         let db_sha256 = format!("{:x}", sha256_hasher.finalize());
 
         // 3. Query clinical and sync record counts for the manifest
-        let (patients_count, consultations_count, prescriptions_count, invoices_count, outbox_count, schema_version) = {
+        let (
+            patients_count,
+            consultations_count,
+            prescriptions_count,
+            invoices_count,
+            outbox_count,
+            ipd_admissions_count,
+            ipd_discharges_count,
+            schema_version,
+        ) = {
             let conn = db.get_connection();
             let p_count: i64 = conn
                 .query_row(
@@ -383,6 +396,22 @@ impl BackupManager {
                 )
                 .unwrap_or(0);
 
+            let ipd_adm_count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM local_ipd_admissions WHERE clinic_id = ?",
+                    [clinic_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+
+            let ipd_dis_count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM local_ipd_discharges WHERE clinic_id = ?",
+                    [clinic_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+
             let s_ver: i32 = conn
                 .query_row(
                     "SELECT COALESCE(MAX(version), 13) FROM schema_migrations",
@@ -397,6 +426,8 @@ impl BackupManager {
                 rx_count.max(0) as u64,
                 inv_count.max(0) as u64,
                 ob_count.max(0) as u64,
+                ipd_adm_count.max(0) as u64,
+                ipd_dis_count.max(0) as u64,
                 s_ver,
             )
         };
@@ -414,6 +445,8 @@ impl BackupManager {
             prescriptions_count,
             invoices_count,
             outbox_count,
+            ipd_admissions_count,
+            ipd_discharges_count,
             db_sha256,
         };
 
@@ -1554,6 +1587,8 @@ mod tests {
             prescriptions_count: 0,
             invoices_count: 0,
             outbox_count: 0,
+            ipd_admissions_count: 0,
+            ipd_discharges_count: 0,
             db_sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".to_string(),
         };
         let fm_bytes = serde_json::to_vec(&future_manifest).unwrap();
@@ -1582,5 +1617,218 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir1);
         let _ = fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn test_backup_preserves_ipd_admissions_udi_and_discharge_cards() {
+        use crate::db::operations::DbOperations;
+        use crate::db::schema::{
+            AdmitPatientToIpdArgs, CreateIpdDischargeArgs, IpdDischargeMedicine,
+        };
+
+        let (db1, dir1) = setup_test_db("cliniqo_ipd_bk1");
+        let clinic = "clinic_ipd_backup";
+        let pass = "BackupPass#16";
+
+        let pid = {
+            let mut c = db1.get_connection();
+            let res = DbOperations::insert_patient_ext(
+                &mut c,
+                db1.get_dek(),
+                clinic,
+                "AAA-0001",
+                "IPD Backup Patient",
+                "9890098900",
+                "Male",
+                None,
+                52,
+                &[],
+                &["Hypertension".to_string()],
+                None,
+                None,
+            )
+            .unwrap();
+            let adm = DbOperations::admit_patient_to_ipd(
+                &mut c,
+                db1.get_dek(),
+                AdmitPatientToIpdArgs {
+                    clinic_id: clinic.to_string(),
+                    patient_id: res.id.clone(),
+                    admission_date: "2026-11-29T08:00".to_string(),
+                    admission_reason: "Chest discomfort".to_string(),
+                    diagnosis: "Observation".to_string(),
+                    attending_doctor_id: None,
+                    attending_doctor_name: "Dr. Kulkarni".to_string(),
+                    attending_doctor_qualification: None,
+                    attending_doctor_registration: None,
+                    department: "Cardiology".to_string(),
+                    ward: "Cardiac Ward".to_string(),
+                    room: "102".to_string(),
+                    bed: "C-4".to_string(),
+                    clinical_notes: None,
+                },
+            )
+            .unwrap();
+            DbOperations::discharge_ipd_patient(
+                &mut c,
+                db1.get_dek(),
+                CreateIpdDischargeArgs {
+                    clinic_id: clinic.to_string(),
+                    admission_id: adm.id.clone(),
+                    discharge_date: "2026-11-30T17:00".to_string(),
+                    final_diagnosis: "Non-cardiac chest wall pain".to_string(),
+                    treatment_summary: "ECG normal, serial troponin negative.".to_string(),
+                    procedures: vec!["12-Lead ECG".to_string()],
+                    discharge_medicines: vec![IpdDischargeMedicine {
+                        name: "Pantoprazole".to_string(),
+                        formulation: "Tablet".to_string(),
+                        strength: "40 mg".to_string(),
+                        dose: "1".to_string(),
+                        frequency: "OD".to_string(),
+                        duration: "7 days".to_string(),
+                        food: "Before breakfast".to_string(),
+                        directions: "".to_string(),
+                        ..Default::default()
+                    }],
+                    discharge_instructions: "Follow up in OPD.".to_string(),
+                    follow_up_recommendations: "1 week".to_string(),
+                    attending_doctor_name: None,
+                    attending_doctor_qualification: None,
+                    attending_doctor_registration: None,
+                    condition_at_discharge: Some("Stable".to_string()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            res.id
+        };
+
+        let export = BackupManager::export_backup(&db1, clinic, Some(pass), Some(&dir1.join("ipd.cqbak"))).unwrap();
+        assert_eq!(export.manifest.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(export.manifest.ipd_admissions_count, 1);
+        assert_eq!(export.manifest.ipd_discharges_count, 1);
+
+        let container = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            export.backup_bytes_base64.unwrap(),
+        )
+        .unwrap();
+
+        // Delete patient in live db1, then restore encrypted container into db1 (same DPAPI DEK)
+        {
+            let c_del = db1.get_connection();
+            c_del.execute_batch(
+                "DROP TRIGGER IF EXISTS trg_patients_v22_restrict_delete_with_history;",
+            ).unwrap();
+            c_del.execute(
+                "DELETE FROM local_patients WHERE clinic_id = ?1 AND id = ?2",
+                rusqlite::params![clinic, pid],
+            ).unwrap();
+            assert!(DbOperations::get_patient_by_identifier(&c_del, db1.get_dek(), clinic, &pid).unwrap().is_none());
+        }
+
+        BackupManager::restore_backup(&db1, &container, Some(clinic), Some(pass)).unwrap();
+
+        let c2 = db1.get_connection();
+        let restored_patient = DbOperations::get_patient_by_identifier(&c2, db1.get_dek(), clinic, &pid)
+            .unwrap()
+            .unwrap();
+        assert!(restored_patient.uhid.as_deref().unwrap().starts_with("HMS") && !restored_patient.uhid.as_deref().unwrap().contains('-'));
+        assert_eq!(restored_patient.ipd_status.as_deref(), Some("DISCHARGED"));
+
+        let restored_adms = DbOperations::get_patient_ipd_admissions(&c2, db1.get_dek(), clinic, &pid).unwrap();
+        assert_eq!(restored_adms.len(), 1);
+        assert!(restored_adms[0].has_discharge_card);
+
+        let restored_dis = DbOperations::get_ipd_discharge_by_admission(&c2, db1.get_dek(), clinic, &restored_adms[0].id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored_dis.final_diagnosis, "Non-cardiac chest wall pain");
+        assert_eq!(restored_dis.discharge_medicines.len(), 1);
+
+        let _ = fs::remove_dir_all(&dir1);
+    }
+
+    #[test]
+    fn test_backup_and_restore_preserve_prescription_identities_and_patient_ownership() {
+        use crate::db::operations::DbOperations;
+
+        let (db, dir) = setup_test_db("cliniqo_rx_backup");
+        let clinic = "clinic_rx_backup";
+        let doctor = "doc_rx_backup";
+        let pass = "BackupRxPass!2026";
+
+        let (rx_a_id, rx_a_num, c_a_id, pat_a_id, rx_b_id, rx_b_num, c_b_id, pat_b_id) = {
+            let mut conn = db.get_connection();
+            let dek = db.get_dek();
+            let p_a = DbOperations::insert_patient(
+                &mut conn, &dek, clinic, "AAA-0001", "Patient Alpha", "9811110001",
+                "Male", None, 40, &[], &[], None,
+            ).unwrap();
+            let p_b = DbOperations::insert_patient(
+                &mut conn, &dek, clinic, "AAA-0002", "Ravindra Patil", "9811110002",
+                "Male", None, 42, &[], &[], None,
+            ).unwrap();
+
+            let items = r#"[{"id":1,"name":"Paracetamol","formulation":"Tablet","strength":"650 mg","dose":"1 tab","route":"Oral","frequency":"BD","duration":"5 days"}]"#;
+            let fin_a = DbOperations::finalize_consultation_with_prescription(
+                &mut conn, &dek, clinic, &p_a, doctor, None, "2026-11-29T10:00",
+                "Fever", "Viral pyrexia", None, None, items, None, Some("bak-a-1"),
+            ).unwrap();
+            let fin_b = DbOperations::finalize_consultation_with_prescription(
+                &mut conn, &dek, clinic, &p_b, doctor, None, "2026-11-29T10:05",
+                "Fever", "Viral pyrexia", None, None, items, None, Some("bak-b-1"),
+            ).unwrap();
+
+            (
+                fin_a.prescription.id, fin_a.prescription.prescription_number,
+                fin_a.consultation.id, p_a,
+                fin_b.prescription.id, fin_b.prescription.prescription_number,
+                fin_b.consultation.id, p_b,
+            )
+        };
+
+        assert_ne!(rx_a_id, rx_b_id);
+        assert_ne!(rx_a_num, rx_b_num);
+
+        let export = BackupManager::export_backup(&db, clinic, Some(pass), Some(&dir.join("rx.cqbak"))).unwrap();
+        let container = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            export.backup_bytes_base64.unwrap(),
+        ).unwrap();
+
+        {
+            let c_del = db.get_connection();
+            c_del.execute_batch(
+                "DROP TRIGGER IF EXISTS trg_patients_v22_restrict_delete_with_history;",
+            ).unwrap();
+            c_del.execute(
+                "DELETE FROM local_patients WHERE clinic_id = ?1 AND id = ?2",
+                rusqlite::params![clinic, pat_b_id],
+            ).unwrap();
+        }
+
+        BackupManager::restore_backup(&db, &container, Some(clinic), Some(pass)).unwrap();
+
+        let mut c2 = db.get_connection();
+        let dek2 = db.get_dek();
+        let rxs_a = DbOperations::get_prescriptions(&c2, dek2, clinic, Some(&pat_a_id)).unwrap();
+        let rxs_b = DbOperations::get_prescriptions(&c2, dek2, clinic, Some(&pat_b_id)).unwrap();
+        assert_eq!(rxs_a.len(), 1);
+        assert_eq!(rxs_b.len(), 1);
+        assert_eq!(rxs_a[0].id, rx_a_id);
+        assert_eq!(rxs_a[0].prescription_number, rx_a_num);
+        assert_eq!(rxs_a[0].consultation_id, c_a_id);
+        assert_eq!(rxs_b[0].id, rx_b_id);
+        assert_eq!(rxs_b[0].prescription_number, rx_b_num);
+        assert_eq!(rxs_b[0].consultation_id, c_b_id);
+
+        // Ownership update protection holds after restore
+        let cross_err = DbOperations::update_prescription_checked(
+            &mut c2, dek2, clinic, &rx_a_id, r#"[{"id":1,"name":"Aspirin"}]"#, Some(&pat_b_id), None,
+        );
+        assert!(cross_err.is_err());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -190,6 +190,7 @@ describe("SyncService Patient Gender Normalization & Sync Boundary", () => {
       mockRevisionModel as unknown as Model<PrescriptionRevisionDocument>,
       mockSeqCounterModel as unknown as Model<ClinicSequenceCounterDocument>,
       mockInvoiceModel as unknown as Model<InvoiceDocument>,
+      { findOne: vi.fn().mockResolvedValue(null) } as any,
     )
   })
 

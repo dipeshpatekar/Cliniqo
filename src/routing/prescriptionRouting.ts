@@ -249,14 +249,77 @@ export function computePrescriptionPreviewState(
   return { isSamplePreview, isHistorical }
 }
 
+export function doesRecordBelongToPatient(
+  recordPatientId: string | null | undefined,
+  patient: Pick<Patient, "id" | "displayId" | "patientCode"> | null | undefined,
+): boolean {
+  if (!patient || !patient.id || patient.id === "PT-INIT") return false
+  const recPid = typeof recordPatientId === "string" ? recordPatientId.trim() : ""
+  if (!recPid || recPid === "PT-INIT" || recPid === "—") return false
+  const candidateKeys = new Set(
+    [patient.id, patient.displayId, patient.patientCode]
+      .filter(
+        (k): k is string =>
+          typeof k === "string" &&
+          k.trim().length > 0 &&
+          k.trim() !== "PT-INIT" &&
+          k.trim() !== "—",
+      )
+      .map((k) => k.trim()),
+  )
+  return candidateKeys.has(recPid)
+}
+
+export function generateConsultationUuid(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID()
+  }
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const bytes = new Uint8Array(16)
+    crypto.getRandomValues(bytes)
+    bytes[6] = (bytes[6] & 0x0f) | 0x40
+    bytes[8] = (bytes[8] & 0x3f) | 0x80
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+  }
+  const ts = Date.now().toString(16).padStart(12, "0")
+  const randA = Math.floor(Math.random() * 0xffff)
+    .toString(16)
+    .padStart(4, "0")
+  const randB = Math.floor(Math.random() * 0xffffffff)
+    .toString(16)
+    .padStart(8, "0")
+  return `${ts.slice(0, 8)}-${ts.slice(8, 12)}-4${randA.slice(1)}-8${randA.slice(1)}-${randB}${ts.slice(0, 4)}`
+}
+
+export function allocateNextBrowserRxNumber(clinicId?: string | null): string {
+  const year = new Date().getFullYear()
+  const safeClinic = (clinicId || "default").trim() || "default"
+  const storageKey = `cliniqo_rx_seq_${safeClinic}_${year}`
+  let nextSeq = 1
+  try {
+    const raw = window.localStorage.getItem(storageKey)
+    const parsed = raw ? parseInt(raw, 10) : 0
+    if (Number.isFinite(parsed) && parsed >= 1) {
+      nextSeq = parsed + 1
+    }
+    window.localStorage.setItem(storageKey, String(nextSeq))
+  } catch {
+    nextSeq = Math.floor(Date.now() % 1000000) + 1
+  }
+  return `RX-${year}-${String(nextSeq).padStart(4, "0")}`
+}
+
 /**
  * Executes a prescription revision via the Tauri desktop bridge.
- * Validates active record status, performs SQLite mutation, and retrieves the new revision.
+ * Validates active record status, ownership isolation, performs SQLite mutation, and retrieves the new revision.
  */
 export async function executePrescriptionRevision({
   currentRecord,
   clinicId,
   patientId,
+  expectedPatientIds,
+  expectedPatientId,
   medicines,
   reasonForRevision,
   newConsultationId,
@@ -267,6 +330,8 @@ export async function executePrescriptionRevision({
   currentRecord: LocalPrescriptionRecord
   clinicId: string
   patientId: string
+  expectedPatientIds?: string[]
+  expectedPatientId?: string | null
   medicines: Medicine[]
   reasonForRevision?: string
   newConsultationId?: string | null
@@ -285,6 +350,25 @@ export async function executePrescriptionRevision({
   if (!clinicId) {
     throw new Error("Active clinic session is required to revise prescriptions.")
   }
+  if (currentRecord.clinic_id && currentRecord.clinic_id !== clinicId) {
+    throw new Error(
+      `Ownership mismatch: Prescription '${currentRecord.id}' belongs to a different clinic.`,
+    )
+  }
+  const allowedPatientIds = new Set(
+    [patientId, ...(expectedPatientIds || [])]
+      .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+      .map((v) => v.trim()),
+  )
+  if (
+    currentRecord.patient_id &&
+    allowedPatientIds.size > 0 &&
+    !allowedPatientIds.has(currentRecord.patient_id.trim())
+  ) {
+    throw new Error(
+      `Ownership mismatch: Prescription '${currentRecord.id}' belongs to a different patient.`,
+    )
+  }
   if (currentRecord.status !== "ACTIVE") {
     throw new Error(
       `Cannot revise prescription with status ${currentRecord.status}. Only ACTIVE prescriptions can be revised.`,
@@ -297,6 +381,7 @@ export async function executePrescriptionRevision({
     expected_revision_number: currentRecord.revision_number,
     items_json: JSON.stringify(medicines),
     reason_for_revision: reasonForRevision?.trim() || "Prescription revision",
+    ...(expectedPatientId ? { patient_id: expectedPatientId } : {}),
     ...(newConsultationId ? { new_consultation_id: newConsultationId } : {}),
     ...(newConsultationSnapshot
       ? {
@@ -324,6 +409,16 @@ export async function executePrescriptionRevision({
       consultation_id: newConsultationId || currentRecord.consultation_id,
       items_json: JSON.stringify(medicines),
     } as LocalPrescriptionRecord)
+
+  if (
+    newRecord.patient_id &&
+    currentRecord.patient_id &&
+    newRecord.patient_id.trim() !== currentRecord.patient_id.trim()
+  ) {
+    throw new Error(
+      `Ownership mismatch: Revised prescription '${newRecord.id}' belongs to a different patient.`,
+    )
+  }
 
   return newRecord
 }

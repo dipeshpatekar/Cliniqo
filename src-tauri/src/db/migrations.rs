@@ -8,7 +8,9 @@ use super::schema::{
     PatientDemographics, CREATE_MIGRATIONS_TABLE, MIGRATION_V1_SQL, MIGRATION_V2_SQL,
     MIGRATION_V3_SQL, MIGRATION_V4_SQL, MIGRATION_V5_SQL, MIGRATION_V6_SQL, MIGRATION_V7_SQL,
     MIGRATION_V8_SQL, MIGRATION_V9_SQL, MIGRATION_V10_SQL, MIGRATION_V11_SQL, MIGRATION_V12_SQL,
-    MIGRATION_V13_SQL, MIGRATION_V14_SQL, MIGRATION_V15_TRIGGERS_SQL,
+    MIGRATION_V13_SQL, MIGRATION_V14_SQL, MIGRATION_V15_TRIGGERS_SQL, MIGRATION_V16_SQL,
+    MIGRATION_V17_INDEXES_AND_TRIGGERS_SQL, MIGRATION_V18_SQL, MIGRATION_V18_TRIGGERS_SQL,
+    MIGRATION_V19_SQL, MIGRATION_V20_SQL, MIGRATION_V21_SQL, MIGRATION_V22_SQL,
 };
 
 #[derive(Error, Debug)]
@@ -25,7 +27,7 @@ pub enum MigrationError {
     #[error("Migration transaction failed: {0}")]
     TransactionError(String),
 
-    #[error("Unsupported schema version: database is at version {0}, but this client only supports up to version 14. Please update the application.")]
+    #[error("Unsupported schema version: database is at version {0}, but this client only supports up to version 22. Please update the application.")]
     UnsupportedSchemaVersion(i32),
 }
 
@@ -77,7 +79,7 @@ impl MigrationRunner {
             )
             .unwrap_or(0);
 
-        if max_version > 15 {
+        if max_version > 22 {
             return Err(MigrationError::UnsupportedSchemaVersion(max_version));
         }
 
@@ -324,6 +326,131 @@ impl MigrationRunner {
             log::info!("Migration v15 applied successfully. Clinic-scoped prescription uniqueness active.");
         }
 
+        // 18. Check if v16 (OPD + IPD Inpatient Admissions, UDI ID & Discharge Card architecture) has been applied
+        let v16_applied: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 16)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+
+        if !v16_applied {
+            log::info!("Applying local offline SQLite migration v16 (IPD admissions & discharge base tables)...");
+            Self::migrate_to_v16(conn)?;
+            log::info!("Migration v16 applied successfully.");
+        }
+
+        // 19. Check if v17 (UHID HMS-MUM-YYYY-NNNNNN naming, Under Treatment default, strict immutability guards) has been applied
+        let v17_applied: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 17)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+
+        if !v17_applied {
+            log::info!("Applying local offline SQLite migration v17 (UHID schema & IPD data integrity)...");
+            Self::migrate_to_v17(conn)?;
+            log::info!("Migration v17 applied successfully. UHID and atomic IPD integrity active.");
+        }
+
+        // 20. Check if v18 (Prescription patient-isolation ownership triggers & non-destructive integrity audit) has been applied
+        let v18_applied: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 18)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+
+        if !v18_applied {
+            log::info!("Applying local offline SQLite migration v18 (Prescription patient isolation & integrity audit)...");
+            Self::migrate_to_v18(conn)?;
+            log::info!("Migration v18 applied successfully. Strict prescription ownership invariants active.");
+        }
+
+        // 21. Check if v19 (Doctor profile optional co-doctor credentials) has been applied
+        let v19_applied: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 19)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+
+        if !v19_applied {
+            log::info!("Applying local offline SQLite migration v19 (Doctor profile co-doctor fields)...");
+            Self::migrate_to_v19(conn)?;
+            log::info!("Migration v19 applied successfully. Doctor profile co-doctor fields active.");
+        }
+
+        // 22. Check if v20 (Doctor profile multiple co-doctors JSON) has been applied
+        let v20_applied: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 20)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+
+        if !v20_applied {
+            log::info!("Applying local offline SQLite migration v20 (Doctor profile multiple co-doctors json)...");
+            Self::migrate_to_v20(conn)?;
+            log::info!("Migration v20 applied successfully. Doctor profile multiple co-doctors active.");
+        }
+
+        let v21_applied: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 21)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+
+        if !v21_applied {
+            log::info!("Applying local offline SQLite migration v21 (Reusable advice library)...");
+            Self::migrate_to_v21(conn)?;
+            log::info!("Migration v21 applied successfully. Reusable advice library active.");
+        }
+
+        let v22_applied: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 22)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+
+        if !v22_applied {
+            log::info!("Applying local offline SQLite migration v22 (Restrict deletion of patients with clinical history)...");
+            Self::migrate_to_v22(conn)?;
+            log::info!("Migration v22 applied successfully. Linked patient history is protected.");
+        }
+
+        Ok(())
+    }
+
+    fn migrate_to_v21(conn: &mut Connection) -> Result<(), MigrationError> {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V21_SQL)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, checksum) VALUES (?1, ?2, ?3)",
+            params![21, "clinic_scoped_reusable_advice", "v21_advice_instructions"],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn migrate_to_v22(conn: &mut Connection) -> Result<(), MigrationError> {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V22_SQL)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, checksum) VALUES (?1, ?2, ?3)",
+            params![22, "restrict_patient_delete_with_history", "v22_patient_history_restrict"],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1027,6 +1154,324 @@ impl MigrationRunner {
         tx.commit()?;
         Ok(())
     }
+
+    fn migrate_to_v16(conn: &mut Connection) -> Result<(), MigrationError> {
+        let tx = conn.transaction()?;
+
+        // 1. Add udi_id nullable column to local_patients only if neither udi_id nor uhid exists yet
+        let has_udi_or_uhid: bool = Self::table_has_column(&tx, "local_patients", "udi_id")?
+            || Self::table_has_column(&tx, "local_patients", "uhid")?;
+
+        if !has_udi_or_uhid {
+            tx.execute("ALTER TABLE local_patients ADD COLUMN udi_id TEXT NULL;", [])?;
+        }
+
+        // 2. Create IPD tables, indexes, and trigger only if local_ipd_admissions does not exist yet
+        let adm_table_exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_ipd_admissions')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !adm_table_exists {
+            tx.execute_batch(MIGRATION_V16_SQL)?;
+        }
+
+        // 3. Enforce clinic-scoped unique non-NULL UDI IDs when no pre-existing collision exists
+        if Self::table_has_column(&tx, "local_patients", "udi_id")? {
+            let dup_udi_count: i64 = tx.query_row(
+                r#"
+                SELECT COUNT(*) FROM (
+                    SELECT 1
+                    FROM local_patients
+                    WHERE udi_id IS NOT NULL AND TRIM(udi_id) != ''
+                    GROUP BY clinic_id, udi_id
+                    HAVING COUNT(*) > 1
+                )
+                "#,
+                [],
+                |r| r.get(0),
+            )?;
+            if dup_udi_count == 0 {
+                tx.execute_batch(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_patients_v16_udi ON local_patients(clinic_id, udi_id) WHERE udi_id IS NOT NULL;",
+                )?;
+            }
+        }
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, checksum) VALUES (?1, ?2, ?3)",
+            params![16, "ipd_admissions_and_discharge_v16", "v16_cliniqo_opd_ipd"],
+        )?;
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn table_has_column(
+        tx: &rusqlite::Transaction,
+        table: &str,
+        column: &str,
+    ) -> Result<bool, MigrationError> {
+        let pragma = format!("PRAGMA table_info({table})");
+        let mut stmt = tx.prepare(&pragma)?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(1)?;
+            if name == column {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn migrate_to_v17(conn: &mut Connection) -> Result<(), MigrationError> {
+        let tx = conn.transaction()?;
+
+        // Drop old triggers/indexes referencing udi_id before column rename
+        tx.execute_batch(
+            r#"
+            DROP TRIGGER IF EXISTS trg_patients_v16_udi_immutable;
+            DROP INDEX IF EXISTS idx_patients_v16_udi;
+            DROP INDEX IF EXISTS idx_ipd_adm_v16_udi;
+            DROP INDEX IF EXISTS idx_ipd_adm_v16_one_active_per_patient;
+            "#,
+        )?;
+
+        for table in ["local_patients", "local_ipd_admissions", "local_ipd_discharges"] {
+            let has_uhid = Self::table_has_column(&tx, table, "uhid")?;
+            let has_udi = Self::table_has_column(&tx, table, "udi_id")?;
+            if !has_uhid && has_udi {
+                let sql = format!("ALTER TABLE {table} RENAME COLUMN udi_id TO uhid;");
+                tx.execute(&sql, [])?;
+            } else if !has_uhid && table == "local_patients" {
+                tx.execute("ALTER TABLE local_patients ADD COLUMN uhid TEXT NULL;", [])?;
+            }
+        }
+
+        tx.execute_batch(MIGRATION_V17_INDEXES_AND_TRIGGERS_SQL)?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, checksum) VALUES (?1, ?2, ?3)",
+            params![17, "ipd_uhid_and_atomic_integrity_v17", "v17_cliniqo_uhid_ipd"],
+        )?;
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Scans `local_prescriptions` non-destructively for any legacy cross-patient consultation links
+    /// or orphan consultation/patient references, recording them in `local_data_integrity_audit`
+    /// without altering or deleting any clinical rows, and activates V18 ownership triggers.
+    pub fn migrate_to_v18(conn: &mut Connection) -> Result<(), MigrationError> {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V18_SQL)?;
+        Self::scan_and_record_prescription_anomalies_tx(&tx, None)?;
+        tx.execute_batch(MIGRATION_V18_TRIGGERS_SQL)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, checksum) VALUES (?1, ?2, ?3)",
+            params![18, "prescription_patient_isolation_v18", "v18_cliniqo_rx_isolation"],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Adds optional co-doctor / consultant credentials to local doctor profile table.
+    pub fn migrate_to_v19(conn: &mut Connection) -> Result<(), MigrationError> {
+        let tx = conn.transaction()?;
+        let has_co_doc: bool = tx
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('local_doctor_profile') WHERE name='co_doctor_name'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|c| c > 0)
+            .unwrap_or(false);
+
+        if !has_co_doc {
+            tx.execute_batch(MIGRATION_V19_SQL)?;
+        }
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, checksum) VALUES (?1, ?2, ?3)",
+            params![19, "doctor_profile_co_doctor_v19", "v19_co_doctor_fields"],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn migrate_to_v20(conn: &mut Connection) -> Result<(), MigrationError> {
+        let tx = conn.transaction()?;
+        let has_col: bool = tx
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('local_doctor_profile') WHERE name='co_doctors_json'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|c| c > 0)
+            .unwrap_or(false);
+
+        if !has_col {
+            tx.execute_batch(MIGRATION_V20_SQL)?;
+        }
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, checksum) VALUES (?1, ?2, ?3)",
+            params![20, "doctor_profile_co_doctors_v20", "v20_co_doctors_json"],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn scan_and_record_prescription_anomalies_tx(
+        tx: &rusqlite::Transaction<'_>,
+        clinic_filter: Option<&str>,
+    ) -> Result<(), MigrationError> {
+        // 1. Cross-patient or cross-clinic consultation linkage
+        {
+            let mut stmt = tx.prepare(
+                r#"
+                SELECT
+                    rx.id,
+                    rx.clinic_id,
+                    rx.consultation_id,
+                    rx.patient_id,
+                    c.patient_id
+                FROM local_prescriptions rx
+                JOIN local_consultations c
+                  ON (c.id = rx.consultation_id OR c.server_id = rx.consultation_id)
+                WHERE (?1 IS NULL OR rx.clinic_id = ?1)
+                  AND (
+                      c.clinic_id != rx.clinic_id
+                      OR (
+                          c.patient_id != rx.patient_id
+                          AND NOT EXISTS (
+                              SELECT 1 FROM local_patients p
+                              WHERE p.clinic_id = rx.clinic_id
+                                AND rx.patient_id IN (p.id, COALESCE(p.patient_code, ''), COALESCE(p.server_id, ''))
+                                AND c.patient_id IN (p.id, COALESCE(p.patient_code, ''), COALESCE(p.server_id, ''))
+                          )
+                      )
+                  )
+                "#,
+            )?;
+            let rows = stmt.query_map(params![clinic_filter], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })?;
+            for row in rows {
+                let (rx_id, cid, cons_id, rx_pid, cons_pid) = row?;
+                let details = format!(
+                    "Prescription '{}' (patient '{}') references consultation '{}' owned by patient '{}'",
+                    rx_id, rx_pid, cons_id, cons_pid
+                );
+                let audit_id = format!("audit_{}_{}_OWNER_MISMATCH", cid, rx_id);
+                tx.execute(
+                    r#"
+                    INSERT OR IGNORE INTO local_data_integrity_audit (
+                        id, clinic_id, prescription_id, consultation_id,
+                        prescription_patient_id, consultation_patient_id, issue_type, details
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'CONSULTATION_OWNER_MISMATCH', ?7)
+                    "#,
+                    params![audit_id, cid, rx_id, cons_id, rx_pid, cons_pid, details],
+                )?;
+            }
+        }
+
+        // 2. Missing referenced consultation
+        {
+            let mut stmt = tx.prepare(
+                r#"
+                SELECT rx.id, rx.clinic_id, rx.consultation_id, rx.patient_id
+                FROM local_prescriptions rx
+                WHERE (?1 IS NULL OR rx.clinic_id = ?1)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM local_consultations c
+                      WHERE (c.id = rx.consultation_id OR c.server_id = rx.consultation_id)
+                        AND c.clinic_id = rx.clinic_id
+                  )
+                "#,
+            )?;
+            let rows = stmt.query_map(params![clinic_filter], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })?;
+            for row in rows {
+                let (rx_id, cid, cons_id, rx_pid) = row?;
+                let details = format!(
+                    "Prescription '{}' (patient '{}') references missing consultation '{}'",
+                    rx_id, rx_pid, cons_id
+                );
+                let audit_id = format!("audit_{}_{}_MISSING_CONSULTATION", cid, rx_id);
+                tx.execute(
+                    r#"
+                    INSERT OR IGNORE INTO local_data_integrity_audit (
+                        id, clinic_id, prescription_id, consultation_id,
+                        prescription_patient_id, consultation_patient_id, issue_type, details
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, 'MISSING_CONSULTATION', ?6)
+                    "#,
+                    params![audit_id, cid, rx_id, cons_id, rx_pid, details],
+                )?;
+            }
+        }
+
+        // 3. Multiple prescriptions linked to the same patient-facing prescription_number across different patients
+        {
+            let mut stmt = tx.prepare(
+                r#"
+                SELECT a.id, a.clinic_id, a.consultation_id, a.patient_id, b.patient_id, a.prescription_number
+                FROM local_prescriptions a
+                JOIN local_prescriptions b
+                  ON a.clinic_id = b.clinic_id
+                 AND a.prescription_number = b.prescription_number
+                 AND a.id != b.id
+                 AND a.patient_id != b.patient_id
+                WHERE (?1 IS NULL OR a.clinic_id = ?1)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM local_patients p
+                      WHERE p.clinic_id = a.clinic_id
+                        AND a.patient_id IN (p.id, COALESCE(p.patient_code, ''), COALESCE(p.server_id, ''))
+                        AND b.patient_id IN (p.id, COALESCE(p.patient_code, ''), COALESCE(p.server_id, ''))
+                  )
+                "#,
+            )?;
+            let rows = stmt.query_map(params![clinic_filter], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            })?;
+            for row in rows {
+                let (rx_id, cid, cons_id, pid_a, pid_b, rx_num) = row?;
+                let details = format!(
+                    "Prescription '{}' shares RX number '{}' across distinct patients '{}' and '{}'",
+                    rx_id, rx_num, pid_a, pid_b
+                );
+                let audit_id = format!("audit_{}_{}_CROSS_PATIENT_RX_NUMBER", cid, rx_id);
+                tx.execute(
+                    r#"
+                    INSERT OR IGNORE INTO local_data_integrity_audit (
+                        id, clinic_id, prescription_id, consultation_id,
+                        prescription_patient_id, consultation_patient_id, issue_type, details
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'CROSS_PATIENT_RX_NUMBER', ?7)
+                    "#,
+                    params![audit_id, cid, rx_id, cons_id, pid_a, pid_b, details],
+                )?;
+            }
+        }
+
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1461,7 +1906,7 @@ mod tests {
         let max_ver: i32 = conn
             .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(max_ver, 15);
+        assert_eq!(max_ver, 22);
         let v14_recorded: bool = conn
             .query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 14)", [], |r| r.get(0))
             .unwrap();
@@ -1749,5 +2194,141 @@ mod tests {
             )
             .unwrap();
         assert_eq!(stk_fts_after_delete, 0, "Delete trigger must purge removed stock items from FTS5");
+    }
+
+    #[test]
+    fn test_migration_v16_preserves_existing_opd_records_and_enables_ipd() {
+        use crate::db::operations::DbOperations;
+        use crate::db::schema::AdmitPatientToIpdArgs;
+
+        let mut conn = Connection::open_in_memory().unwrap();
+        let dek = DatabaseEncryptionKey::new([0x41u8; 32]);
+
+        MigrationRunner::run_migrations(&mut conn, &dek).unwrap();
+        let clinic_id = "clinic_v16_upgrade";
+        let opd = DbOperations::insert_patient_ext(
+            &mut conn,
+            &dek,
+            clinic_id,
+            "AAA-0001",
+            "Existing OPD Patient",
+            "9822000111",
+            "Female",
+            None,
+            41,
+            &[],
+            &[],
+            None,
+            None,
+        )
+        .unwrap();
+
+        // Simulate a V15 database before V16/V17 were applied
+        conn.execute("DELETE FROM schema_migrations WHERE version >= 16", []).unwrap();
+        MigrationRunner::run_migrations(&mut conn, &dek).unwrap();
+        MigrationRunner::run_migrations(&mut conn, &dek).unwrap(); // idempotent rerun
+
+        let preserved = DbOperations::get_patient_by_identifier(&conn, &dek, clinic_id, &opd.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(preserved.name, "Existing OPD Patient");
+        assert!(preserved.uhid.is_none());
+        assert!(preserved.ipd_status.is_none());
+
+        let adm = DbOperations::admit_patient_to_ipd(
+            &mut conn,
+            &dek,
+            AdmitPatientToIpdArgs {
+                clinic_id: clinic_id.to_string(),
+                patient_id: opd.id,
+                admission_date: "2026-11-29T10:30".to_string(),
+                admission_reason: "Post-upgrade IPD observation".to_string(),
+                diagnosis: "Observation".to_string(),
+                attending_doctor_id: None,
+                attending_doctor_name: "Dr. Naik".to_string(),
+                attending_doctor_qualification: None,
+                attending_doctor_registration: None,
+                department: "General Medicine".to_string(),
+                ward: "Ward 1".to_string(),
+                room: "101".to_string(),
+                bed: "1".to_string(),
+                clinical_notes: None,
+            },
+        )
+        .unwrap();
+        assert!(adm.uhid.starts_with("HMS") && !adm.uhid.contains('-'));
+        assert!(!adm.admission_number.contains('-') && adm.admission_number.len() == 10);
+        assert_eq!(adm.status, "UNDER_TREATMENT");
+    }
+
+    #[test]
+    fn test_migration_v18_audits_legacy_anomalies_without_deletion_and_enforces_triggers() {
+        use crate::db::operations::DbOperations;
+        let mut conn = Connection::open_in_memory().unwrap();
+        let dek = DatabaseEncryptionKey::new([0x77u8; 32]);
+
+        MigrationRunner::run_migrations(&mut conn, &dek).unwrap();
+        let clinic_id = "clinic_v18_audit";
+        let pat_a = DbOperations::insert_patient(
+            &mut conn, &dek, clinic_id, "AAA-0101", "Legacy Patient A", "9800001001",
+            "Male", None, 35, &[], &[], None,
+        ).unwrap();
+        let pat_b = DbOperations::insert_patient(
+            &mut conn, &dek, clinic_id, "AAA-0102", "Legacy Patient B", "9800001002",
+            "Female", None, 29, &[], &[], None,
+        ).unwrap();
+        let consult_b = DbOperations::insert_consultation(
+            &mut conn, &dek, clinic_id, &pat_b, "doc_1", "2026-11-28", "Cough", "URI", None,
+        ).unwrap();
+
+        // Simulate pre-V18 legacy DB before triggers existed
+        conn.execute("DELETE FROM schema_migrations WHERE version = 18", []).unwrap();
+        conn.execute_batch(
+            "DROP TRIGGER IF EXISTS trg_prescriptions_v18_ownership_immutable;
+             DROP TRIGGER IF EXISTS trg_consultations_v18_ownership_immutable;
+             DROP TRIGGER IF EXISTS trg_prescriptions_v18_match_consultation_owner;"
+        ).unwrap();
+
+        let (enc_items, nonce) = encrypt_payload(&dek.key, br#"[{"id":1,"name":"Paracetamol"}]"#).unwrap();
+        conn.execute(
+            "INSERT INTO local_prescriptions (
+                id, clinic_id, consultation_id, patient_id, doctor_id,
+                prescription_number, revision_number, status, encrypted_items, nonce, sync_status, local_version
+             ) VALUES ('rx_legacy_mismatch', ?1, ?2, ?3, 'doc_1', 'RX-LEGACY-1', 1, 'ACTIVE', ?4, ?5, 'LOCAL_ONLY', 1)",
+            params![clinic_id, consult_b, pat_a, enc_items, nonce],
+        ).unwrap();
+
+        // Run V18 migration: must preserve the legacy row AND record the anomaly in local_data_integrity_audit
+        MigrationRunner::run_migrations(&mut conn, &dek).unwrap();
+
+        let preserved_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM local_prescriptions WHERE id = 'rx_legacy_mismatch' AND patient_id = ?1",
+                params![pat_a],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(preserved_count, 1, "Legacy prescription must NEVER be deleted or auto-reassigned");
+
+        let audit_entries = DbOperations::audit_prescription_integrity(&mut conn, clinic_id).unwrap();
+        assert_eq!(audit_entries.len(), 1);
+        assert_eq!(audit_entries[0].prescription_id, "rx_legacy_mismatch");
+        assert_eq!(audit_entries[0].issue_type, "CONSULTATION_OWNER_MISMATCH");
+
+        // Post-V18 trigger enforcement: SQLite rejects cross-patient UPDATE & mismatched INSERT
+        let trigger_update_err = conn.execute(
+            "UPDATE local_prescriptions SET patient_id = ?1 WHERE id = 'rx_legacy_mismatch'",
+            params![pat_b],
+        );
+        assert!(trigger_update_err.is_err(), "V18 trigger must block mutating prescription.patient_id");
+
+        let trigger_insert_err = conn.execute(
+            "INSERT INTO local_prescriptions (
+                id, clinic_id, consultation_id, patient_id, doctor_id,
+                prescription_number, revision_number, status, encrypted_items, nonce, sync_status, local_version
+             ) VALUES ('rx_new_bad', ?1, ?2, ?3, 'doc_1', 'RX-BAD-2', 1, 'ACTIVE', ?4, ?5, 'LOCAL_ONLY', 1)",
+            params![clinic_id, consult_b, pat_a, enc_items, nonce],
+        );
+        assert!(trigger_insert_err.is_err(), "V18 trigger must block inserting cross-patient prescription");
     }
 }

@@ -45,15 +45,22 @@ import {
   FORMULATION_SHORTCUTS,
   FORMULATION_LETTER_MAP,
   addClinicalLibraryItem,
+  defaultClinicalLibrary,
 } from "../../types"
 import { validateMedicineFormulation, isMedicineEmpty } from "../../utils/billing"
 import { analyzeAllergies } from "../../utils/allergy"
 import { FREQUENCY_NUMERIC_MAP } from "../../utils/keyboardShortcuts"
 import {
+  doesRecordBelongToPatient,
+  generateConsultationUuid,
+  allocateNextBrowserRxNumber,
+} from "../../routing/prescriptionRouting"
+import {
   Button,
   IconButton,
   Field,
   TextInput,
+  DateTimeField,
   SelectInput,
   SearchableOptionSelect,
   type SearchOptionItem,
@@ -63,8 +70,10 @@ import {
 } from "../common"
 import { AppHeader } from "../layout"
 import { CompactField } from "./CompactField"
+import { AdviceInstructionsField } from "./AdviceInstructionsField"
 import {
   isTauriDesktop,
+  refreshDesktopSession,
   getLocalFormulary,
   saveLocalFormularyItem,
   finalizeConsultationWithPrescription,
@@ -220,6 +229,22 @@ export function Consultation({
     [allergiesInput],
   )
 
+  const ownedActivePrescription = useMemo(() => {
+    if (!activePrescriptionRecord) return null
+    if (!doesRecordBelongToPatient(activePrescriptionRecord.patient_id, patient)) {
+      console.error(
+        "[Cliniqo Ownership Guard] Ignoring activePrescriptionRecord from a different patient",
+        {
+          recordPatientId: activePrescriptionRecord.patient_id,
+          currentPatientId: patient.id,
+          prescriptionId: activePrescriptionRecord.id,
+        },
+      )
+      return null
+    }
+    return activePrescriptionRecord
+  }, [activePrescriptionRecord, patient])
+
   const draftStorageKey = `cliniqo_draft_consultation_${desktopSession?.clinic_id || "default"}_${patient.id}`
   const [autoSaveStatus, setAutoSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle")
   const draftConsultationIdRef = useRef<string>(
@@ -228,12 +253,23 @@ export function Consultation({
         const saved = window.localStorage.getItem(draftStorageKey)
         if (saved) {
           const parsed = JSON.parse(saved)
-          if (parsed?.consultationId && typeof parsed.consultationId === "string" && !parsed.consultationId.startsWith("finalized_")) {
+          const patientMatches = parsed?.patientId === patient.id
+          const clinicMatches =
+            !parsed?.clinicId ||
+            !desktopSession?.clinic_id ||
+            parsed.clinicId === desktopSession.clinic_id
+          if (
+            patientMatches &&
+            clinicMatches &&
+            parsed?.consultationId &&
+            typeof parsed.consultationId === "string" &&
+            !parsed.consultationId.startsWith("finalized_")
+          ) {
             return parsed.consultationId
           }
         }
       } catch {}
-      return `c-draft-${patient.id}-${Date.now()}`
+      return generateConsultationUuid()
     })(),
   )
 
@@ -255,7 +291,7 @@ export function Consultation({
 
   useEffect(() => {
     finalizationMutationIdRef.current = null
-  }, [patient.id, activePrescriptionRecord?.id])
+  }, [patient.id, ownedActivePrescription?.id])
 
   // Initial draft restoration or medical history carry-forward
   useEffect(() => {
@@ -266,12 +302,21 @@ export function Consultation({
       if (savedDraft) {
         const parsed = JSON.parse(savedDraft)
         if (parsed && typeof parsed === "object") {
+          const patientMatches = parsed.patientId === patient.id
+          const clinicMatches =
+            !parsed.clinicId ||
+            !desktopSession?.clinic_id ||
+            parsed.clinicId === desktopSession.clinic_id
           const draftIdMatches =
             !activeDraftConsultationId ||
             !parsed.consultationId ||
             parsed.consultationId === activeDraftConsultationId
 
-          if (draftIdMatches) {
+          if (!patientMatches) {
+            try {
+              window.localStorage.removeItem(draftStorageKey)
+            } catch {}
+          } else if (patientMatches && clinicMatches && draftIdMatches) {
             hasDraft = true
             if (parsed.consultationId && typeof parsed.consultationId === "string") {
               draftConsultationIdRef.current = parsed.consultationId
@@ -330,28 +375,45 @@ export function Consultation({
   // Debounced auto-save (700 ms) with retry and sequence protection
   const executeAutoSave = async () => {
     if (isFinalizingRef.current || finalizedSessionRef.current !== null) return
+    const targetPatientId = patient.id
+    if (!targetPatientId || targetPatientId === "PT-INIT") return
+    const targetClinicId = desktopSession?.clinic_id
+    const targetDraftKey = draftStorageKey
+    const targetConsultationId = draftConsultationIdRef.current
     const currentSeq = ++saveSeqRef.current
     setAutoSaveStatus("saving")
 
     // 1. Always persist to localStorage first so input is immediately safe offline
     try {
-      if (isFinalizingRef.current || finalizedSessionRef.current !== null) return
+      if (
+        patientIdRef.current !== targetPatientId ||
+        isFinalizingRef.current ||
+        finalizedSessionRef.current !== null
+      ) {
+        return
+      }
       const draftPayload = {
-        patientId: patient.id,
-        clinicId: desktopSession?.clinic_id,
-        consultationId: draftConsultationIdRef.current,
+        patientId: targetPatientId,
+        clinicId: targetClinicId,
+        consultationId: targetConsultationId,
         data,
         vitals,
         savedAt: new Date().toISOString(),
       }
-      window.localStorage.setItem(draftStorageKey, JSON.stringify(draftPayload))
+      window.localStorage.setItem(targetDraftKey, JSON.stringify(draftPayload))
     } catch (lsErr) {
       console.warn("[Cliniqo] Failed to write consultation draft to localStorage:", lsErr)
     }
 
     // 2. Persist to local SQLite when running on desktop
-    if (isTauriDesktop() && desktopSession?.clinic_id && patient.id && patient.id !== "PT-INIT") {
-      if (isFinalizingRef.current || finalizedSessionRef.current !== null) return
+    if (isTauriDesktop() && targetClinicId && targetPatientId && targetPatientId !== "PT-INIT") {
+      if (
+        patientIdRef.current !== targetPatientId ||
+        isFinalizingRef.current ||
+        finalizedSessionRef.current !== null
+      ) {
+        return
+      }
       const consultDatePart = data.date || new Date().toISOString().slice(0, 10)
       const consultTimePart = data.time || "00:00"
       const combinedDate = `${consultDatePart}T${consultTimePart}`
@@ -380,6 +442,7 @@ export function Consultation({
         attempts++
         try {
           if (
+            patientIdRef.current !== targetPatientId ||
             currentSeq < saveSeqRef.current ||
             isFinalizingRef.current ||
             finalizedSessionRef.current !== null
@@ -387,7 +450,7 @@ export function Consultation({
             return
           }
 
-          if (desktopSession.expires_at) {
+          if (desktopSession?.expires_at) {
             const nowSec = Math.floor(Date.now() / 1000)
             if (desktopSession.expires_at <= nowSec + 60) {
               try {
@@ -397,6 +460,7 @@ export function Consultation({
           }
 
           if (
+            patientIdRef.current !== targetPatientId ||
             currentSeq < saveSeqRef.current ||
             isFinalizingRef.current ||
             finalizedSessionRef.current !== null
@@ -405,9 +469,9 @@ export function Consultation({
           }
 
           const savedId = await saveLocalConsultationDraft({
-            clinic_id: desktopSession.clinic_id,
-            consultation_id: draftConsultationIdRef.current,
-            patient_id: patient.id,
+            clinic_id: targetClinicId,
+            consultation_id: targetConsultationId,
+            patient_id: targetPatientId,
             consultation_date: combinedDate,
             chief_complaint: data.chiefComplaint || "",
             diagnosis: data.diagnosis || "",
@@ -415,6 +479,7 @@ export function Consultation({
           })
 
           if (
+            patientIdRef.current !== targetPatientId ||
             currentSeq < saveSeqRef.current ||
             isFinalizingRef.current ||
             finalizedSessionRef.current !== null
@@ -422,18 +487,18 @@ export function Consultation({
             return
           }
 
-          if (savedId && savedId !== draftConsultationIdRef.current) {
+          if (savedId && savedId !== targetConsultationId) {
             draftConsultationIdRef.current = savedId
             try {
               const updatedPayload = {
-                patientId: patient.id,
-                clinicId: desktopSession.clinic_id,
+                patientId: targetPatientId,
+                clinicId: targetClinicId,
                 consultationId: savedId,
                 data,
                 vitals,
                 savedAt: new Date().toISOString(),
               }
-              window.localStorage.setItem(draftStorageKey, JSON.stringify(updatedPayload))
+              window.localStorage.setItem(targetDraftKey, JSON.stringify(updatedPayload))
             } catch {}
           }
           saveSuccess = true
@@ -446,6 +511,7 @@ export function Consultation({
       }
 
       if (
+        patientIdRef.current !== targetPatientId ||
         currentSeq < saveSeqRef.current ||
         isFinalizingRef.current ||
         finalizedSessionRef.current !== null
@@ -552,7 +618,15 @@ export function Consultation({
   useEffect(() => {
     if (patientIdRef.current !== patient.id) {
       patientIdRef.current = patient.id
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current)
+        autoSaveTimerRef.current = null
+      }
+      ++saveSeqRef.current
       finalizedSessionRef.current = null
+      finalizationMutationIdRef.current = null
+      draftConsultationIdRef.current =
+        activeDraftConsultationId || generateConsultationUuid()
       setAllergiesInput((data.allergies ?? []).join(", "))
       setConditionsInput(
         (data.conditions ?? patient.conditions ?? []).join(", "),
@@ -560,6 +634,7 @@ export function Consultation({
     }
   }, [
     patient.id,
+    activeDraftConsultationId,
     data.allergies,
     data.conditions,
     patient.conditions,
@@ -1046,24 +1121,39 @@ export function Consultation({
     }
 
     try {
+      const targetPatientId = patient.id
+      if (!targetPatientId || targetPatientId === "PT-INIT") {
+        throw new Error("Cannot finalize consultation without a valid patient.")
+      }
       if (isTauriDesktop() && desktopSession?.clinic_id) {
+        const safeActivePrescription =
+          ownedActivePrescription &&
+          doesRecordBelongToPatient(ownedActivePrescription.patient_id, patient) &&
+          (!ownedActivePrescription.clinic_id ||
+            ownedActivePrescription.clinic_id === desktopSession.clinic_id)
+            ? ownedActivePrescription
+            : null
         const finalizedResult = await finalizeConsultationWithPrescription({
           clinic_id: desktopSession.clinic_id,
-          patient_id: patient.id,
-          draft_consultation_id: activePrescriptionRecord
-            ? activePrescriptionRecord.consultation_id
+          patient_id: targetPatientId,
+          draft_consultation_id: safeActivePrescription
+            ? safeActivePrescription.consultation_id
             : draftConsultationIdRef.current,
           consultation_date: combinedConsultationDate,
           chief_complaint: snapshotData.chiefComplaint || "",
           diagnosis: snapshotData.diagnosis || "",
           clinical_snapshot_json: clinicalSnapshotJson,
-          prescription_number: activePrescriptionRecord
-            ? activePrescriptionRecord.prescription_number
+          prescription_number: safeActivePrescription
+            ? safeActivePrescription.prescription_number
             : null,
           items_json: itemsJson,
-          active_prescription_id: activePrescriptionRecord?.id || null,
+          active_prescription_id: safeActivePrescription?.id || null,
           client_mutation_id: finalizationMutationIdRef.current,
         })
+
+        if (patientIdRef.current !== targetPatientId) {
+          return
+        }
 
         if (
           !finalizedResult?.prescription?.id ||
@@ -1071,6 +1161,11 @@ export function Consultation({
         ) {
           throw new Error(
             "Prescription finalization did not return committed database records.",
+          )
+        }
+        if (!doesRecordBelongToPatient(finalizedResult.prescription.patient_id, patient)) {
+          throw new Error(
+            `Ownership mismatch: Finalized prescription '${finalizedResult.prescription.id}' belongs to a different patient.`,
           )
         }
 
@@ -1316,8 +1411,13 @@ export function Consultation({
             )
           }
         }
-        const rxNumber = `RX-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`
-        const browserConsultId = `c-browser-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+        const rxNumber =
+          ownedActivePrescription?.prescription_number ||
+          allocateNextBrowserRxNumber(desktopSession?.clinic_id)
+        const browserConsultId =
+          ownedActivePrescription?.consultation_id ||
+          draftConsultationIdRef.current ||
+          generateConsultationUuid()
         const mockConsultationRecord: LocalConsultationRecord = {
           id: browserConsultId,
           server_id: null,
@@ -1335,7 +1435,7 @@ export function Consultation({
           updated_at: finalizedTimestamp,
         }
         const mockRxRecord: LocalPrescriptionRecord = {
-          id: `rx-browser-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          id: ownedActivePrescription?.id || generateConsultationUuid(),
           server_id: null,
           clinic_id: desktopSession?.clinic_id || "browser-clinic",
           consultation_id: browserConsultId,
@@ -1707,28 +1807,16 @@ export function Consultation({
                   <h2>Consultation date and time</h2>
                 </div>
               </div>
-              <div className="consultation-datetime-inputs flex flex-wrap sm:flex-nowrap items-center gap-3 shrink-0">
-                <TextInput
-                  type="date"
-                  required
-                  aria-label="Consultation date"
-                  value={data.date}
-                  onChange={(event) =>
-                    updateData({ date: event.target.value })
-                  }
-                  className="consultation-date-input"
-                />
-                <TextInput
-                  type="time"
-                  required
-                  aria-label="Consultation time"
-                  value={data.time}
-                  onChange={(event) =>
-                    updateData({ time: event.target.value })
-                  }
-                  className="consultation-time-input"
-                />
-              </div>
+              <DateTimeField
+                className="consultation-datetime-inputs shrink-0"
+                dateAriaLabel="Consultation date"
+                timeAriaLabel="Consultation time"
+                required
+                dateValue={data.date}
+                timeValue={data.time}
+                onDateChange={(nextDate) => updateData({ date: nextDate })}
+                onTimeChange={(nextTime) => updateData({ time: nextTime })}
+              />
             </div>
           </section>
 
@@ -2314,26 +2402,24 @@ export function Consultation({
           </div>
 
           <FormSection icon={CalendarDays} title="Adv.">
-            <div className="form-grid two">
+            <div className="form-grid consultation-followup-grid">
               <Field label="Follow up date">
                 <TextInput
                   type="date"
+                  className="consultation-followup-date-input"
                   value={data.followUpDate}
                   onChange={(event) =>
                     updateData({ followUpDate: event.target.value })
                   }
                 />
               </Field>
-              <Field label="Adv. instructions">
-                <TextInput
-                  id="advice-instructions"
-                  value={data.followUpInstructions}
-                  onChange={(event) =>
-                    updateData({ followUpInstructions: event.target.value })
-                  }
-                  placeholder="Reason or tests to bring"
-                />
-              </Field>
+              <AdviceInstructionsField
+                clinicId={clinicId || "default"}
+                value={data.followUpInstructions}
+                onChange={(followUpInstructions) =>
+                  updateData({ followUpInstructions })
+                }
+              />
             </div>
           </FormSection>
         </main>

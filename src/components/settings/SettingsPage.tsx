@@ -14,6 +14,7 @@ import {
   LogOut,
   Check,
   UserCheck,
+  ClipboardList,
 } from "lucide-react"
 import type {
   Page,
@@ -28,6 +29,7 @@ import { Button, IconButton, SavedBookmarkIcon } from "../common"
 import { AppHeader } from "../layout"
 import { SettingsProfile } from "./SettingsProfile"
 import { PrescriptionSettings } from "./PrescriptionSettings"
+import { DischargeLayoutSettings } from "./DischargeLayoutSettings"
 import { BillLayoutSettings } from "./BillLayoutSettings"
 import { ClinicalLibrarySettings } from "./ClinicalLibrarySettings"
 import { AppearanceSettings } from "./AppearanceSettings"
@@ -119,6 +121,7 @@ export function SettingsPage({
     { label: "Clinic profile", icon: Building2 },
     { label: "Patient form", icon: UserCheck },
     { label: "Prescription layout", icon: FileText },
+    { label: "Discharge Card", icon: ClipboardList },
     { label: "Bill layout", icon: ReceiptIndianRupee },
     { label: "Clinical library", icon: Pill },
     { label: "Appearance", icon: Moon },
@@ -204,6 +207,13 @@ export function SettingsPage({
               onShowAllergyWarningChange={onShowAllergyWarningChange}
               topSpacingMm={prescriptionTopSpacingMm}
               onTopSpacingMmChange={onPrescriptionTopSpacingMmChange}
+              clinicId={desktopSession?.clinic_id}
+            />
+          )}
+          {tab === "Discharge Card" && (
+            <DischargeLayoutSettings
+              go={go}
+              clinicId={desktopSession?.clinic_id}
             />
           )}
           {tab === "Bill layout" && (

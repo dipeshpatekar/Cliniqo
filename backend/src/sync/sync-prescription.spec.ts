@@ -176,6 +176,7 @@ describe("SyncService Prescription Sync & Revision Workflow", () => {
       mockRevisionModel,
       mockSeqCounterModel,
       mockInvoiceModel,
+      { findOne: vi.fn().mockResolvedValue(null) } as any,
     )
   })
 
@@ -445,5 +446,99 @@ describe("SyncService Prescription Sync & Revision Workflow", () => {
     expect(storedPrescription).not.toBeNull()
     expect(storedRevisions).toHaveLength(1)
     expect(storedRevisions[0].items[0].name).toBe("Azithromycin")
+  })
+
+  it("6. Rejects cross-patient CREATE & REVISE and prevents prescriptionNumber collision across patients", async () => {
+    const otherPatientId = new Types.ObjectId()
+
+    // A. Cross-patient CREATE against Consultation owned by patientId
+    const crossCreateDto: SyncPushDto = {
+      mutations: [
+        {
+          outboxId: "outbox-cross-create",
+          entityType: SyncEntityType.PRESCRIPTION,
+          action: SyncActionType.CREATE,
+          entityId: "local-rx-cross",
+          idempotencyKey: "local-prescription-create-cross-1",
+          clientVersion: 1,
+          payload: {
+            consultationId: consultationId.toString(),
+            patientId: otherPatientId.toString(),
+            items: [{ id: 1, name: "Paracetamol", formulation: "Tablet", strength: "500 mg" }],
+          },
+        },
+      ],
+    }
+
+    const crossCreateRes = await service.push(clinicId, doctorId, crossCreateDto)
+    expect(crossCreateRes.results[0].status).toBe("REJECTED")
+    expect(crossCreateRes.results[0].error).toContain("does not match consultation owner")
+
+    // B. Create valid Patient A prescription first
+    const validCreateDto: SyncPushDto = {
+      mutations: [
+        {
+          outboxId: "outbox-valid-a",
+          entityType: SyncEntityType.PRESCRIPTION,
+          action: SyncActionType.CREATE,
+          entityId: "local-rx-a",
+          idempotencyKey: "local-prescription-create-valid-a",
+          clientVersion: 1,
+          payload: {
+            consultationId: consultationId.toString(),
+            patientId: patientId.toString(),
+            patientCode: "PAT-0001",
+            items: [{ id: 1, name: "Amoxicillin", formulation: "Capsule", strength: "500 mg" }],
+          },
+        },
+      ],
+    }
+    const validRes = await service.push(clinicId, doctorId, validCreateDto)
+    expect(validRes.results[0].status).toBe("APPLIED")
+
+    // C. Reject direct REVISE using Patient B patientId
+    const crossReviseById: SyncPushDto = {
+      mutations: [
+        {
+          outboxId: "outbox-cross-rev-id",
+          entityType: SyncEntityType.PRESCRIPTION,
+          action: SyncActionType.REVISE,
+          entityId: prescriptionServerId.toString(),
+          idempotencyKey: "local-prescription-rev-cross-id",
+          clientVersion: 1,
+          payload: {
+            patientId: otherPatientId.toString(),
+            reasonForRevision: "Malicious cross-patient edit",
+            items: [{ id: 1, name: "Aspirin", formulation: "Tablet", strength: "75 mg" }],
+          },
+        },
+      ],
+    }
+    const revErr = await service.push(clinicId, doctorId, crossReviseById)
+    expect(revErr.results[0].status).toBe("REJECTED")
+    expect(revErr.results[0].error).toContain("belongs to a different patient")
+
+    // D. findPrescription fallback by prescriptionNumber never resolves another patient's record
+    const crossReviseByNumber: SyncPushDto = {
+      mutations: [
+        {
+          outboxId: "outbox-cross-rev-num",
+          entityType: SyncEntityType.PRESCRIPTION,
+          action: SyncActionType.REVISE,
+          entityId: "local-rx-other",
+          idempotencyKey: "local-prescription-rev-cross-num",
+          clientVersion: 1,
+          payload: {
+            prescriptionNumber: "RX-00001",
+            patientId: otherPatientId.toString(),
+            patientCode: "AAA-9999",
+            items: [{ id: 1, name: "Aspirin", formulation: "Tablet", strength: "75 mg" }],
+          },
+        },
+      ],
+    }
+    const numErr = await service.push(clinicId, doctorId, crossReviseByNumber)
+    expect(numErr.results[0].status).toBe("REJECTED")
+    expect(storedPrescription.currentRevisionNumber).toBe(1)
   })
 })

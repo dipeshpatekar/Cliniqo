@@ -717,6 +717,10 @@ mod tests {
             qualification: "MBBS, MD (Medicine)".to_string(),
             registration_number: "MMC 2024/09/8888".to_string(),
             gender: "Male".to_string(),
+            co_doctor_name: None,
+            co_doctor_qualification: None,
+            co_doctor_registration_number: None,
+            co_doctors_json: None,
             updated_at: None,
         };
 

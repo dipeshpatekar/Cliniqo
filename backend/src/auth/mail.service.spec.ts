@@ -407,5 +407,50 @@ describe("MailService", () => {
       )
       loggerSpy.mockRestore()
     })
+
+    it("falls back to Gmail SMTP when Gmail API OAuth2 fails and SMTP is also configured", async () => {
+      const config = new ConfigService({
+        NODE_ENV: "production",
+        GMAIL_CLIENT_ID: "client-id",
+        GMAIL_CLIENT_SECRET: "client-secret",
+        GMAIL_REFRESH_TOKEN: "expired-refresh-token",
+        GMAIL_USER: "clinic@gmail.com",
+        SMTP_HOST: "smtp.gmail.com",
+        SMTP_PORT: "465",
+        SMTP_SECURE: "true",
+        SMTP_USER: "clinic@gmail.com",
+        SMTP_PASS: "abcd efgh ijkl mnop",
+      })
+
+      expect(config.smtpConfig.pass).toBe("abcd efgh ijkl mnop")
+
+      const mockFetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 400,
+        text: async () => '{"error":"invalid_grant"}',
+      } as Response)
+      globalThis.fetch = mockFetch
+
+      mailService = new MailService(config)
+      const sendMailSpy = vi
+        .fn()
+        .mockResolvedValue({ messageId: "smtp-fallback-msg-1" })
+      mailService.setTransporter({ sendMail: sendMailSpy } as any)
+
+      const sent = await mailService.sendPasswordResetOtpEmail(
+        "doc@clinic.com",
+        "123456",
+      )
+
+      expect(sent).toBe(true)
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+      expect(sendMailSpy).toHaveBeenCalledTimes(1)
+      expect(sendMailSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: "doc@clinic.com",
+          text: expect.stringContaining("123456"),
+        }),
+      )
+    })
   })
 })

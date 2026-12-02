@@ -22,7 +22,6 @@ export class MailService implements OnModuleInit {
       this.logger.log(
         "Gmail API OAuth2 delivery configured (HTTPS port 443)",
       )
-      return
     }
 
     if (this.configService.isSmtpConfigured) {
@@ -93,6 +92,7 @@ export class MailService implements OnModuleInit {
         "Content-Type": "application/x-www-form-urlencoded",
       },
       body: tokenParams.toString(),
+      signal: AbortSignal.timeout(15000),
     })
 
     if (!response.ok) {
@@ -174,6 +174,7 @@ export class MailService implements OnModuleInit {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ raw }),
+        signal: AbortSignal.timeout(15000),
       })
 
       if (!response.ok) {
@@ -243,7 +244,17 @@ export class MailService implements OnModuleInit {
     actionDesc: string,
   ): Promise<boolean> {
     if (this.configService.isGmailApiConfigured) {
-      return this.sendViaGmailApi(to, subject, text, html)
+      const apiSent = await this.sendViaGmailApi(to, subject, text, html)
+      if (apiSent) {
+        return true
+      }
+      if (this.transporter) {
+        this.logger.warn(
+          `Gmail API delivery failed for ${actionDesc}; falling back to Gmail SMTP`,
+        )
+      } else {
+        return false
+      }
     }
 
     if (this.transporter) {

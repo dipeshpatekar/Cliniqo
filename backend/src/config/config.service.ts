@@ -126,13 +126,15 @@ export class ConfigService {
       argon2Parallelism: env.ARGON2_PARALLELISM
         ? parseInt(env.ARGON2_PARALLELISM, 10)
         : 4,
-      smtpHost: env.SMTP_HOST,
+      smtpHost: env.SMTP_HOST?.trim(),
       smtpPort: env.SMTP_PORT ? parseInt(env.SMTP_PORT, 10) : 587,
-      smtpUser: env.SMTP_USER,
+      smtpUser: env.SMTP_USER?.trim(),
       smtpPass: env.SMTP_PASS,
       smtpFrom:
-        env.SMTP_FROM ||
-        (env.SMTP_USER || env.GMAIL_USER ? `Cliniqo <${env.SMTP_USER || env.GMAIL_USER}>` : "noreply@cliniqo.app"),
+        env.SMTP_FROM?.trim() ||
+        (env.SMTP_USER?.trim() || env.GMAIL_USER?.trim()
+          ? `Cliniqo <${env.SMTP_USER?.trim() || env.GMAIL_USER?.trim()}>`
+          : "noreply@cliniqo.app"),
       smtpSecure:
         env.SMTP_SECURE === "true" ||
         (env.SMTP_PORT === "465" && env.SMTP_SECURE !== "false"),

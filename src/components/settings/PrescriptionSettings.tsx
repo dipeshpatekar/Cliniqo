@@ -144,7 +144,7 @@ export function PrescriptionSettings({
             </div>
             <div className="settings-toggle-control">
               <span className={cn("settings-toggle-state", enabled && "on")}>
-                {enabled ? "ON" : "OFF"}
+                {enabled ? "SHOW" : "HIDE"}
               </span>
               <span
                 className={cn("toggle-switch", enabled && "active")}

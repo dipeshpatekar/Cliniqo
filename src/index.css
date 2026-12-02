@@ -4330,7 +4330,7 @@ tbody tr:active {
 .settings-page {
   display: grid;
   grid-template-columns: 220px 1fr;
-  gap: 32px;
+  gap: 44px;
   padding: 24px 32px 50px;
   width: 100%;
   max-width: 100%;
@@ -4344,6 +4344,7 @@ tbody tr:active {
   top: 24px;
 }
 .settings-nav button {
+  width: 115%;
   height: 42px;
   border: 1px solid transparent;
   border-radius: 17px;
@@ -4620,7 +4621,7 @@ tbody tr:active {
   letter-spacing: 0.5px;
   text-transform: uppercase;
   color: var(--muted);
-  min-width: 28px;
+  min-width: 38px;
   text-align: right;
   transition: color 0.12s ease;
 }
@@ -7608,6 +7609,7 @@ tbody tr:active {
   }
 
   .settings-nav button {
+    width: auto;
     white-space: nowrap;
   }
 

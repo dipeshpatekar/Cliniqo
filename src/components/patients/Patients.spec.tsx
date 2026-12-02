@@ -368,10 +368,10 @@ describe("Patient Components & UX", () => {
       expect(html).toContain("Address")
       expect(html).toContain('role="switch"')
       expect(html).toContain("toggle-switch")
-      expect(html).toContain("ON")
+      expect(html).toContain("SHOW")
     })
 
-    it("displays OFF state when toggles are disabled", () => {
+    it("displays HIDE state when toggles are disabled", () => {
       const html = renderToString(
         <PatientFormSettings
           preferences={{
@@ -384,7 +384,7 @@ describe("Patient Components & UX", () => {
         />,
       ).replace(/<!-- -->/g, "")
 
-      expect(html).toContain("OFF")
+      expect(html).toContain("HIDE")
       expect(html).not.toContain('class="settings-toggle-state on"')
     })
   })

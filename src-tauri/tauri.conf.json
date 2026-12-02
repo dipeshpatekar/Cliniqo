@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Cliniqo",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "identifier": "com.cliniqo.desktop",
   "build": {
     "frontendDist": "../dist",

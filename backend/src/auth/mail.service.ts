@@ -30,6 +30,7 @@ export class MailService implements OnModuleInit {
         host: smtp.host,
         port: smtp.port,
         secure: smtp.secure,
+        requireTLS: !smtp.secure && smtp.port === 587,
         connectionTimeout: 10000,
         greetingTimeout: 10000,
         socketTimeout: 30000,
@@ -45,9 +46,15 @@ export class MailService implements OnModuleInit {
           minVersion: "TLSv1.2",
         },
       })
-      this.logger.log(
-        `Gmail SMTP mail transport initialized via ${smtp.host}:${smtp.port}`,
-      )
+      if (!smtp.user || !smtp.pass) {
+        this.logger.warn(
+          `Gmail SMTP mail transport initialized via ${smtp.host}:${smtp.port} without SMTP_USER/SMTP_PASS credentials`,
+        )
+      } else {
+        this.logger.log(
+          `Gmail SMTP mail transport initialized via ${smtp.host}:${smtp.port}`,
+        )
+      }
     }
   }
 
@@ -96,8 +103,39 @@ export class MailService implements OnModuleInit {
     })
 
     if (!response.ok) {
+      this.cachedToken = null
       const errText = await response.text()
-      throw new Error(`OAuth2 token exchange failed with status ${response.status}: ${this.sanitizeMailError(errText)}`)
+      let oauthError = ""
+      let oauthDesc = ""
+      try {
+        const parsed = JSON.parse(errText) as {
+          error?: string
+          error_description?: string
+        }
+        oauthError = parsed.error || ""
+        oauthDesc = parsed.error_description || ""
+      } catch {
+        // Non-JSON error body handled below
+      }
+
+      if (oauthError === "invalid_grant") {
+        throw new Error(
+          `OAuth2 token exchange failed with status ${response.status} (error=invalid_grant, description=${this.sanitizeMailError(oauthDesc || "Bad Request")}): refresh token is expired (7-day limit in Google Testing mode), revoked, or mismatched with GMAIL_CLIENT_ID`,
+        )
+      }
+
+      if (
+        oauthError === "invalid_client" ||
+        oauthError === "unauthorized_client"
+      ) {
+        throw new Error(
+          `OAuth2 token exchange failed with status ${response.status} (error=${oauthError}, description=${this.sanitizeMailError(oauthDesc || "Bad Request")}): verify GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET`,
+        )
+      }
+
+      throw new Error(
+        `OAuth2 token exchange failed with status ${response.status}: ${this.sanitizeMailError(errText)}`,
+      )
     }
 
     const data = (await response.json()) as { access_token: string; expires_in: number }
@@ -178,6 +216,9 @@ export class MailService implements OnModuleInit {
       })
 
       if (!response.ok) {
+        if (response.status === 401) {
+          this.cachedToken = null
+        }
         const errBody = await response.text()
         throw new Error(`Gmail API returned status ${response.status}: ${this.sanitizeMailError(errBody)}`)
       }
@@ -204,12 +245,17 @@ export class MailService implements OnModuleInit {
       try {
         await this.getGmailAccessToken()
         this.logger.log("Gmail API OAuth2 credentials verified successfully")
+        return
       } catch (err) {
         const rawMsg = (err as Error)?.message || "Unknown Gmail API verification error"
         const sanitized = this.sanitizeMailError(rawMsg)
         this.logger.error(`Gmail API OAuth2 verification failed: ${sanitized}`)
+        if (this.transporter) {
+          this.logger.warn(
+            "Gmail API OAuth2 unavailable at startup; verifying Gmail SMTP fallback transport",
+          )
+        }
       }
-      return
     }
 
     if (this.transporter) {
@@ -272,9 +318,21 @@ export class MailService implements OnModuleInit {
         )
         return true
       } catch (err) {
-        const rawMsg = (err as Error)?.message || "Unknown SMTP delivery failure"
+        const mailErr = err as Error & { code?: string; responseCode?: number }
+        const rawMsg = mailErr?.message || "Unknown SMTP delivery failure"
         const sanitized = this.sanitizeMailError(rawMsg)
-        this.logger.error(`Failed to send ${actionDesc} email: ${sanitized}`)
+        const smtp = this.configService.smtpConfig
+        const errMeta = [
+          `host=${smtp.host || "unknown"}`,
+          `port=${smtp.port}`,
+          mailErr?.code ? `code=${mailErr.code}` : null,
+          mailErr?.responseCode ? `responseCode=${mailErr.responseCode}` : null,
+        ]
+          .filter(Boolean)
+          .join(" ")
+        this.logger.error(
+          `Failed to send ${actionDesc} email: [${errMeta}] ${sanitized}`,
+        )
         return false
       }
     }

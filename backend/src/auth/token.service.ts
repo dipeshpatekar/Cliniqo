@@ -556,7 +556,7 @@ export class TokenService {
               : {}),
           },
         },
-        { new: false },
+        { returnDocument: "before" },
       )
 
       if (!updated) {

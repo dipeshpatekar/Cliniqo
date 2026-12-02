@@ -206,7 +206,7 @@ export class ClinicService {
       const updated = await this.clinicModel.findOneAndUpdate(
         { _id: clinicId, status: ClinicStatus.ACTIVE },
         { $set: updatePayload },
-        { session, new: true },
+        { session, returnDocument: "after" },
       )
 
       if (!updated) {
@@ -229,7 +229,7 @@ export class ClinicService {
       const updated = await this.clinicModel.findOneAndUpdate(
         { _id: clinicId, status: ClinicStatus.ACTIVE },
         { $set: { status: ClinicStatus.SUSPENDED } },
-        { session, new: true },
+        { session, returnDocument: "after" },
       )
 
       if (!updated) {
@@ -264,7 +264,7 @@ export class ClinicService {
       const updated = await this.clinicModel.findOneAndUpdate(
         { _id: clinicId, status: ClinicStatus.SUSPENDED },
         { $set: { status: ClinicStatus.ACTIVE } },
-        { session, new: true },
+        { session, returnDocument: "after" },
       )
 
       if (!updated) {
@@ -305,7 +305,7 @@ export class ClinicService {
           status: { $in: [ClinicStatus.ACTIVE, ClinicStatus.SUSPENDED] },
         },
         { $set: { status: ClinicStatus.ARCHIVED } },
-        { session, new: true },
+        { session, returnDocument: "after" },
       )
 
       if (!updated) {
@@ -622,7 +622,7 @@ export class ClinicService {
             retentionExpiresAt: null, // Indefinite audit trail
           },
         },
-        { session, new: true },
+        { session, returnDocument: "after" },
       )
 
       if (!invitation) {
@@ -691,7 +691,7 @@ export class ClinicService {
                 revokedBy: null,
               },
             },
-            { session, new: true },
+            { session, returnDocument: "after" },
           )
         }
       } else {
@@ -798,7 +798,7 @@ export class ClinicService {
             retentionExpiresAt: new Date(now.getTime() + 90 * 86400 * 1000),
           },
         },
-        { session, new: true },
+        { session, returnDocument: "after" },
       )
 
       if (!declined) {
@@ -865,7 +865,7 @@ export class ClinicService {
             retentionExpiresAt: new Date(now.getTime() + 90 * 86400 * 1000),
           },
         },
-        { session, new: true },
+        { session, returnDocument: "after" },
       )
 
       if (!invitation) {
@@ -995,7 +995,7 @@ export class ClinicService {
           status: ClinicStatus.ACTIVE,
         },
         { $set: { ownerDoctorId: newOwnerDoctorId } },
-        { session, new: true },
+        { session, returnDocument: "after" },
       )
 
       if (!updatedClinic) {
@@ -1013,7 +1013,7 @@ export class ClinicService {
           status: ClinicMembershipStatus.ACTIVE,
         },
         { $set: { role: ClinicRole.DOCTOR } },
-        { session, new: true },
+        { session, returnDocument: "after" },
       )
 
       if (!demoted) {
@@ -1030,7 +1030,7 @@ export class ClinicService {
           status: ClinicMembershipStatus.ACTIVE,
         },
         { $set: { role: ClinicRole.OWNER } },
-        { session, new: true },
+        { session, returnDocument: "after" },
       )
 
       if (!promoted) {

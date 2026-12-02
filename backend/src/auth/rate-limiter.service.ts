@@ -41,7 +41,7 @@ export class RateLimiterService {
       const record = await this.rateLimitModel.findOneAndUpdate(
         { key, expiresAt: { $gt: now } },
         { $inc: { points: 1 } },
-        { new: true, upsert: false },
+        { returnDocument: "after", upsert: false },
       )
 
       if (!record) {

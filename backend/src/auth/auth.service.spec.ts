@@ -487,7 +487,7 @@ describe("AuthService", () => {
           }),
         }),
         expect.objectContaining({
-          new: true,
+          returnDocument: "after",
           sort: { createdAt: -1 },
         }),
       )
@@ -536,7 +536,7 @@ describe("AuthService", () => {
           attempts: { $lt: 5 },
         }),
         { $inc: { attempts: 1 } },
-        { new: true },
+        { returnDocument: "after" },
       )
     })
 
@@ -776,7 +776,7 @@ describe("AuthService", () => {
         expect.objectContaining({
           $set: expect.objectContaining({ used: true }),
         }),
-        { new: true },
+        { returnDocument: "after" },
       )
       expect(doctorDoc.passwordHash).toBe("$argon2id$new_secure_hash")
       expect(doctorDoc.status).toBe(DoctorStatus.ACTIVE)

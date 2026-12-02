@@ -111,7 +111,7 @@ export class ClinicOutboxService {
           lockedByWorkerId: this.workerId,
         },
       },
-      { new: true },
+      { returnDocument: "after" },
     )
 
     if (!job) {
@@ -209,7 +209,7 @@ export class ClinicOutboxService {
             errorSummary: null,
           },
         },
-        { new: true },
+        { returnDocument: "after" },
       )
 
       if (!completed) {

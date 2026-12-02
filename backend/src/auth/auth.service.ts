@@ -616,7 +616,7 @@ export class AuthService {
         },
       },
       {
-        new: true,
+        returnDocument: "after",
         sort: { createdAt: -1 },
       },
     )
@@ -681,7 +681,7 @@ export class AuthService {
         $inc: { attempts: 1 },
       },
       {
-        new: true,
+        returnDocument: "after",
       },
     )
 
@@ -747,7 +747,7 @@ export class AuthService {
         },
       },
       {
-        new: true,
+        returnDocument: "after",
       },
     )
 

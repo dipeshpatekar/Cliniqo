@@ -416,7 +416,7 @@ export class PatientService {
           $set: updates,
           $inc: { version: 1 },
         },
-        { new: true, session },
+        { returnDocument: "after", session },
       )
 
       if (!updated) {

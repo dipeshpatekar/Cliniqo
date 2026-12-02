@@ -452,5 +452,214 @@ describe("MailService", () => {
         }),
       )
     })
+
+    it("logs structured invalid_grant diagnostics for expired/revoked refresh token without leaking secrets", async () => {
+      const config = new ConfigService({
+        GMAIL_CLIENT_ID: "client-id",
+        GMAIL_CLIENT_SECRET: "super-secret-oauth-client-secret",
+        GMAIL_REFRESH_TOKEN: "1//0revoked-or-expired-refresh-token",
+        GMAIL_USER: "clinic@gmail.com",
+      })
+
+      globalThis.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 400,
+        text: async () =>
+          JSON.stringify({
+            error: "invalid_grant",
+            error_description: "Token has been expired or revoked.",
+          }),
+      } as Response)
+
+      mailService = new MailService(config)
+      const errorSpy = vi
+        .spyOn((mailService as any).logger, "error")
+        .mockImplementation(() => {})
+
+      const sent = await mailService.sendPasswordResetOtpEmail(
+        "doc@clinic.com",
+        "987654",
+      )
+
+      expect(sent).toBe(false)
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining("error=invalid_grant"),
+      )
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining("7-day limit in Google Testing mode"),
+      )
+      for (const call of errorSpy.mock.calls) {
+        const msg = String(call[0])
+        expect(msg).not.toContain("super-secret-oauth-client-secret")
+        expect(msg).not.toContain("1//0revoked-or-expired-refresh-token")
+        expect(msg).not.toContain("987654")
+      }
+      errorSpy.mockRestore()
+    })
+
+    it("logs structured invalid_client diagnostics when OAuth client credentials fail", async () => {
+      const config = new ConfigService({
+        GMAIL_CLIENT_ID: "bad-client-id",
+        GMAIL_CLIENT_SECRET: "bad-client-secret",
+        GMAIL_REFRESH_TOKEN: "valid-refresh-token",
+        GMAIL_USER: "clinic@gmail.com",
+      })
+
+      globalThis.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 401,
+        text: async () =>
+          JSON.stringify({
+            error: "invalid_client",
+            error_description: "The OAuth client was not found.",
+          }),
+      } as Response)
+
+      mailService = new MailService(config)
+      const errorSpy = vi
+        .spyOn((mailService as any).logger, "error")
+        .mockImplementation(() => {})
+
+      const sent = await mailService.sendClinicInvitationEmail(
+        "invitee@clinic.com",
+        "Sunrise Clinic",
+        "doctor",
+        "invite-token-xyz",
+      )
+
+      expect(sent).toBe(false)
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining("error=invalid_client"),
+      )
+      errorSpy.mockRestore()
+    })
+
+    it("evicts cached access token when Gmail API returns 401 and refreshes on next send", async () => {
+      const config = new ConfigService({
+        GMAIL_CLIENT_ID: "client-id",
+        GMAIL_CLIENT_SECRET: "client-secret",
+        GMAIL_REFRESH_TOKEN: "refresh-token",
+        GMAIL_USER: "clinic@gmail.com",
+      })
+
+      let tokenCount = 0
+      const mockFetch = vi.fn().mockImplementation((url: string) => {
+        if (url === "https://oauth2.googleapis.com/token") {
+          tokenCount += 1
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              access_token: `access-token-${tokenCount}`,
+              expires_in: 3600,
+            }),
+          } as Response)
+        }
+        if (tokenCount === 1) {
+          return Promise.resolve({
+            ok: false,
+            status: 401,
+            text: async () => '{"error":{"code":401,"message":"Invalid Credentials"}}',
+          } as Response)
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ id: "gmail-msg-2" }),
+        } as Response)
+      })
+      globalThis.fetch = mockFetch
+
+      mailService = new MailService(config)
+      const firstSent = await mailService.sendPasswordResetEmail(
+        "doc@clinic.com",
+        "reset-tok-1",
+      )
+      const secondSent = await mailService.sendPasswordResetEmail(
+        "doc@clinic.com",
+        "reset-tok-2",
+      )
+
+      expect(firstSent).toBe(false)
+      expect(secondSent).toBe(true)
+      expect(tokenCount).toBe(2)
+    })
+
+    it("verifies SMTP fallback on startup when Gmail API OAuth2 fails with invalid_grant", async () => {
+      const config = new ConfigService({
+        NODE_ENV: "production",
+        GMAIL_CLIENT_ID: "client-id",
+        GMAIL_CLIENT_SECRET: "client-secret",
+        GMAIL_REFRESH_TOKEN: "expired-refresh-token",
+        GMAIL_USER: "clinic@gmail.com",
+        SMTP_HOST: "smtp.gmail.com",
+        SMTP_PORT: "587",
+        SMTP_USER: "clinic@gmail.com",
+        SMTP_PASS: "app-password",
+      })
+
+      globalThis.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 400,
+        text: async () =>
+          JSON.stringify({
+            error: "invalid_grant",
+            error_description: "Bad Request",
+          }),
+      } as Response)
+
+      mailService = new MailService(config)
+      const mockVerify = vi.fn().mockResolvedValue(true)
+      mailService.setTransporter({
+        sendMail: vi.fn(),
+        verify: mockVerify,
+      } as any)
+
+      await mailService.onModuleInit()
+      expect(mockVerify).toHaveBeenCalledTimes(1)
+    })
+
+    it("does not send duplicate email via SMTP when Gmail API succeeds", async () => {
+      const config = new ConfigService({
+        GMAIL_CLIENT_ID: "client-id",
+        GMAIL_CLIENT_SECRET: "client-secret",
+        GMAIL_REFRESH_TOKEN: "valid-refresh-token",
+        GMAIL_USER: "clinic@gmail.com",
+        SMTP_HOST: "smtp.gmail.com",
+        SMTP_PORT: "587",
+        SMTP_USER: "clinic@gmail.com",
+        SMTP_PASS: "app-password",
+      })
+
+      globalThis.fetch = vi.fn().mockImplementation((url: string) => {
+        if (url === "https://oauth2.googleapis.com/token") {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              access_token: "valid-access-token",
+              expires_in: 3600,
+            }),
+          } as Response)
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ id: "gmail-msg-ok" }),
+        } as Response)
+      })
+
+      mailService = new MailService(config)
+      const sendMailSpy = vi.fn()
+      mailService.setTransporter({ sendMail: sendMailSpy } as any)
+
+      const sent = await mailService.sendPasswordResetOtpEmail(
+        "doc@clinic.com",
+        "123456",
+      )
+
+      expect(sent).toBe(true)
+      expect(sendMailSpy).not.toHaveBeenCalled()
+    })
   })
 })

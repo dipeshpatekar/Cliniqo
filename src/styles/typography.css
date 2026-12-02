@@ -71,54 +71,54 @@
   --line-height-card-title: 1.35;
 
   /* --------------------------------------------------------------------------
-   * 5. BODY TEXT
+   * 5. BODY TEXT (+14% global readability scale)
    * Applied to:
    * - Standard body copy, descriptions, callouts, paragraphs
    * - Patient info rows, consultation summary items
    * -------------------------------------------------------------------------- */
-  --font-size-body: 14px;
+  --font-size-body: 15.96px;
   --font-weight-body: 400;
   --line-height-body: 1.5;
 
   /* Dense / compact body copy (table cells, list rows) */
-  --font-size-body-sm: 13px;
+  --font-size-body-sm: 14.82px;
   --line-height-body-sm: 1.45;
 
   /* --------------------------------------------------------------------------
-   * 6. LABELS
+   * 6. LABELS (+14% global readability scale)
    * Applied to:
    * - Form field labels (.field-label, label)
    * - Auth field labels (.auth-field > span)
    * - Table column headers (th, .label-sm)
    * - Switch / checkbox option titles
    * -------------------------------------------------------------------------- */
-  --font-size-label: 13px;
+  --font-size-label: 14.82px;
   --font-weight-label: 600;
   --line-height-label: 1.35;
   --letter-spacing-label: -0.05px;
 
   /* Micro table column & metadata label */
-  --font-size-label-sm: 11px;
+  --font-size-label-sm: 12.54px;
   --font-weight-label-sm: 600;
   --letter-spacing-label-sm: 0.35px;
 
   /* --------------------------------------------------------------------------
-   * 7. BUTTONS
+   * 7. BUTTONS (+14% global readability scale)
    * Applied to:
    * - Primary, secondary, danger, and ghost buttons (.btn)
    * - Small button controls (.btn-sm)
    * - Text action links (.text-btn)
    * -------------------------------------------------------------------------- */
-  --font-size-button: 14.5px;
+  --font-size-button: 16.53px;
   --font-weight-button: 500;
   --letter-spacing-button: -0.05px;
 
   /* Small button variant */
-  --font-size-button-sm: 13px;
+  --font-size-button-sm: 14.82px;
   --font-weight-button-sm: 500;
 
   /* --------------------------------------------------------------------------
-   * 8. INPUTS & FORM CONTROLS
+   * 8. INPUTS & FORM CONTROLS (+14% global readability scale)
    * Applied to:
    * - Text inputs (.input, input:not([type="checkbox"]):not([type="radio"]))
    * - Select elements (.select-input, select)
@@ -126,38 +126,38 @@
    * - Search boxes (.search-box input, .medicine-search-input)
    * - Auth inputs (.auth-input-wrap input)
    * -------------------------------------------------------------------------- */
-  --font-size-input: 13.5px;
+  --font-size-input: 15.39px;
   --font-weight-input: 400;
   --line-height-input: 1.4;
 
   /* --------------------------------------------------------------------------
-   * 9. SMALL & CAPTION TEXT
+   * 9. SMALL & CAPTION TEXT (+14% global readability scale)
    * Applied to:
    * - Field hints and helper notes (.field-hint, small)
    * - Error messages (.error-text, .auth-field-error)
    * - Status badges and pill indicators (.status-pill, .badge)
    * - Timestamps and sync details (.time, .sync-state)
    * -------------------------------------------------------------------------- */
-  --font-size-small: 11.5px;
+  --font-size-small: 13.11px;
   --font-weight-small: 400;
   --line-height-small: 1.4;
 
   /* Extra small micro-captions / tags */
-  --font-size-xs: 10px;
+  --font-size-xs: 11.4px;
   --font-weight-xs: 500;
   --line-height-xs: 1.35;
 
   /* --------------------------------------------------------------------------
-   * 10. NAVIGATION
+   * 10. NAVIGATION (+14% global readability scale)
    * Applied to:
    * - Left sidebar navigation links (.nav-item)
    * - Settings sub-navigation tabs (.settings-nav button)
    * - Clinical library navigation tabs (.library-tabs button)
    * - Sidebar category headers (.nav-label)
    * -------------------------------------------------------------------------- */
-  --font-size-nav: 14px;
+  --font-size-nav: 15.96px;
   --font-weight-nav: 500;
-  --font-size-nav-label: 10px;
+  --font-size-nav-label: 11.4px;
   --font-weight-nav-label: 700;
 
   /* --------------------------------------------------------------------------
@@ -169,15 +169,10 @@
   --font-weight-bold: 700;
 
   /* --------------------------------------------------------------------------
-   * 12. STANDARDIZED SETTINGS TYPOGRAPHY
+   * 12. STANDARDIZED SETTINGS TYPOGRAPHY (+14% for labels/options/tabs)
    * Reference: Patient Form Fields ("Date of birth", "Mobile number")
-   * Applied across ALL settings tabs to:
-   * - Form field labels (e.g. Full name, Mobile number, Clinic name)
-   * - Option titles (e.g. Show clinic logo, Dark mode, Show bill banner)
-   * - Subheadings (e.g. Custom banner image, Doctor's signature, Delivery history)
-   * - Navigation subtabs (e.g. Import History, Upload Excel / CSV, Standard Options)
    * -------------------------------------------------------------------------- */
-  --font-size-settings-label: 14px;
+  --font-size-settings-label: 15.96px;
   --font-weight-settings-label: 600;
   --letter-spacing-settings-label: -0.1px;
   --color-settings-label: var(--ink);
@@ -451,8 +446,6 @@ td {
 .settings-section label > span.field-label,
 .settings-section .option-list strong,
 .settings-section .appearance-card strong,
-.settings-section .subsection-title,
-.settings-section h3.subsection-title,
 .settings-section .banner-upload-copy strong,
 .settings-section .photo-upload strong,
 .settings-section .layout-preview strong,
@@ -468,6 +461,32 @@ td {
   color: var(--color-settings-label) !important;
   letter-spacing: var(--letter-spacing-settings-label) !important;
   line-height: 1.4 !important;
+}
+
+/* Preserve Settings subheadings at original size */
+.settings-section .subsection-title,
+.settings-section h3.subsection-title {
+  font-family: var(--font-family-base) !important;
+  font-size: 14px !important;
+  font-weight: var(--font-weight-settings-label) !important;
+  color: var(--color-settings-label) !important;
+  letter-spacing: var(--letter-spacing-settings-label) !important;
+  line-height: 1.4 !important;
+}
+
+/* Explicit Print Layout Protection: preserve pre-scale typography on all print pages & previews */
+.prescription-paper,
+.bill-paper,
+.discharge-print-paper {
+  --font-size-body: 14px;
+  --font-size-body-sm: 13px;
+  --font-size-label: 13px;
+  --font-size-label-sm: 11px;
+  --font-size-button: 14.5px;
+  --font-size-button-sm: 13px;
+  --font-size-input: 13.5px;
+  --font-size-small: 11.5px;
+  --font-size-xs: 10px;
 }
 
 .library-subtab.active {

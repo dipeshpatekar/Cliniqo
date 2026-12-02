@@ -33,8 +33,7 @@
 
 :root {
   font-family: var(--font-family-base);
-  font-size: var(--font-size-body);
-  /* ~10% typography scale */
+  font-size: 14px;
   color: #0F172A;
   background: #F8FAFC;
   font-synthesis: none;
@@ -108,6 +107,7 @@ body {
   margin: 0;
   min-width: 320px;
   min-height: 100vh;
+  font-size: var(--font-size-body);
   background: #F8FAFC;
   color: var(--ink);
   -webkit-font-smoothing: antialiased;
@@ -2993,17 +2993,21 @@ tbody tr:active {
   align-items: center;
   gap: 10px;
   text-align: left;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .patient-name>span:last-child {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  min-width: 0;
 }
 
 .patient-name strong {
-  font-size: 12px;
+  font-size: var(--font-size-body-sm);
   color: var(--ink);
+  overflow-wrap: anywhere;
 }
 
 .allergy-mini {
@@ -3205,7 +3209,7 @@ tbody tr:active {
 }
 
 .form-grid.patient-personal-row-2 {
-  grid-template-columns: minmax(296px, 1.45fr) minmax(145px, 0.85fr) minmax(0, 0.85fr) minmax(0, 0.85fr);
+  grid-template-columns: minmax(330px, 1.55fr) minmax(160px, 0.85fr) minmax(0, 0.8fr) minmax(0, 0.8fr);
 }
 
 @media (max-width: 1024px) {
@@ -3967,7 +3971,7 @@ tbody tr:active {
 }
 
 .form-grid.consultation-followup-grid {
-  grid-template-columns: 168px minmax(0, 1fr);
+  grid-template-columns: 184px minmax(0, 1fr);
   align-items: start;
 }
 
@@ -4246,7 +4250,7 @@ tbody tr:active {
   outline: 0;
   background: transparent;
   color: var(--ink);
-  font-size: 13px;
+  font-size: var(--font-size-input);
 }
 
 .medicine-options {

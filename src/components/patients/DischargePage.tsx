@@ -7,7 +7,6 @@ import {
   Check,
   ClipboardList,
   ExternalLink,
-  Eye,
   FileText,
   FlaskConical,
   HeartPulse,
@@ -70,10 +69,10 @@ export interface DischargePageProps {
   desktopSession?: DesktopSessionContext | null
   signatureImage?: { src: string; name: string } | string | null
   initialDischarge?: LocalIpdDischargeRecord | null
-  onPreviewDraft?: (draftRecord: LocalIpdDischargeRecord) => void
   onFinalized: (
     discharge: LocalIpdDischargeRecord,
     isEdit: boolean,
+    shouldPrint?: boolean,
   ) => Promise<void> | void
 }
 
@@ -190,7 +189,6 @@ export function DischargePage({
   desktopSession,
   signatureImage,
   initialDischarge = null,
-  onPreviewDraft,
   onFinalized,
 }: DischargePageProps) {
   const ownedInitialDischarge = useMemo(() => {
@@ -433,6 +431,23 @@ export function DischargePage({
       "",
   )
 
+  useEffect(() => {
+    if (
+      !ownedInitialDischarge &&
+      admission.status !== "DISCHARGED" &&
+      !admission.discharge_card_id &&
+      admission.attending_doctor_name?.trim()
+    ) {
+      setConsultantName(admission.attending_doctor_name.trim())
+    }
+  }, [
+    admission.id,
+    admission.attending_doctor_name,
+    admission.status,
+    admission.discharge_card_id,
+    ownedInitialDischarge,
+  ])
+
   const [autoSaveStatus, setAutoSaveStatus] = useState<
     "idle" | "saving" | "saved"
   >("idle")
@@ -440,7 +455,9 @@ export function DischargePage({
   const [isFinalizing, setIsFinalizing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const draftLoadedRef = useRef(false)
-  const finalizeRef = useRef<() => void>(() => {})
+  const finalizeRef = useRef<(shouldPrint?: boolean) => void>(() => {})
+  const finalizeInFlightRef = useRef(false)
+  const saveDraftRef = useRef<() => void>(() => {})
 
   const hydrateFromRecord = (rec: LocalIpdDischargeRecord) => {
     setDischargeDate(getIndiaDateTimeLocalString(rec.discharge_date))
@@ -674,8 +691,11 @@ export function DischargePage({
             if (typeof parsed.emergencyWarningMessage === "string")
               setEmergencyWarningMessage(parsed.emergencyWarningMessage)
             if (typeof parsed.rmoName === "string") setRmoName(parsed.rmoName)
-            if (typeof parsed.consultantName === "string")
+            if (admission.attending_doctor_name?.trim()) {
+              setConsultantName(admission.attending_doctor_name.trim())
+            } else if (typeof parsed.consultantName === "string") {
               setConsultantName(parsed.consultantName)
+            }
           }
         }
       }
@@ -685,7 +705,13 @@ export function DischargePage({
       .then((doc) => {
         if (!active) return
         setRmoName((curr) => curr.trim() || doc.name)
-        setConsultantName((curr) => curr.trim() || doc.coDoctorName || doc.name)
+        setConsultantName(
+          (curr) =>
+            curr.trim() ||
+            admission.attending_doctor_name?.trim() ||
+            doc.coDoctorName ||
+            doc.name,
+        )
       })
       .catch(() => {})
 
@@ -898,95 +924,14 @@ export function DischargePage({
     }
   }
 
-  const buildPreviewRecord = (): LocalIpdDischargeRecord => {
-    const payload = buildPayload()
-    const now = new Date().toISOString()
-    return {
-      id: ownedInitialDischarge?.id || `draft-${admission.id}`,
-      clinic_id: clinicId,
-      admission_id: admission.id,
-      patient_id: patient.id,
-      uhid: admission.uhid,
-      admission_number: admission.admission_number,
-      discharge_number:
-        ownedInitialDischarge?.discharge_number || "DRAFT PREVIEW",
-      admission_date: admission.admission_date,
-      discharge_date: payload.discharge_date,
-      final_diagnosis: payload.final_diagnosis,
-      treatment_summary: payload.treatment_summary,
-      procedures: payload.procedures,
-      discharge_medicines: payload.discharge_medicines,
-      discharge_medicines_text: payload.discharge_medicines_text,
-      chief_complaints_text: payload.chief_complaints_text,
-      discharge_instructions: payload.discharge_instructions,
-      follow_up_recommendations: payload.follow_up_recommendations,
-      attending_doctor_name: payload.attending_doctor_name,
-      attending_doctor_qualification: payload.attending_doctor_qualification,
-      attending_doctor_registration: payload.attending_doctor_registration,
-      department: admission.department,
-      ward: admission.ward,
-      room: admission.room,
-      bed: admission.bed,
-      condition_at_discharge: payload.condition_at_discharge,
-      clinical_notes: payload.clinical_notes,
-      vitals: payload.vitals,
-      systemic_examination: payload.systemic_examination,
-      investigations: payload.investigations,
-      further_plan: payload.further_plan,
-      rmo_name: payload.rmo_name,
-      rmo_qualification: null,
-      consultant_name: payload.consultant_name,
-      consultant_qualification: null,
-      consultant_registration: null,
-      nature_of_discharge: payload.nature_of_discharge,
-      secondary_diagnosis: null,
-      associated_conditions: null,
-      chief_complaints: payload.chief_complaints,
-      general_examination_findings: payload.general_examination_findings,
-      systemic_cvs: payload.systemic_cvs,
-      systemic_cns: payload.systemic_cns,
-      systemic_rs: payload.systemic_rs,
-      systemic_pa: payload.systemic_pa,
-      systemic_other: payload.systemic_other,
-      radiological_investigations: payload.radiological_investigations,
-      pathological_investigations: payload.pathological_investigations,
-      treatment_plan_medical: payload.treatment_plan_medical,
-      treatment_plan_surgical: payload.treatment_plan_surgical,
-      treatment_plan_other: payload.treatment_plan_other,
-      course_of_hospital: payload.course_of_hospital,
-      treatment_given_medicines: [],
-      diet_instructions: payload.diet_instructions,
-      activity_restrictions: payload.activity_restrictions,
-      wound_care: null,
-      follow_up_date: payload.follow_up_date,
-      emergency_contact_number: payload.emergency_contact_number,
-      emergency_warning_message: payload.emergency_warning_message,
-      emergency_warning_signs: [],
-      sync_status: ownedInitialDischarge?.sync_status || "LOCAL_ONLY",
-      local_version: ownedInitialDischarge?.local_version || 1,
-      created_at: ownedInitialDischarge?.created_at || now,
-      updated_at: now,
-    }
-  }
-
   const handleSaveDraftClick = () => {
     persistLocalDraft()
     setDraftSavedFlash(true)
     window.setTimeout(() => setDraftSavedFlash(false), 2000)
   }
 
-  const handlePreviewClick = () => {
-    persistLocalDraft()
-    const previewRec = buildPreviewRecord()
-    if (onPreviewDraft) {
-      onPreviewDraft(previewRec)
-    } else {
-      go("discharge-preview")
-    }
-  }
-
-  const handleFinalize = async () => {
-    if (isFinalizing) return
+  const handleFinalize = async (shouldPrint = false) => {
+    if (isFinalizing || finalizeInFlightRef.current) return
     if (!dischargeDate.trim()) {
       setError("Discharge date & time is required.")
       return
@@ -996,6 +941,7 @@ export function DischargePage({
       return
     }
 
+    finalizeInFlightRef.current = true
     setError(null)
     setIsFinalizing(true)
     try {
@@ -1008,29 +954,35 @@ export function DischargePage({
         window.localStorage?.removeItem(draftStorageKey)
       } catch {}
 
-      await onFinalized(record, isEditingFinalized)
+      await onFinalized(record, isEditingFinalized, shouldPrint)
     } catch (err: any) {
       setError(
         err?.message || "Failed to finalize discharge card. Please check details.",
       )
     } finally {
+      finalizeInFlightRef.current = false
       setIsFinalizing(false)
     }
   }
 
+  saveDraftRef.current = handleSaveDraftClick
   finalizeRef.current = handleFinalize
 
   useEffect(() => {
     if (typeof window === "undefined") return
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {
         const key = e.key.toLowerCase()
         if (key === "s") {
           e.preventDefault()
-          handleSaveDraftClick()
-        } else if (key === "f") {
+          saveDraftRef.current()
+        } else if (key === "f" && !e.shiftKey) {
           e.preventDefault()
-          finalizeRef.current()
+          finalizeRef.current(false)
+        } else if (key === "p" && !e.shiftKey) {
+          e.preventDefault()
+          finalizeRef.current(true)
         }
       }
     }
@@ -1442,31 +1394,31 @@ export function DischargePage({
             icon={FlaskConical}
             title="Pathological Investigations"
           >
-            <div className="dsc-list-stack">
-              <SimpleInvestigationList
-                entries={pathologicalInvestigations}
-                namePlaceholder="e.g. CBC / Serum Urea & Creat / ABG"
-                addLabel="Add Pathological Investigation"
-                onAdd={() =>
-                  setPathologicalInvestigations((prev) => [
-                    ...prev,
-                    makeEditableInvestigation({ date: "", name: "", findings: "" }),
-                  ])
-                }
-                onChange={(id, patch) =>
-                  setPathologicalInvestigations((prev) =>
-                    prev.map((e) => (e.id === id ? { ...e, ...patch } : e)),
-                  )
-                }
-                onRemove={(id) =>
-                  setPathologicalInvestigations((prev) =>
-                    prev.length > 1
-                      ? prev.filter((e) => e.id !== id)
-                      : [makeEditableInvestigation({ date: "", name: "", findings: "" })],
-                  )
-                }
-              />
-              {legacyInvestigationsNote.trim() && (
+            <SimpleInvestigationList
+              entries={pathologicalInvestigations}
+              namePlaceholder="e.g. CBC / Serum Urea & Creat / ABG"
+              addLabel="Add Pathological Investigation"
+              onAdd={() =>
+                setPathologicalInvestigations((prev) => [
+                  ...prev,
+                  makeEditableInvestigation({ date: "", name: "", findings: "" }),
+                ])
+              }
+              onChange={(id, patch) =>
+                setPathologicalInvestigations((prev) =>
+                  prev.map((e) => (e.id === id ? { ...e, ...patch } : e)),
+                )
+              }
+              onRemove={(id) =>
+                setPathologicalInvestigations((prev) =>
+                  prev.length > 1
+                    ? prev.filter((e) => e.id !== id)
+                    : [makeEditableInvestigation({ date: "", name: "", findings: "" })],
+                )
+              }
+            />
+            {legacyInvestigationsNote.trim() && (
+              <div style={{ marginTop: "12px" }}>
                 <Field label="Additional Investigation Notes">
                   <TextArea
                     rows={2}
@@ -1476,8 +1428,8 @@ export function DischargePage({
                     }
                   />
                 </Field>
-              )}
-            </div>
+              </div>
+            )}
           </ClinicalSection>
 
           {/* 7. Plan of Treatment (Management type selection + text boxes) */}
@@ -1733,20 +1685,11 @@ export function DischargePage({
             </Button>
             <Button
               type="button"
-              variant="secondary"
-              icon={Eye}
-              onClick={handlePreviewClick}
-              data-testid="preview-discharge-card-btn"
-            >
-              Preview Discharge Card
-            </Button>
-            <Button
-              type="button"
               className="consultation-finalize-action"
-              onClick={handleFinalize}
+              onClick={() => handleFinalize(false)}
               disabled={isFinalizing}
               loading={isFinalizing}
-              title="Finalize & Generate (Ctrl+F)"
+              title="Finalize & Generate (Ctrl+P to finalize & print)"
               data-testid="finalize-discharge-btn"
             >
               {isFinalizing

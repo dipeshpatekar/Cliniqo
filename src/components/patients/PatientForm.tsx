@@ -906,139 +906,143 @@ export function PatientForm({
           )}
 
           <FormSection icon={UserRound} title="Personal details">
-            <div className="form-grid four">
-              <Field
-                label="Full name"
-                required
-                error={
-                  submitted && !name.trim()
-                    ? "Full name is required"
-                    : undefined
-                }
-              >
-                <TextInput
-                  ref={nameInputRef}
-                  autoFocus
-                  name="name"
-                  required
-                  value={name}
-                  onChange={(event) => setName(event.target.value)}
-                  placeholder="Enter patient's full name"
-                  aria-invalid={submitted && !name.trim()}
-                />
-              </Field>
-
-              <Field label="Patient ID">
-                <TextInput value={patient?.id || nextPatientId} readOnly />
-              </Field>
-
-              <Field label="Age">
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "1fr 1fr",
-                    gap: "8px",
-                  }}
-                >
-                  <TextInput
-                    name="age"
-                    type="number"
-                    defaultValue={
-                      patient?.age !== undefined && patient?.age !== null
-                        ? patient.age
-                        : ""
-                    }
-                    placeholder="Years"
-                    min="0"
-                    max="120"
-                    aria-label="Age in years"
-                  />
-                  <TextInput
-                    name="ageMonths"
-                    type="number"
-                    defaultValue={
-                      patient?.ageMonths !== undefined &&
-                      patient?.ageMonths !== null
-                        ? patient.ageMonths
-                        : ""
-                    }
-                    placeholder="Months"
-                    min="0"
-                    max="11"
-                    aria-label="Age in months"
-                  />
-                </div>
-              </Field>
-
-              <Field label="Gender">
-                <SelectInput
-                  name="gender"
-                  defaultValue={patient?.gender || ""}
-                  style={{ height: "40px" }}
-                >
-                  <option value="">Select gender</option>
-                  <option>Female</option>
-                  <option>Male</option>
-                  <option>Non-binary</option>
-                  <option>Prefer not to say</option>
-                </SelectInput>
-              </Field>
-
-              <Field label="Registration Date & Time">
-                <DateTimeField
-                  name="registeredAt"
-                  dateAriaLabel="Registration Date"
-                  timeAriaLabel="Registration Time"
-                  value={registeredAt}
-                  onChange={(val) => setRegisteredAt(val)}
-                />
-              </Field>
-
-              {showDob && (
-                <Field label="Date of birth">
-                  <TextInput
-                    name="dateOfBirth"
-                    type="date"
-                    value={dateOfBirth}
-                    onChange={(e) => setDateOfBirth(e.target.value)}
-                  />
-                </Field>
-              )}
-
-              {showPhone && (
+            <div className="patient-personal-fields">
+              <div className="form-grid patient-personal-row-1">
                 <Field
-                  label="Mobile number"
+                  label="Full name"
+                  required
                   error={
-                    submitted && phone.trim() && normalizedPhone.length !== 10
-                      ? "Enter a valid 10-digit mobile number"
+                    submitted && !name.trim()
+                      ? "Full name is required"
                       : undefined
                   }
                 >
                   <TextInput
-                    name="phone"
-                    type="tel"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="+91 00000 00000"
-                    aria-invalid={
-                      submitted &&
-                      Boolean(phone.trim()) &&
-                      normalizedPhone.length !== 10
-                    }
+                    ref={nameInputRef}
+                    autoFocus
+                    name="name"
+                    required
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                    placeholder="Enter patient's full name"
+                    aria-invalid={submitted && !name.trim()}
                   />
                 </Field>
-              )}
 
-              {showAlternatePhone && (
-                <Field label="Alternate phone">
-                  <TextInput
-                    name="alternatePhone"
-                    type="tel"
-                    defaultValue={patient?.alternatePhone || ""}
-                    placeholder="+91 00000 00000"
+                <Field label="Patient ID">
+                  <TextInput value={patient?.id || nextPatientId} readOnly />
+                </Field>
+
+                <Field label="Age">
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "1fr 1fr",
+                      gap: "8px",
+                    }}
+                  >
+                    <TextInput
+                      name="age"
+                      type="number"
+                      defaultValue={
+                        patient?.age !== undefined && patient?.age !== null
+                          ? patient.age
+                          : ""
+                      }
+                      placeholder="Years"
+                      min="0"
+                      max="120"
+                      aria-label="Age in years"
+                    />
+                    <TextInput
+                      name="ageMonths"
+                      type="number"
+                      defaultValue={
+                        patient?.ageMonths !== undefined &&
+                        patient?.ageMonths !== null
+                          ? patient.ageMonths
+                          : ""
+                      }
+                      placeholder="Months"
+                      min="0"
+                      max="11"
+                      aria-label="Age in months"
+                    />
+                  </div>
+                </Field>
+
+                <Field label="Gender">
+                  <SelectInput
+                    name="gender"
+                    defaultValue={patient?.gender || ""}
+                    style={{ height: "40px" }}
+                  >
+                    <option value="">Select gender</option>
+                    <option>Female</option>
+                    <option>Male</option>
+                    <option>Non-binary</option>
+                    <option>Prefer not to say</option>
+                  </SelectInput>
+                </Field>
+              </div>
+
+              <div className="form-grid patient-personal-row-2">
+                <Field label="Registration Date & Time">
+                  <DateTimeField
+                    name="registeredAt"
+                    dateAriaLabel="Registration Date"
+                    timeAriaLabel="Registration Time"
+                    value={registeredAt}
+                    onChange={(val) => setRegisteredAt(val)}
                   />
                 </Field>
-              )}
+
+                {showDob && (
+                  <Field label="Date of birth">
+                    <TextInput
+                      name="dateOfBirth"
+                      type="date"
+                      value={dateOfBirth}
+                      onChange={(e) => setDateOfBirth(e.target.value)}
+                    />
+                  </Field>
+                )}
+
+                {showPhone && (
+                  <Field
+                    label="Mobile number"
+                    error={
+                      submitted && phone.trim() && normalizedPhone.length !== 10
+                        ? "Enter a valid 10-digit mobile number"
+                        : undefined
+                    }
+                  >
+                    <TextInput
+                      name="phone"
+                      type="tel"
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder="+91 00000 00000"
+                      aria-invalid={
+                        submitted &&
+                        Boolean(phone.trim()) &&
+                        normalizedPhone.length !== 10
+                      }
+                    />
+                  </Field>
+                )}
+
+                {showAlternatePhone && (
+                  <Field label="Alternate phone">
+                    <TextInput
+                      name="alternatePhone"
+                      type="tel"
+                      defaultValue={patient?.alternatePhone || ""}
+                      placeholder="+91 00000 00000"
+                    />
+                  </Field>
+                )}
+              </div>
 
               {showAddress && (
                 <Field label="Address" className="full">

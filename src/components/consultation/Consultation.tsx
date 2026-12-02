@@ -2402,10 +2402,11 @@ export function Consultation({
           </div>
 
           <FormSection icon={CalendarDays} title="Adv.">
-            <div className="form-grid two">
+            <div className="form-grid consultation-followup-grid">
               <Field label="Follow up date">
                 <TextInput
                   type="date"
+                  className="consultation-followup-date-input"
                   value={data.followUpDate}
                   onChange={(event) =>
                     updateData({ followUpDate: event.target.value })

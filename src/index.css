@@ -3194,6 +3194,37 @@ tbody tr:active {
   margin-top: 3px;
 }
 
+.patient-personal-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.form-grid.patient-personal-row-1 {
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.85fr) minmax(0, 1fr) minmax(0, 0.9fr);
+}
+
+.form-grid.patient-personal-row-2 {
+  grid-template-columns: minmax(296px, 1.45fr) minmax(145px, 0.85fr) minmax(0, 0.85fr) minmax(0, 0.85fr);
+}
+
+@media (max-width: 1024px) {
+  .form-grid.patient-personal-row-1 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .form-grid.patient-personal-row-2 {
+    grid-template-columns: minmax(280px, 1.3fr) repeat(auto-fit, minmax(160px, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .form-grid.patient-personal-row-1,
+  .form-grid.patient-personal-row-2 {
+    grid-template-columns: 1fr;
+  }
+}
+
 .patient-form-actions {
   background: var(--glass-surface);
   backdrop-filter: var(--glass-blur);
@@ -3933,6 +3964,28 @@ tbody tr:active {
   width: 120px;
   min-width: 120px;
   height: 40px;
+}
+
+.form-grid.consultation-followup-grid {
+  grid-template-columns: 168px minmax(0, 1fr);
+  align-items: start;
+}
+
+.consultation-followup-date-input {
+  width: 100%;
+  height: 40px;
+  min-height: 40px;
+}
+
+.advice-instructions-field {
+  min-width: 0;
+  width: 100%;
+}
+
+@media (max-width: 640px) {
+  .form-grid.consultation-followup-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 640px) {
@@ -8580,6 +8633,37 @@ button:not(:disabled):active {
   width: 100%;
 }
 
+.doctor-combobox-input-wrap {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+}
+
+.doctor-combobox-input-wrap .input {
+  width: 100%;
+  padding-right: 38px;
+}
+
+.doctor-combobox-toggle {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  border-radius: 6px;
+  cursor: pointer;
+  padding: 0;
+  margin: 0;
+  line-height: 1;
+}
+
 .medicine-combobox:has([aria-expanded="true"]),
 .medicine-combobox-open,
 .medicine-combobox.option-menu-open,
@@ -10018,7 +10102,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding-top: 12px;
+  padding-top: 0;
 }
 
 .dsc-repeat-row {
@@ -10148,14 +10232,48 @@ body {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
+  align-items: center;
   gap: 10px;
-  padding: 14px 18px;
-  border-radius: 14px;
-  background: var(--glass-surface);
-  border: 1px solid var(--glass-border);
 }
 
-/* Generated Discharge Summary Document (White A4, Teal Header, Clean Clinical Flow) */
+/* Generated Discharge Summary Document (White A4, Clean Clinical Flow matching Cliniqo.pdf) */
+.dsc-patient-info {
+  padding: 10px 0 12px;
+  border-bottom: 1px solid #cbd5e1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.dsc-patient-row {
+  display: grid;
+  grid-template-columns: 1.55fr 1.25fr 0.95fr;
+  gap: 16px;
+}
+
+.dsc-patient-row > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dsc-patient-row span {
+  color: #334155;
+  font-size: 9.5px !important;
+  text-transform: uppercase;
+  letter-spacing: 0.45px;
+  font-weight: 700;
+}
+
+.dsc-patient-row strong {
+  color: #0f172a;
+  font-size: 13px !important;
+  font-weight: 600;
+  margin: 0;
+}
+
 .dsc-patient-box {
   margin-top: 8px;
   border: 1px solid #cbd5e1;
@@ -10215,8 +10333,7 @@ body {
 }
 
 .dsc-section-block {
-  padding-bottom: 6px;
-  border-bottom: 1px solid #e2e8f0;
+  padding-bottom: 4px;
   break-inside: avoid;
   page-break-inside: avoid;
 }
@@ -10275,9 +10392,9 @@ body {
 }
 
 .dsc-emergency-box {
-  margin-top: 6px;
-  padding: 8px 10px;
-  border: 1px solid #cbd5e1;
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-top: 1px solid #cbd5e1;
   border-left: 3px solid #068d94;
   background: #ffffff;
   break-inside: avoid;
@@ -10333,6 +10450,8 @@ body {
     background: #ffffff !important;
   }
 
+  .dsc-patient-info,
+  .dsc-patient-row,
   .dsc-patient-box,
   .dsc-patient-box-top,
   .dsc-patient-box-stay,
@@ -10342,6 +10461,10 @@ body {
   .discharge-print-footer-push {
     break-inside: avoid !important;
     page-break-inside: avoid !important;
+  }
+
+  .dsc-patient-row {
+    grid-template-columns: 1.55fr 1.25fr 0.95fr !important;
   }
 
   .dsc-section-heading {

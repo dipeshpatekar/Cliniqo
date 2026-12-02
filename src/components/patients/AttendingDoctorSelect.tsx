@@ -192,7 +192,7 @@ export function AttendingDoctorSelect({
         isOpen && "doctor-combobox-open option-menu-open",
       )}
     >
-      <div className="relative w-full">
+      <div className="doctor-combobox-input-wrap">
         <input
           ref={inputRef}
           id={id}
@@ -225,7 +225,7 @@ export function AttendingDoctorSelect({
           aria-haspopup="listbox"
           aria-controls={listId}
           aria-label="Attending Doctor"
-          className={cn("input pr-9 w-full", className)}
+          className={cn("input pr-10 w-full", className)}
         />
 
         <button
@@ -242,7 +242,7 @@ export function AttendingDoctorSelect({
               return next
             })
           }}
-          className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-7 h-7 rounded-md text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors focus:outline-none"
+          className="doctor-combobox-toggle text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors focus:outline-none"
         >
           <ChevronDown
             size={16}

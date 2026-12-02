@@ -153,6 +153,26 @@ export function IpdAdmissionModal({
           bed: bed.trim(),
           clinical_notes: clinicalNotes.trim() || null,
         })
+        if (result.status !== "DISCHARGED") {
+          try {
+            if (typeof window !== "undefined" && window.localStorage) {
+              const draftKey = `cliniqo_ipd_discharge_draft_${clinicId}_${patient.id}_${result.id}`
+              const rawDraft = window.localStorage.getItem(draftKey)
+              if (rawDraft) {
+                const parsed = JSON.parse(rawDraft)
+                if (
+                  parsed &&
+                  typeof parsed === "object" &&
+                  (!parsed.patientId || parsed.patientId === patient.id) &&
+                  (!parsed.admissionId || parsed.admissionId === result.id)
+                ) {
+                  parsed.consultantName = result.attending_doctor_name
+                  window.localStorage.setItem(draftKey, JSON.stringify(parsed))
+                }
+              }
+            }
+          } catch {}
+        }
       } else {
         result = await admitPatientToIpd({
           clinic_id: clinicId,

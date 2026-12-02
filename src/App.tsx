@@ -272,7 +272,7 @@ const SAMPLE_PREVIEW_DISCHARGE_PATIENT: Patient = {
   id: "sample-discharge-patient",
   displayId: "SAMPLE 0001",
   patientCode: "SAMPLE 0001",
-  uhid: "SAM-PLE-2026-000001",
+  uhid: "SAM2026000001",
   name: "Sample Patient",
   initials: "SP",
   age: 42,
@@ -288,8 +288,8 @@ const SAMPLE_PREVIEW_DISCHARGE_ADMISSION: LocalIpdAdmissionRecord = {
   id: "sample-discharge-admission",
   clinic_id: "sample-clinic",
   patient_id: "sample-discharge-patient",
-  uhid: "SAM-PLE-2026-000001",
-  admission_number: "ADM-SAM-PLE-2026-00001",
+  uhid: "SAM2026000001",
+  admission_number: "202600001",
   admission_date: "2026-11-28T10:15",
   status: "DISCHARGED",
   discharged_at: "2026-11-30T16:30",
@@ -312,8 +312,8 @@ const SAMPLE_PREVIEW_DISCHARGE_RECORD: LocalIpdDischargeRecord = {
   clinic_id: "sample-clinic",
   patient_id: "sample-discharge-patient",
   admission_id: "sample-discharge-admission",
-  uhid: "SAM-PLE-2026-000001",
-  admission_number: "ADM-SAM-PLE-2026-00001",
+  uhid: "SAM2026000001",
+  admission_number: "202600001",
   discharge_number: "DSC-2026-0104",
   admission_date: "2026-11-28T10:15",
   discharge_date: "2026-11-30T16:30",
@@ -485,6 +485,7 @@ export default function App({
     useState(false)
   const [isDischargeDraftPreview, setIsDischargeDraftPreview] =
     useState(false)
+  const [autoPrintDischarge, setAutoPrintDischarge] = useState(false)
   const [dischargePreviewReturnPage, setDischargePreviewReturnPage] = useState<
     "patient-profile" | "discharge" | "settings"
   >("patient-profile")
@@ -1719,6 +1720,15 @@ export default function App({
     latestAdmission?: LocalIpdAdmissionRecord,
   ) => {
     setPatientsRefreshTrigger((v) => v + 1)
+    if (latestAdmission) {
+      setDischargeTargetAdmission((curr) =>
+        curr &&
+        curr.id === latestAdmission.id &&
+        curr.patient_id === patientId
+          ? latestAdmission
+          : curr,
+      )
+    }
     const applyIpdUpdate = (p: Patient): Patient => {
       if (p.id !== patientId) return p
       if (latestAdmission) {
@@ -3578,17 +3588,11 @@ export default function App({
         desktopSession={desktopSession}
         signatureImage={doctorSignatureImage}
         initialDischarge={activeDischargeRecord}
-        onPreviewDraft={(draftRecord) => {
-          setActiveDischargeRecord(draftRecord)
-          setIsDischargeNewlyFinalized(false)
-          setIsDischargeDraftPreview(true)
-          setDischargePreviewReturnPage("discharge")
-          go("discharge-preview")
-        }}
-        onFinalized={async (discharge) => {
+        onFinalized={async (discharge, _isEdit, shouldPrint) => {
           setActiveDischargeRecord(discharge)
           setIsDischargeNewlyFinalized(true)
           setIsDischargeDraftPreview(false)
+          setAutoPrintDischarge(Boolean(shouldPrint))
           setDischargePreviewReturnPage("patient-profile")
           setDischargeTargetAdmission((curr) =>
             curr && curr.id === discharge.admission_id
@@ -3653,6 +3657,8 @@ export default function App({
           isSampleDischargePreview ? false : isDischargeDraftPreview
         }
         isSamplePreview={isSampleDischargePreview}
+        autoPrint={isSampleDischargePreview ? false : autoPrintDischarge}
+        onAutoPrintComplete={() => setAutoPrintDischarge(false)}
         returnPage={dischargePreviewReturnPage}
         onEditDischarge={() => {
           setIsDischargeNewlyFinalized(false)

@@ -639,30 +639,29 @@ export function SettingsProfile({
                   <div
                     key={doc.id}
                     style={{
+                      position: "relative",
                       padding: "16px",
                       borderRadius: "8px",
                       border: "1px solid var(--border-subtle, #e2e8f0)",
                       background: "var(--bg-card-subtle, #f8fafc)",
                     }}
                   >
-                    <div
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
                       style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "flex-end",
-                        marginBottom: "8px",
+                        position: "absolute",
+                        top: "8px",
+                        right: "10px",
+                        color: "#ef4444",
+                        fontSize: "12px",
+                        zIndex: 1,
                       }}
+                      onClick={() => handleRemoveCoDoctor(doc.id)}
                     >
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        style={{ color: "#ef4444", fontSize: "12px" }}
-                        onClick={() => handleRemoveCoDoctor(doc.id)}
-                      >
-                        Remove
-                      </Button>
-                    </div>
+                      Remove
+                    </Button>
                     <div className="form-grid two">
                       <Field label="Co-Doctor / Consultant name">
                         <TextInput

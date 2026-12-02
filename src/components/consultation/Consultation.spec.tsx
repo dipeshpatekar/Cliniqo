@@ -142,10 +142,12 @@ describe("Consultation Components & UX", () => {
       expect(html).toContain("Acute Pharyngitis")
       expect(html).toContain("Paracetamol")
       expect(html).toContain("Finalize prescription")
-      // Check Adv. terminology
+      // Check Adv. terminology and responsive Follow-up layout
       expect(html).toContain("Adv.")
       expect(html).toContain("Follow up date")
       expect(html).toContain("Adv. instructions")
+      expect(html).toContain("consultation-followup-grid")
+      expect(html).toContain("consultation-followup-date-input")
       // Check Medical background on consultation
       expect(html).toContain("Medical background")
       expect(html).toContain("Known allergies")
@@ -853,6 +855,8 @@ describe("Consultation Components & UX", () => {
       // 2. Prescription preview renders the food instruction along with the custom formulation
       const previewHtml = renderToString(
         <PrescriptionPreview
+          go={() => {}}
+          returnPage="consultation"
           patient={samplePatient}
           data={{
             ...sampleData,
@@ -1459,7 +1463,6 @@ describe("Consultation Components & UX", () => {
           }}
           onDataChange={() => {}}
           desktopSession={{
-            token: "tok_123",
             doctor_id: "doc_1",
             doctor_name: "Dr. Test",
             doctor_email: "test@example.com",
@@ -1492,7 +1495,6 @@ describe("Consultation Components & UX", () => {
           onDataChange={() => {}}
           customChiefComplaints={loadedSuggestions}
           desktopSession={{
-            token: "tok_123",
             doctor_id: "doc_1",
             doctor_name: "Dr. Test",
             doctor_email: "test@example.com",
@@ -1531,7 +1533,6 @@ describe("Consultation Components & UX", () => {
           }}
           onDataChange={() => {}}
           desktopSession={{
-            token: "tok_123",
             doctor_id: "doc_1",
             doctor_name: "Dr. Test",
             doctor_email: "test@example.com",

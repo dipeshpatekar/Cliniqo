@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react"
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import {
   AlertCircle,
   ArrowLeft,
@@ -21,6 +21,7 @@ import {
   formatDateTimeDDMMYYYY,
   formatMedicineDose,
   formatPatientAgeGender,
+  getPublicPatientId,
   type Page,
   type Patient,
 } from "../../types"
@@ -59,23 +60,67 @@ export interface DischargePreviewProps {
   isNewlyFinalized?: boolean
   isDraftPreview?: boolean
   isSamplePreview?: boolean
+  autoPrint?: boolean
+  onAutoPrintComplete?: () => void
   returnPage?: "patient-profile" | "discharge" | "settings"
   onEditDischarge: () => void
   onAddPatient?: () => void
+}
+
+interface ClinicalSubItem {
+  weight: number
+  node: ReactNode
 }
 
 interface ClinicalSectionBlock {
   key: string
   weight: number
   node: ReactNode
+  heading?: string
+  headingWeight?: number
+  items?: ClinicalSubItem[]
 }
 
-function estimateLinesWeight(text?: string | null, base = 38): number {
+function estimateTextHeight(
+  text?: string | null,
+  charsPerLine = 86,
+  lineHeight = 17.5,
+): number {
   const s = (text || "").trim()
   if (!s) return 0
-  const explicitLines = s.split("\n").length
-  const wrappedLines = Math.ceil(s.length / 78)
-  return base + Math.max(explicitLines, wrappedLines) * 18
+  const lines = s.split("\n")
+  let totalLines = 0
+  for (const line of lines) {
+    totalLines += Math.max(1, Math.ceil(line.length / charsPerLine))
+  }
+  return totalLines * lineHeight
+}
+
+function splitParagraphItems(
+  text: string,
+  keyPrefix: string,
+): ClinicalSubItem[] {
+  const lines = text.split("\n")
+  const items: ClinicalSubItem[] = []
+  lines.forEach((line, idx) => {
+    const trimmed = line.trim()
+    if (!trimmed) {
+      items.push({
+        weight: 10,
+        node: <div key={`${keyPrefix}-sp-${idx}`} style={{ height: "6px" }} />,
+      })
+    } else {
+      items.push({
+        weight: estimateTextHeight(trimmed) + 3,
+        node: (
+          <p key={`${keyPrefix}-${idx}`} style={{ whiteSpace: "pre-wrap" }}>
+            {trimmed}
+          </p>
+        ),
+      })
+    }
+  })
+  return items
 }
 
 function formatMedicineLine(m: IpdDischargeMedicine): string {
@@ -98,25 +143,116 @@ function formatMedicineLine(m: IpdDischargeMedicine): string {
   return notes ? `${head} — ${notes}` : head
 }
 
+function renderSplitSectionBlock(
+  key: string,
+  heading: string | undefined,
+  items: ClinicalSubItem[],
+  weight: number,
+): ClinicalSectionBlock {
+  return {
+    key,
+    weight,
+    node: (
+      <section className="dsc-section-block" key={key}>
+        {heading && <h3 className="dsc-section-heading">{heading}</h3>}
+        <div className="dsc-section-content">{items.map((it) => it.node)}</div>
+      </section>
+    ),
+  }
+}
+
 function paginateClinicalBlocks(
   blocks: ClinicalSectionBlock[],
-  pageCapacity = 540,
+  firstPageCapacity = 650,
+  subsequentPageCapacity = 790,
 ): ClinicalSectionBlock[][] {
   if (blocks.length === 0) return [[]]
   const pages: ClinicalSectionBlock[][] = []
   let current: ClinicalSectionBlock[] = []
   let used = 0
 
-  for (const block of blocks) {
-    if (current.length > 0 && used + block.weight > pageCapacity) {
-      pages.push(current)
-      current = [block]
-      used = block.weight
-    } else {
-      current.push(block)
-      used += block.weight
+  const getActiveCapacity = () =>
+    pages.length === 0 ? firstPageCapacity : subsequentPageCapacity
+
+  const pushBlockWithSplitting = (block: ClinicalSectionBlock) => {
+    const items = block.items
+    if (!items || items.length <= 1) {
+      const activeCapacity = getActiveCapacity()
+      if (current.length > 0 && used + block.weight > activeCapacity) {
+        pages.push(current)
+        current = [block]
+        used = block.weight
+      } else {
+        current.push(block)
+        used += block.weight
+      }
+      return
+    }
+
+    let remainingItems = [...items]
+    let chunkIndex = 0
+    while (remainingItems.length > 0) {
+      const activeCapacity = getActiveCapacity()
+      const showHeading = chunkIndex === 0 ? block.heading : undefined
+      const headingWt = showHeading ? block.headingWeight ?? 28 : 8
+      const minNeeded = headingWt + remainingItems[0].weight
+      const available = activeCapacity - used
+
+      if (current.length > 0 && available < minNeeded) {
+        pages.push(current)
+        current = []
+        used = 0
+        continue
+      }
+
+      const fitted: ClinicalSubItem[] = []
+      let chunkWeight = headingWt
+      const effectiveLimit =
+        current.length === 0
+          ? Math.max(activeCapacity, minNeeded)
+          : activeCapacity - used
+
+      while (remainingItems.length > 0) {
+        const nextItem = remainingItems[0]
+        if (fitted.length > 0 && chunkWeight + nextItem.weight > effectiveLimit) {
+          break
+        }
+        fitted.push(remainingItems.shift()!)
+        chunkWeight += nextItem.weight
+      }
+
+      current.push(
+        renderSplitSectionBlock(
+          chunkIndex === 0 ? block.key : `${block.key}-part-${chunkIndex}`,
+          showHeading,
+          fitted,
+          chunkWeight,
+        ),
+      )
+      used += chunkWeight
+      chunkIndex += 1
+
+      if (remainingItems.length > 0) {
+        pages.push(current)
+        current = []
+        used = 0
+      }
     }
   }
+
+  for (const block of blocks) {
+    const activeCapacity = getActiveCapacity()
+    if (current.length === 0 && block.weight <= activeCapacity) {
+      current.push(block)
+      used = block.weight
+    } else if (used + block.weight <= activeCapacity) {
+      current.push(block)
+      used += block.weight
+    } else {
+      pushBlockWithSplitting(block)
+    }
+  }
+
   if (current.length > 0) {
     pages.push(current)
   }
@@ -139,6 +275,8 @@ export function DischargePreview({
   isNewlyFinalized = false,
   isDraftPreview = false,
   isSamplePreview = false,
+  autoPrint = false,
+  onAutoPrintComplete,
   returnPage = "patient-profile",
   onEditDischarge,
   onAddPatient,
@@ -257,6 +395,27 @@ export function DischargePreview({
     }
   }, [])
 
+  const hasAutoPrintedRef = useRef(false)
+  const onAutoPrintCompleteRef = useRef(onAutoPrintComplete)
+  onAutoPrintCompleteRef.current = onAutoPrintComplete
+
+  useEffect(() => {
+    if (!autoPrint) {
+      hasAutoPrintedRef.current = false
+      return
+    }
+    if (isSamplePreview || !dischargeRecord || hasAutoPrintedRef.current) {
+      return
+    }
+    const timer = window.setTimeout(() => {
+      if (hasAutoPrintedRef.current) return
+      hasAutoPrintedRef.current = true
+      performDischargePrintOnly()
+      onAutoPrintCompleteRef.current?.()
+    }, 150)
+    return () => window.clearTimeout(timer)
+  }, [autoPrint, isSamplePreview, dischargeRecord])
+
   const ownedRecord =
     dischargeRecord &&
     dischargeRecord.admission_id === admission.id &&
@@ -342,7 +501,7 @@ export function DischargePreview({
       ownedRecord?.final_diagnosis?.trim() || admission.diagnosis?.trim() || ""
     blocks.push({
       key: "diagnosis",
-      weight: 40 + estimateLinesWeight(primaryDiag, 12),
+      weight: 30 + estimateTextHeight(primaryDiag || "—"),
       node: (
         <section className="dsc-section-block" key="diagnosis">
           <h3 className="dsc-section-heading">Diagnosis :</h3>
@@ -360,9 +519,15 @@ export function DischargePreview({
         ? ownedRecord.chief_complaints.join("\n")
         : admission.admission_reason?.trim() || "")
     if (complaintsText) {
+      const complaintItems = splitParagraphItems(complaintsText, "complaints")
+      const complaintsWeight =
+        30 + complaintItems.reduce((sum, it) => sum + it.weight, 0)
       blocks.push({
         key: "complaints",
-        weight: 36 + estimateLinesWeight(complaintsText, 14),
+        weight: complaintsWeight,
+        heading: "Chief Complaints on Admission :",
+        headingWeight: 28,
+        items: complaintItems,
         node: (
           <section className="dsc-section-block" key="complaints">
             <h3 className="dsc-section-heading">
@@ -389,42 +554,43 @@ export function DischargePreview({
     if (hasVitals || genOther) {
       blocks.push({
         key: "general-exam",
-        weight: 44 + (hasVitals ? 36 : 0) + estimateLinesWeight(genOther, 0),
+        weight: 30 + (hasVitals ? 24 : 0) + estimateTextHeight(genOther),
         node: (
           <section className="dsc-section-block" key="general-exam">
             <h3 className="dsc-section-heading">General/Local Examination :</h3>
             <div className="dsc-section-content">
               {hasVitals && (
                 <div className="dsc-vitals-inline">
-                  {(vitals?.systolic || vitals?.diastolic) && (
-                    <p>
-                      <strong>BP:</strong>{" "}
-                      {`${vitals?.systolic || "—"}/${vitals?.diastolic || "—"} mmHg`}
-                    </p>
-                  )}
                   <p>
+                    {(vitals?.systolic || vitals?.diastolic) && (
+                      <span>
+                        <strong>BP:</strong>{" "}
+                        {`${vitals?.systolic || "—"}/${vitals?.diastolic || "—"} mmHg`}
+                      </span>
+                    )}
                     {vitals?.heart_rate && (
                       <span>
+                        {vitals?.systolic || vitals?.diastolic ? " · " : ""}
                         <strong>Pulse:</strong> {vitals.heart_rate} /min
                       </span>
                     )}
                     {vitals?.spo2 && (
                       <span>
-                        {vitals?.heart_rate ? " · " : ""}
+                        {vitals?.systolic || vitals?.diastolic || vitals?.heart_rate ? " · " : ""}
                         <strong>SpO₂:</strong> {vitals.spo2}%
                       </span>
                     )}
                     {vitals?.temperature && (
                       <span>
-                        {vitals?.heart_rate || vitals?.spo2 ? " · " : ""}
+                        {vitals?.systolic || vitals?.diastolic || vitals?.heart_rate || vitals?.spo2 ? " · " : ""}
                         <strong>Temp:</strong> {vitals.temperature} °F
                       </span>
                     )}
                     {vitals?.height && (
-                      <span> · Height: {vitals.height} cm</span>
+                      <span> · <strong>Height:</strong> {vitals.height} cm</span>
                     )}
                     {vitals?.weight && (
-                      <span> · Weight: {vitals.weight} kg</span>
+                      <span> · <strong>Weight:</strong> {vitals.weight} kg</span>
                     )}
                   </p>
                 </div>
@@ -455,12 +621,19 @@ export function DischargePreview({
     const fallbackSys =
       sysLines.length === 0 ? ownedRecord?.systemic_examination?.trim() || "" : ""
     if (sysLines.length > 0 || fallbackSys) {
+      const sysItems: ClinicalSubItem[] =
+        sysLines.length > 0
+          ? sysLines.map((line, i) => ({
+              weight: estimateTextHeight(line) + 3,
+              node: <p key={`sys-${i}`}>{line}</p>,
+            }))
+          : splitParagraphItems(fallbackSys, "sys-fb")
       blocks.push({
         key: "systemic-exam",
-        weight:
-          36 +
-          sysLines.length * 18 +
-          estimateLinesWeight(fallbackSys, 0),
+        weight: 30 + sysItems.reduce((sum, it) => sum + it.weight, 0),
+        heading: "Systemic Examination :",
+        headingWeight: 28,
+        items: sysItems,
         node: (
           <section className="dsc-section-block" key="systemic-exam">
             <h3 className="dsc-section-heading">Systemic Examination :</h3>
@@ -478,25 +651,35 @@ export function DischargePreview({
 
     // 5. Radiological Investigations (Date & Name only)
     if (radInvestigations.length > 0) {
+      const radItems: ClinicalSubItem[] = radInvestigations.map((inv, idx) => {
+        const dateStr = inv.date
+          ? formatDateDDMMYYYY(inv.date) || inv.date
+          : ""
+        const text = [dateStr, inv.name].filter(Boolean).join(" - ")
+        return {
+          weight: estimateTextHeight(text) + 5,
+          node: (
+            <div key={`rad-${idx}`} className="dsc-inv-entry">
+              <p>
+                <strong>{text}</strong>
+              </p>
+            </div>
+          ),
+        }
+      })
       blocks.push({
         key: "radiological",
-        weight: 42 + radInvestigations.length * 24,
+        weight: 30 + radItems.reduce((sum, it) => sum + it.weight, 0),
+        heading: "Radiological Investigations :",
+        headingWeight: 28,
+        items: radItems,
         node: (
           <section className="dsc-section-block" key="radiological">
             <h3 className="dsc-section-heading">
               Radiological Investigations :
             </h3>
             <div className="dsc-section-content">
-              {radInvestigations.map((inv, idx) => (
-                <div key={idx} className="dsc-inv-entry">
-                  {inv.date && (
-                    <div className="dsc-inv-date">
-                      {formatDateDDMMYYYY(inv.date) || inv.date}
-                    </div>
-                  )}
-                  <p>{inv.name ? <strong>{inv.name}</strong> : null}</p>
-                </div>
-              ))}
+              {radItems.map((it) => it.node)}
             </div>
           </section>
         ),
@@ -506,35 +689,40 @@ export function DischargePreview({
     // 6. Pathological Investigations
     const legacyInv = ownedRecord?.investigations?.trim() || ""
     if (pathInvestigations.length > 0 || legacyInv) {
+      const pathItems: ClinicalSubItem[] = pathInvestigations.map((inv, idx) => {
+        const dateStr = inv.date
+          ? formatDateDDMMYYYY(inv.date) || inv.date
+          : ""
+        const title = [dateStr, inv.name].filter(Boolean).join(" - ")
+        const fullText = inv.findings ? `${title} — ${inv.findings}` : title
+        return {
+          weight: estimateTextHeight(fullText) + 5,
+          node: (
+            <div key={`path-${idx}`} className="dsc-inv-entry">
+              <p>
+                <strong>{title}</strong>
+                {inv.findings ? ` — ${inv.findings}` : ""}
+              </p>
+            </div>
+          ),
+        }
+      })
+      if (legacyInv) {
+        pathItems.push(...splitParagraphItems(legacyInv, "path-legacy"))
+      }
       blocks.push({
         key: "pathological",
-        weight:
-          42 +
-          pathInvestigations.length * 30 +
-          estimateLinesWeight(legacyInv, 0),
+        weight: 30 + pathItems.reduce((sum, it) => sum + it.weight, 0),
+        heading: "Pathological Investigations :",
+        headingWeight: 28,
+        items: pathItems,
         node: (
           <section className="dsc-section-block" key="pathological">
             <h3 className="dsc-section-heading">
               Pathological Investigations :
             </h3>
             <div className="dsc-section-content">
-              {pathInvestigations.map((inv, idx) => (
-                <div key={idx} className="dsc-inv-entry">
-                  {inv.date && (
-                    <div className="dsc-inv-date">
-                      {formatDateDDMMYYYY(inv.date) || inv.date}
-                    </div>
-                  )}
-                  <p>
-                    {inv.name ? <strong>{inv.name}</strong> : null}
-                    {inv.name && inv.findings ? " — " : ""}
-                    {inv.findings}
-                  </p>
-                </div>
-              ))}
-              {legacyInv && (
-                <p style={{ whiteSpace: "pre-wrap" }}>{legacyInv}</p>
-              )}
+              {pathItems.map((it) => it.node)}
             </div>
           </section>
         ),
@@ -549,30 +737,47 @@ export function DischargePreview({
       ownedRecord?.further_plan?.trim() ||
       ""
     if (planMedical || planSurgical || planOther) {
+      const planItems: ClinicalSubItem[] = []
+      if (planMedical) {
+        planItems.push({
+          weight: 21 + estimateTextHeight(planMedical),
+          node: (
+            <div key="plan-med">
+              <p>
+                <strong>Medical Management:</strong>
+              </p>
+              <p style={{ whiteSpace: "pre-wrap" }}>{planMedical}</p>
+            </div>
+          ),
+        })
+      }
+      if (planSurgical) {
+        planItems.push({
+          weight: 21 + estimateTextHeight(planSurgical),
+          node: (
+            <div key="plan-surg">
+              <p>
+                <strong>Surgical Management:</strong>
+              </p>
+              <p style={{ whiteSpace: "pre-wrap" }}>{planSurgical}</p>
+            </div>
+          ),
+        })
+      }
+      if (planOther) {
+        planItems.push(...splitParagraphItems(planOther, "plan-other"))
+      }
       blocks.push({
         key: "plan",
-        weight:
-          36 +
-          estimateLinesWeight(planMedical, 4) +
-          estimateLinesWeight(planSurgical, 4) +
-          estimateLinesWeight(planOther, 4),
+        weight: 30 + planItems.reduce((sum, it) => sum + it.weight, 0),
+        heading: "Plan of Treatment :",
+        headingWeight: 28,
+        items: planItems,
         node: (
           <section className="dsc-section-block" key="plan">
             <h3 className="dsc-section-heading">Plan of Treatment :</h3>
             <div className="dsc-section-content">
-              {planMedical && (
-                <p>
-                  <strong>Medical Management:</strong> {planMedical}
-                </p>
-              )}
-              {planSurgical && (
-                <p>
-                  <strong>Surgical Management:</strong> {planSurgical}
-                </p>
-              )}
-              {planOther && (
-                <p style={{ whiteSpace: "pre-wrap" }}>{planOther}</p>
-              )}
+              {planItems.map((it) => it.node)}
             </div>
           </section>
         ),
@@ -587,21 +792,31 @@ export function DischargePreview({
       ""
     const condAtDischarge = ownedRecord?.condition_at_discharge?.trim() || ""
     if (courseText || condAtDischarge) {
+      const courseItems: ClinicalSubItem[] = []
+      if (courseText) {
+        courseItems.push(...splitParagraphItems(courseText, "course"))
+      }
+      if (condAtDischarge) {
+        courseItems.push({
+          weight: estimateTextHeight(`Condition at Discharge: ${condAtDischarge}`) + 3,
+          node: (
+            <p key="course-cond">
+              <strong>Condition at Discharge:</strong> {condAtDischarge}
+            </p>
+          ),
+        })
+      }
       blocks.push({
         key: "course",
-        weight: estimateLinesWeight(courseText, 44),
+        weight: 30 + courseItems.reduce((sum, it) => sum + it.weight, 0),
+        heading: "Course of Hospital :",
+        headingWeight: 28,
+        items: courseItems,
         node: (
           <section className="dsc-section-block" key="course">
             <h3 className="dsc-section-heading">Course of Hospital :</h3>
             <div className="dsc-section-content">
-              {courseText && (
-                <p style={{ whiteSpace: "pre-wrap" }}>{courseText}</p>
-              )}
-              {condAtDischarge && (
-                <p>
-                  <strong>Condition at Discharge:</strong> {condAtDischarge}
-                </p>
-              )}
+              {courseItems.map((it) => it.node)}
             </div>
           </section>
         ),
@@ -615,9 +830,13 @@ export function DischargePreview({
         ? treatmentGivenMeds.map((m) => formatMedicineLine(m)).join("\n")
         : "")
     if (treatmentGivenText) {
+      const tgItems = splitParagraphItems(treatmentGivenText, "tg")
       blocks.push({
         key: "treatment-given",
-        weight: 42 + estimateLinesWeight(treatmentGivenText, 18),
+        weight: 30 + tgItems.reduce((sum, it) => sum + it.weight, 0),
+        heading: "Treatment Given :",
+        headingWeight: 28,
+        items: tgItems,
         node: (
           <section className="dsc-section-block" key="treatment-given">
             <h3 className="dsc-section-heading">Treatment Given :</h3>
@@ -648,48 +867,72 @@ export function DischargePreview({
       fRec ||
       dAdvice
     ) {
+      const adviceItems: ClinicalSubItem[] = []
+      if (dischargeMedsText) {
+        adviceItems.push({
+          weight: 24 + estimateTextHeight(dischargeMedsText),
+          node: (
+            <div key="adv-meds" className="dsc-advice-meds">
+              <p>
+                <strong>Discharge Medications:</strong>
+              </p>
+              <p style={{ whiteSpace: "pre-wrap", marginTop: "4px" }}>
+                {dischargeMedsText}
+              </p>
+            </div>
+          ),
+        })
+      }
+      if (diet) {
+        adviceItems.push({
+          weight: estimateTextHeight(`Diet: ${diet}`) + 3,
+          node: (
+            <p key="adv-diet">
+              <strong>Diet:</strong> {diet}
+            </p>
+          ),
+        })
+      }
+      if (activity) {
+        adviceItems.push({
+          weight: estimateTextHeight(`Activity Restrictions: ${activity}`) + 3,
+          node: (
+            <p key="adv-activity">
+              <strong>Activity Restrictions:</strong> {activity}
+            </p>
+          ),
+        })
+      }
+      if (dAdvice) {
+        adviceItems.push(...splitParagraphItems(dAdvice, "adv-note"))
+      }
+      if (fDate || fRec) {
+        const followUpStr = [
+          fDate ? formatDateDDMMYYYY(fDate) || fDate : "",
+          fRec,
+        ]
+          .filter(Boolean)
+          .join(" · ")
+        adviceItems.push({
+          weight: estimateTextHeight(`Follow-up: ${followUpStr}`) + 3,
+          node: (
+            <p key="adv-followup">
+              <strong>Follow-up:</strong> {followUpStr}
+            </p>
+          ),
+        })
+      }
       blocks.push({
         key: "advice",
-        weight:
-          48 +
-          estimateLinesWeight(dischargeMedsText, 18) +
-          estimateLinesWeight(diet, 0) +
-          estimateLinesWeight(activity, 0) +
-          estimateLinesWeight(fRec, 0) +
-          estimateLinesWeight(dAdvice, 0),
+        weight: 30 + adviceItems.reduce((sum, it) => sum + it.weight, 0),
+        heading: "Discharge Advice",
+        headingWeight: 28,
+        items: adviceItems,
         node: (
           <section className="dsc-section-block" key="advice">
-            <h3 className="dsc-section-heading">
-              Discharge Advice / Follow-up :
-            </h3>
+            <h3 className="dsc-section-heading">Discharge Advice</h3>
             <div className="dsc-section-content">
-              {dischargeMedsText && (
-                <div className="dsc-advice-meds">
-                  <strong>Discharge Medications:</strong>
-                  <p style={{ whiteSpace: "pre-wrap", marginTop: "4px" }}>
-                    {dischargeMedsText}
-                  </p>
-                </div>
-              )}
-              {diet && (
-                <p>
-                  <strong>Diet:</strong> {diet}
-                </p>
-              )}
-              {activity && (
-                <p>
-                  <strong>Activity Restrictions:</strong> {activity}
-                </p>
-              )}
-              {dAdvice && <p style={{ whiteSpace: "pre-wrap" }}>{dAdvice}</p>}
-              {(fDate || fRec) && (
-                <p>
-                  <strong>Follow-up:</strong>{" "}
-                  {[fDate ? formatDateDDMMYYYY(fDate) || fDate : "", fRec]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </p>
-              )}
+              {adviceItems.map((it) => it.node)}
             </div>
           </section>
         ),
@@ -698,16 +941,15 @@ export function DischargePreview({
 
     // 11. Emergency Warning Instructions (Message & Phone only)
     if (emergencyPhone || emergencyMsg) {
+      const emergencyText = emergencyMsg
+        ? `${emergencyMsg}${emergencyPhone ? ` on ${emergencyPhone}` : ""}`
+        : `Emergency Contact: ${emergencyPhone}`
       blocks.push({
         key: "emergency",
-        weight: 48,
+        weight: 32 + estimateTextHeight(emergencyText),
         node: (
           <section className="dsc-emergency-box" key="emergency">
-            <p className="dsc-emergency-head">
-              {emergencyMsg
-                ? `${emergencyMsg}${emergencyPhone ? ` on ${emergencyPhone}` : ""}`
-                : `Emergency Contact: ${emergencyPhone}`}
-            </p>
+            <p className="dsc-emergency-head">{emergencyText}</p>
           </section>
         ),
       })
@@ -726,10 +968,30 @@ export function DischargePreview({
     emergencyMsg,
   ])
 
+  const extraTopOffsetPx =
+    bannerVisible && bannerImage
+      ? 95
+      : topSpacingMm > 0
+        ? Math.round(topSpacingMm * 3.78)
+        : 0
+  const firstPageCapacity = Math.max(420, 650 - extraTopOffsetPx)
+  const subsequentPageCapacity = Math.max(540, 790 - extraTopOffsetPx)
+
   const paginatedPages = useMemo(
-    () => paginateClinicalBlocks(clinicalBlocks, 560),
-    [clinicalBlocks],
+    () =>
+      paginateClinicalBlocks(
+        clinicalBlocks,
+        firstPageCapacity,
+        subsequentPageCapacity,
+      ),
+    [clinicalBlocks, firstPageCapacity, subsequentPageCapacity],
   )
+
+  const publicPatientId = getPublicPatientId(patient)
+  const effectiveUhid = ownedRecord?.uhid || admission.uhid
+  const patientIdAndUhid = [publicPatientId, effectiveUhid]
+    .filter((v) => Boolean(v && v !== "—"))
+    .join(" · ")
 
   const renderPageHeaderAndPatientBox = (pageNum: number) => (
     <>
@@ -742,7 +1004,7 @@ export function DischargePreview({
         clinicProfile={clinicProfile}
         doctorProfile={isSamplePreview ? null : doctorProfile}
         desktopSession={isSamplePreview ? null : desktopSession}
-        doctorNameOverride={isSamplePreview ? "Doctor" : consultantName}
+        doctorNameOverride={isSamplePreview ? "Doctor" : resolvedRmoName || consultantName}
         doctorQualificationOverride={
           isSamplePreview ? "Registered Medical Practitioner" : undefined
         }
@@ -750,19 +1012,12 @@ export function DischargePreview({
         formatDoctorPrefix={!isSamplePreview}
       />
 
-      {/* Patient Information matching Cliniqo Prescription Print Page layout (Page 1 only) */}
+      {/* Patient Information matching Cliniqo.pdf clean borderless 3-row layout (Page 1 only) */}
       {pageNum === 1 && (
-        <>
-          <section className="rx-patient">
+        <section className="dsc-patient-info">
+          <div className="dsc-patient-row">
             <div>
-              <span>
-                PATIENT NAME · AGE · GENDER
-                {isSamplePreview && (
-                  <span style={{ color: "#0d9488", marginLeft: 6 }}>
-                    · SAMPLE PATIENT
-                  </span>
-                )}
-              </span>
+              <span>PATIENT NAME · AGE · GENDER</span>
               <strong className="rx-patient-info-val">
                 <span className="rx-patient-name rx-patient-name-val">
                   {patient.name ? patient.name.toUpperCase() : "—"}
@@ -776,33 +1031,22 @@ export function DischargePreview({
               </strong>
             </div>
             <div>
-              <span>{isSamplePreview ? "PATIENT ID · UHID NO." : "UHID NO."}</span>
-              <strong>
-                {isSamplePreview
-                  ? `${patient.displayId || patient.patientCode || "SAMPLE 0001"} · ${ownedRecord?.uhid || admission.uhid}`
-                  : ownedRecord?.uhid || admission.uhid}
-              </strong>
+              <span>PATIENT ID · UHID</span>
+              <strong>{patientIdAndUhid || "—"}</strong>
             </div>
             <div>
               <span>IPD / ADMISSION NO.</span>
-              <strong>{admission.admission_number}</strong>
+              <strong>{admission.admission_number || "—"}</strong>
             </div>
+          </div>
+
+          <div className="dsc-patient-row">
             <div>
               <span>PATIENT ADDRESS</span>
               <strong>{patient.address?.trim() || "—"}</strong>
             </div>
-          </section>
-
-          <section className="rx-patient">
             <div>
-              <span>
-                CONSULTANT
-                {isSamplePreview && (
-                  <span style={{ color: "#0d9488", marginLeft: 6 }}>
-                    · SAMPLE DOCTOR
-                  </span>
-                )}
-              </span>
+              <span>CONSULTANT</span>
               <strong>
                 {isSamplePreview
                   ? "Sample Consultant"
@@ -811,6 +1055,10 @@ export function DischargePreview({
                     : "—"}
               </strong>
             </div>
+            <div />
+          </div>
+
+          <div className="dsc-patient-row">
             <div>
               <span>ADMITTED ON</span>
               <strong>
@@ -831,8 +1079,8 @@ export function DischargePreview({
               <span>NATURE OF DISCHARGE</span>
               <strong>{natureOfDischarge}</strong>
             </div>
-          </section>
-        </>
+          </div>
+        </section>
       )}
     </>
   )
@@ -881,13 +1129,12 @@ export function DischargePreview({
                     </div>
                   ) : (
                     <div className="signature discharge-print-sig-left">
-                      <span>RMO Signature</span>
                       <strong>
-                        {resolvedRmoName
-                          ? formatDoctorDisplayName(resolvedRmoName)
-                          : "Doctor"}
+                        {consultantName
+                          ? formatDoctorDisplayName(consultantName)
+                          : "Consultant"}
                       </strong>
-                      <small className="dsc-sig-designation">{rmoDesignation}</small>
+                      <small className="dsc-sig-designation">Consultant</small>
                     </div>
                   ))}
               </div>
@@ -906,20 +1153,20 @@ export function DischargePreview({
                         {resolvedSignatureSrc && (
                           <img
                             src={resolvedSignatureSrc}
-                            alt={`${consultantName || "Consultant"}'s signature`}
+                            alt={`${resolvedRmoName || "RMO"}'s signature`}
                           />
                         )}
-                        <span>Authorised Signatory</span>
                         <strong>
-                          {consultantName
-                            ? formatDoctorDisplayName(consultantName)
-                            : "Consultant"}
+                          {resolvedRmoName
+                            ? formatDoctorDisplayName(resolvedRmoName)
+                            : "Doctor"}
                         </strong>
+                        <small className="dsc-sig-designation">{rmoDesignation}</small>
                       </div>
                     </div>
                   ))}
                 <div className="rx-page-number">
-                  {pageNum}/{totalPages}
+                  Page {pageNum} of {totalPages}
                 </div>
               </div>
             </footer>

@@ -135,6 +135,22 @@ function SimpleInvestigationList({
   onChange: (id: string, patch: Partial<IpdInvestigationEntry>) => void
   onRemove: (id: string) => void
 }) {
+  const textareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({})
+  const pendingFocusAfterCountRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (
+      pendingFocusAfterCountRef.current !== null &&
+      entries.length > pendingFocusAfterCountRef.current
+    ) {
+      pendingFocusAfterCountRef.current = null
+      const lastEntry = entries[entries.length - 1]
+      if (lastEntry) {
+        textareaRefs.current[lastEntry.id]?.focus()
+      }
+    }
+  }, [entries])
+
   return (
     <div className="dsc-list-stack">
       {entries.map((entry, idx) => (
@@ -147,9 +163,30 @@ function SimpleInvestigationList({
             />
           </Field>
           <Field label="Investigation Name">
-            <TextInput
+            <TextArea
+              ref={(el) => {
+                textareaRefs.current[entry.id] = el
+              }}
+              rows={2}
+              className="dsc-inv-textarea"
               value={entry.name}
               onChange={(e) => onChange(entry.id, { name: e.target.value })}
+              onKeyDown={(e) => {
+                if (
+                  e.key === "Enter" &&
+                  e.shiftKey &&
+                  !e.ctrlKey &&
+                  !e.metaKey &&
+                  !e.altKey
+                ) {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  pendingFocusAfterCountRef.current = entries.length
+                  onAdd()
+                } else if (e.key === "Enter") {
+                  e.stopPropagation()
+                }
+              }}
               placeholder={namePlaceholder}
             />
           </Field>

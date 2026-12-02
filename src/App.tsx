@@ -45,6 +45,9 @@ import {
   savePatientFormFieldPreferences,
   loadPrescriptionLayoutPreferences,
   savePrescriptionLayoutPreferences,
+  loadDischargeLayoutPreferences,
+  saveDischargeLayoutPreferences,
+  type DischargeLayoutPreferences,
   loadBillLayoutPreferences,
   saveBillLayoutPreferences,
   mapLocalRecordToPatient,
@@ -615,6 +618,10 @@ export default function App({
   )
   const [prescriptionTopSpacingMm, setPrescriptionTopSpacingMm] =
     useState<number>(() => initialRxPrefs.topSpacingMm || 0)
+  const [dischargeLayout, setDischargeLayout] =
+    useState<DischargeLayoutPreferences>(() =>
+      loadDischargeLayoutPreferences(),
+    )
   const [billLayout, setBillLayout] = useState<BillLayoutPreferences>(() =>
     loadBillLayoutPreferences(),
   )
@@ -667,6 +674,9 @@ export default function App({
 
     const clinicBillPrefs = loadBillLayoutPreferences(clinicId)
     setBillLayout(clinicBillPrefs)
+
+    const clinicDischargePrefs = loadDischargeLayoutPreferences(clinicId)
+    setDischargeLayout(clinicDischargePrefs)
 
     const clinicPatientFormPrefs = loadPatientFormFieldPreferences(clinicId)
     setPatientFormFieldPreferences(clinicPatientFormPrefs)
@@ -832,6 +842,23 @@ export default function App({
   const updateBillLayout = (layout: BillLayoutPreferences) => {
     setBillLayout(layout)
     saveBillLayoutPreferences(layout, desktopSession?.clinic_id)
+  }
+
+  const updateDischargeLayout = (
+    patch: Partial<DischargeLayoutPreferences>,
+  ) => {
+    setDischargeLayout((prev) => {
+      const next: DischargeLayoutPreferences = {
+        ...prev,
+        ...patch,
+        topSpacingMm:
+          typeof patch.topSpacingMm === "number"
+            ? Math.max(0, Math.min(60, patch.topSpacingMm))
+            : prev.topSpacingMm,
+      }
+      saveDischargeLayoutPreferences(next, desktopSession?.clinic_id)
+      return next
+    })
   }
 
   const updatePatientFormFieldPreferences = (
@@ -3586,7 +3613,7 @@ export default function App({
         clinicId={desktopSession?.clinic_id || "default"}
         clinicalLibrary={clinicalLibrary}
         desktopSession={desktopSession}
-        signatureImage={doctorSignatureImage}
+        signatureImage={dischargeLayout.signatureImage}
         initialDischarge={activeDischargeRecord}
         onFinalized={async (discharge, _isEdit, shouldPrint) => {
           setActiveDischargeRecord(discharge)
@@ -3644,12 +3671,13 @@ export default function App({
         }
         clinicId={desktopSession?.clinic_id || "default"}
         desktopSession={desktopSession}
-        bannerVisible={prescriptionBannerVisible}
-        bannerImage={prescriptionBannerImage}
-        signatureImage={doctorSignatureImage}
-        showClinicLogo={showClinicLogo}
-        showClinicEmail={showClinicEmail}
-        topSpacingMm={prescriptionTopSpacingMm}
+        bannerVisible={dischargeLayout.bannerVisible}
+        bannerImage={dischargeLayout.bannerImage}
+        signatureImage={dischargeLayout.signatureImage}
+        showClinicLogo={dischargeLayout.showClinicLogo}
+        showClinicEmail={dischargeLayout.showClinicEmail}
+        showAllergyWarning={dischargeLayout.showAllergyWarning}
+        topSpacingMm={dischargeLayout.topSpacingMm}
         isNewlyFinalized={
           isSampleDischargePreview ? false : isDischargeNewlyFinalized
         }
@@ -4028,6 +4056,8 @@ export default function App({
         onPrescriptionTopSpacingMmChange={updatePrescriptionTopSpacingMm}
         billLayout={billLayout}
         onBillLayoutChange={updateBillLayout}
+        dischargeLayout={dischargeLayout}
+        onDischargeLayoutChange={updateDischargeLayout}
         patientFormFieldPreferences={patientFormFieldPreferences}
         onPatientFormFieldPreferencesChange={updatePatientFormFieldPreferences}
         initialTab={settingsInitialTab}

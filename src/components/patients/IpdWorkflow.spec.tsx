@@ -28,6 +28,12 @@ import {
   updateIpdDischargeCard,
 } from "../../desktop/desktop-bridge"
 import type { Patient } from "../../types"
+import {
+  loadDischargeLayoutPreferences,
+  loadPrescriptionLayoutPreferences,
+  saveDischargeLayoutPreferences,
+  savePrescriptionLayoutPreferences,
+} from "../../types"
 
 describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Corrections)", () => {
   beforeEach(() => {
@@ -616,6 +622,7 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
     expect(pageHtml).toContain("Discharge Medications")
     expect(pageHtml).toContain("Add Radiological Investigation")
     expect(pageHtml).toContain("Add Pathological Investigation")
+    expect(pageHtml).toContain("dsc-inv-textarea")
     expect(pageHtml).not.toContain("Result / Findings")
     expect(pageHtml).not.toContain("Add Medicine")
     expect(pageHtml).not.toContain("dsc-collapsible-trigger")
@@ -1384,5 +1391,201 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
     expect(longHtml).toContain("Pathology Panel 18")
     expect(longHtml).toContain("Hospital Day 12:")
     expect(longHtml).toContain("Cap. Pancreatin 25000 IU")
+  })
+
+  it("persists Discharge Card layout preferences independently from Prescription Layout and applies showAllergyWarning in DischargePreview", async () => {
+    const clinicId = `clinic-dsc-indep-${Date.now()}`
+
+    savePrescriptionLayoutPreferences(
+      {
+        bannerVisible: false,
+        showClinicLogo: false,
+        showClinicEmail: false,
+        showAllergyWarning: false,
+        topSpacingMm: 25,
+        bannerImage: { src: "data:image/png;base64,RXBANNER", name: "rx-banner.png" },
+        signatureImage: { src: "data:image/png;base64,RXSIG", name: "rx-sig.png" },
+      },
+      clinicId,
+    )
+
+    saveDischargeLayoutPreferences(
+      {
+        bannerVisible: true,
+        showClinicLogo: true,
+        showClinicEmail: true,
+        showAllergyWarning: false,
+        topSpacingMm: 14,
+        bannerImage: { src: "data:image/png;base64,DSCBANNER", name: "dsc-banner.png" },
+        signatureImage: { src: "data:image/png;base64,DSCSIG", name: "dsc-sig.png" },
+      },
+      clinicId,
+    )
+
+    const loadedRx = loadPrescriptionLayoutPreferences(clinicId)
+    const loadedDsc = loadDischargeLayoutPreferences(clinicId)
+
+    expect(loadedRx.bannerImage?.name).toBe("rx-banner.png")
+    expect(loadedRx.signatureImage?.name).toBe("rx-sig.png")
+    expect(loadedRx.topSpacingMm).toBe(25)
+    expect(loadedRx.bannerVisible).toBe(false)
+
+    expect(loadedDsc.bannerImage?.name).toBe("dsc-banner.png")
+    expect(loadedDsc.signatureImage?.name).toBe("dsc-sig.png")
+    expect(loadedDsc.topSpacingMm).toBe(14)
+    expect(loadedDsc.bannerVisible).toBe(true)
+    expect(loadedDsc.showAllergyWarning).toBe(false)
+
+    const settingsHtml = renderToString(
+      <DischargeLayoutSettings go={() => {}} clinicId={clinicId} layout={loadedDsc} />,
+    ).replace(/<!-- -->/g, "")
+    expect(settingsHtml).toContain("Show discharge card banner")
+    expect(settingsHtml).toContain("Show clinic logo")
+    expect(settingsHtml).toContain("Show clinic email")
+    expect(settingsHtml).toContain("Include allergy warning")
+    expect(settingsHtml).toContain("dsc-banner.png")
+    expect(settingsHtml).toContain("dsc-sig.png")
+    expect(settingsHtml).toContain("14 mm")
+
+    const patient: Patient = {
+      id: "pat-allergy-toggle",
+      displayId: "PAT-601",
+      uhid: "HMS2026000601",
+      name: "Allergy Toggle Patient",
+      initials: "AT",
+      age: 35,
+      gender: "Female",
+      phone: "9800000601",
+      lastVisit: "Today",
+      allergies: ["Penicillin"],
+      conditions: [],
+    }
+    const adm = await admitPatientToIpd({
+      clinic_id: clinicId,
+      patient_id: patient.id,
+      uhid: patient.uhid!,
+      admission_date: "2026-12-01T09:00",
+      admission_reason: "Fever",
+      diagnosis: "Viral Fever",
+      attending_doctor_name: "Dr. Consultant",
+      department: "Medicine",
+      ward: "General",
+      room: "101",
+      bed: "B1",
+    })
+    const rec = await dischargeIpdPatient({
+      clinic_id: clinicId,
+      admission_id: adm.id,
+      discharge_date: "2026-12-02T10:00",
+      nature_of_discharge: "Discharged",
+      condition_at_discharge: "Improved",
+      final_diagnosis: "Viral Fever",
+      treatment_summary: "Supportive care",
+      discharge_instructions: "Rest",
+      follow_up_recommendations: "OPD in 5 days",
+      consultant_name: "Dr. Consultant",
+      rmo_name: "Dr. RMO",
+    })
+
+    const hiddenAllergyHtml = renderToString(
+      <DischargePreview
+        go={() => {}}
+        patient={patient}
+        admission={{ ...adm, status: "DISCHARGED" }}
+        dischargeRecord={rec}
+        clinicId={clinicId}
+        bannerVisible={loadedDsc.bannerVisible}
+        bannerImage={loadedDsc.bannerImage}
+        signatureImage={loadedDsc.signatureImage}
+        showClinicLogo={loadedDsc.showClinicLogo}
+        showClinicEmail={loadedDsc.showClinicEmail}
+        showAllergyWarning={false}
+        topSpacingMm={loadedDsc.topSpacingMm}
+        onEditDischarge={() => {}}
+      />,
+    ).replace(/<!-- -->/g, "")
+
+    expect(hiddenAllergyHtml).not.toContain("rx-allergy-label")
+    expect(hiddenAllergyHtml).toContain("data:image/png;base64,DSCBANNER")
+    expect(hiddenAllergyHtml).toContain("data:image/png;base64,DSCSIG")
+    expect(hiddenAllergyHtml).toContain("--rx-top-spacing:14mm")
+
+    // Verify dynamic top spacing & collapsed hidden header elements across all combinations
+    const renderCombo = (opts: {
+      bannerVisible: boolean
+      showClinicLogo: boolean
+      showClinicEmail: boolean
+      topSpacingMm: number
+    }) =>
+      renderToString(
+        <DischargePreview
+          go={() => {}}
+          patient={patient}
+          admission={{ ...adm, status: "DISCHARGED" }}
+          dischargeRecord={rec}
+          clinicId={clinicId}
+          bannerVisible={opts.bannerVisible}
+          bannerImage={null}
+          showClinicLogo={opts.showClinicLogo}
+          showClinicEmail={opts.showClinicEmail}
+          showAllergyWarning={true}
+          topSpacingMm={opts.topSpacingMm}
+          onEditDischarge={() => {}}
+        />,
+      ).replace(/<!-- -->/g, "")
+
+    // 1. All header elements visible (auto-sized header slot, logo present)
+    const allVisibleHtml = renderCombo({
+      bannerVisible: true,
+      showClinicLogo: true,
+      showClinicEmail: true,
+      topSpacingMm: 0,
+    })
+    expect(allVisibleHtml).toContain("dsc-banner-slot-auto")
+    expect(allVisibleHtml).toContain("rx-logo")
+    expect(allVisibleHtml).not.toContain("rx-content-hidden")
+
+    // 2. All header elements hidden at 0mm -> zero .rx-banner-slot / .rx-header / .rx-logo
+    const allHidden0Html = renderCombo({
+      bannerVisible: false,
+      showClinicLogo: false,
+      showClinicEmail: false,
+      topSpacingMm: 0,
+    })
+    expect(allHidden0Html).not.toContain("rx-banner-slot")
+    expect(allHidden0Html).not.toContain("rx-header")
+    expect(allHidden0Html).not.toContain("rx-logo")
+    expect(allHidden0Html).toContain("--rx-top-spacing:0mm")
+
+    // 3. Banner visible, logo hidden -> header present, .rx-logo completely removed
+    const bannerOnlyLogoHiddenHtml = renderCombo({
+      bannerVisible: true,
+      showClinicLogo: false,
+      showClinicEmail: true,
+      topSpacingMm: 0,
+    })
+    expect(bannerOnlyLogoHiddenHtml).toContain("rx-header")
+    expect(bannerOnlyLogoHiddenHtml).not.toContain("rx-logo")
+
+    // 4. All header elements hidden with 30mm and 60mm top spacing
+    const allHidden30Html = renderCombo({
+      bannerVisible: false,
+      showClinicLogo: false,
+      showClinicEmail: false,
+      topSpacingMm: 30,
+    })
+    expect(allHidden30Html).not.toContain("rx-banner-slot")
+    expect(allHidden30Html).toContain("padding-top:calc(40px + 30mm)")
+    expect(allHidden30Html).toContain("--rx-top-spacing:30mm")
+
+    const allHidden60Html = renderCombo({
+      bannerVisible: false,
+      showClinicLogo: false,
+      showClinicEmail: false,
+      topSpacingMm: 60,
+    })
+    expect(allHidden60Html).not.toContain("rx-banner-slot")
+    expect(allHidden60Html).toContain("padding-top:calc(40px + 60mm)")
+    expect(allHidden60Html).toContain("--rx-top-spacing:60mm")
   })
 })

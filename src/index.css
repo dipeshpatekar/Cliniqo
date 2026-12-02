@@ -6553,6 +6553,12 @@ tbody tr:active {
   flex-shrink: 0;
 }
 
+.rx-banner-slot.dsc-banner-slot-auto {
+  height: auto;
+  min-height: 0;
+  max-height: none;
+}
+
 .rx-custom-banner {
   width: 100%;
   height: 1.54in;
@@ -10126,7 +10132,17 @@ body {
 }
 
 .dsc-inv-row-simple {
-  grid-template-columns: 168px minmax(220px, 1fr) auto;
+  grid-template-columns: 184px minmax(220px, 1fr) auto;
+  align-items: start;
+}
+
+.dsc-inv-row-simple .dsc-repeat-remove {
+  padding-top: 26px;
+}
+
+.dsc-inv-textarea {
+  min-height: 76px;
+  resize: vertical;
 }
 
 .dsc-plan-radio-label {

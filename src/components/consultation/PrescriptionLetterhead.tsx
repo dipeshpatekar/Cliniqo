@@ -26,6 +26,7 @@ export interface PrescriptionLetterheadProps {
   coDoctorRegistrationOverride?: string | null
   coDoctorsOverride?: Array<{ name: string; qualification?: string }> | null
   formatDoctorPrefix?: boolean
+  collapseHiddenElements?: boolean
 }
 
 export function PrescriptionLetterhead({
@@ -45,6 +46,7 @@ export function PrescriptionLetterhead({
   coDoctorRegistrationOverride,
   coDoctorsOverride,
   formatDoctorPrefix = false,
+  collapseHiddenElements = false,
 }: PrescriptionLetterheadProps) {
   const rawDoctorName =
     doctorNameOverride?.trim() ||
@@ -93,10 +95,15 @@ export function PrescriptionLetterhead({
     coDoctorQualificationOverride,
   ])
 
+  if (collapseHiddenElements && !bannerVisible) {
+    return null
+  }
+
   return (
     <div
       className={cn(
         "rx-banner-slot",
+        collapseHiddenElements && !bannerImage && "dsc-banner-slot-auto",
         !bannerVisible && "rx-content-hidden",
       )}
     >
@@ -107,27 +114,29 @@ export function PrescriptionLetterhead({
       ) : (
         <header className="rx-header">
           <div className="rx-clinic">
-            <span
-              className={cn(
-                "rx-logo",
-                !showClinicLogo && "rx-content-hidden",
-              )}
-            >
-              {clinicLogo ? (
-                <img
-                  src={clinicLogo}
-                  alt="Clinic logo"
-                  style={{
-                    width: "100%",
-                    height: "100%",
-                    objectFit: "contain",
-                    borderRadius: "4px",
-                  }}
-                />
-              ) : (
-                <HeartPulse size={24} />
-              )}
-            </span>
+            {(!collapseHiddenElements || showClinicLogo) && (
+              <span
+                className={cn(
+                  "rx-logo",
+                  !showClinicLogo && "rx-content-hidden",
+                )}
+              >
+                {clinicLogo ? (
+                  <img
+                    src={clinicLogo}
+                    alt="Clinic logo"
+                    style={{
+                      width: "100%",
+                      height: "100%",
+                      objectFit: "contain",
+                      borderRadius: "4px",
+                    }}
+                  />
+                ) : (
+                  <HeartPulse size={24} />
+                )}
+              </span>
+            )}
             <div>
               <h2>
                 {clinicProfile?.name ||
@@ -158,17 +167,18 @@ export function PrescriptionLetterhead({
                   Ph: {clinicProfile.phone}
                 </p>
               )}
-              {(clinicProfile?.email || desktopSession?.doctor_email) && (
-                <p>
-                  <span
-                    className={cn(
-                      !showClinicEmail && "rx-content-hidden",
-                    )}
-                  >
-                    {clinicProfile?.email || desktopSession?.doctor_email}
-                  </span>
-                </p>
-              )}
+              {(clinicProfile?.email || desktopSession?.doctor_email) &&
+                (!collapseHiddenElements || showClinicEmail) && (
+                  <p>
+                    <span
+                      className={cn(
+                        !showClinicEmail && "rx-content-hidden",
+                      )}
+                    >
+                      {clinicProfile?.email || desktopSession?.doctor_email}
+                    </span>
+                  </p>
+                )}
             </div>
           </div>
           <div className="rx-doctor">

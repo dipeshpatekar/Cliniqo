@@ -615,10 +615,11 @@ export function SearchableOptionSelect({
   )
 }
 
-export function TextArea(
-  props: React.TextareaHTMLAttributes<HTMLTextAreaElement>,
-) {
-  return <textarea className="input textarea" {...props} />
+export function TextArea({
+  className,
+  ...props
+}: React.ComponentPropsWithRef<"textarea">) {
+  return <textarea className={cn("input textarea", className)} {...props} />
 }
 
 export function StatusPill({

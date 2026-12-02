@@ -22,6 +22,7 @@ import type {
   ClinicalLibraryCategory,
   ClinicalMedicineDefinition,
   BillLayoutPreferences,
+  DischargeLayoutPreferences,
   PatientFormFieldPreferences,
 } from "../../types"
 import { defaultPatientFormFieldPreferences } from "../../types"
@@ -67,6 +68,8 @@ export interface SettingsPageProps {
   ) => void
   billLayout: BillLayoutPreferences
   onBillLayoutChange: (layout: BillLayoutPreferences) => void
+  dischargeLayout?: DischargeLayoutPreferences
+  onDischargeLayoutChange?: (patch: Partial<DischargeLayoutPreferences>) => void
   patientFormFieldPreferences?: PatientFormFieldPreferences
   onPatientFormFieldPreferencesChange?: (
     prefs: PatientFormFieldPreferences,
@@ -101,6 +104,8 @@ export function SettingsPage({
   onRemoveLibraryItem,
   billLayout,
   onBillLayoutChange,
+  dischargeLayout,
+  onDischargeLayoutChange,
   patientFormFieldPreferences = defaultPatientFormFieldPreferences,
   onPatientFormFieldPreferencesChange,
   initialTab,
@@ -214,6 +219,8 @@ export function SettingsPage({
             <DischargeLayoutSettings
               go={go}
               clinicId={desktopSession?.clinic_id}
+              layout={dischargeLayout}
+              onLayoutChange={onDischargeLayoutChange}
             />
           )}
           {tab === "Bill layout" && (

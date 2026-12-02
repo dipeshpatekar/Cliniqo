@@ -282,6 +282,79 @@ export const savePrescriptionLayoutPreferences = (
   } catch {}
 }
 
+export type DischargeLayoutPreferences = PrescriptionLayoutPreferences
+
+export const defaultDischargeLayoutPreferences: DischargeLayoutPreferences = {
+  bannerVisible: true,
+  showClinicLogo: true,
+  showClinicEmail: true,
+  showAllergyWarning: true,
+  topSpacingMm: 0,
+  bannerImage: null,
+  signatureImage: null,
+}
+
+export const loadDischargeLayoutPreferences = (
+  clinicId?: string,
+): DischargeLayoutPreferences => {
+  if (typeof window === "undefined" || !window.localStorage) {
+    return { ...defaultDischargeLayoutPreferences }
+  }
+  try {
+    const scopedKey = clinicId
+      ? `cliniqo-discharge-layout-preferences_${clinicId}`
+      : "cliniqo-discharge-layout-preferences"
+    const raw =
+      window.localStorage.getItem(scopedKey) ||
+      window.localStorage.getItem("cliniqo-discharge-layout-preferences")
+    if (raw) {
+      const saved = JSON.parse(raw)
+      return {
+        bannerVisible:
+          typeof saved.bannerVisible === "boolean"
+            ? saved.bannerVisible
+            : defaultDischargeLayoutPreferences.bannerVisible,
+        showClinicLogo:
+          typeof saved.showClinicLogo === "boolean"
+            ? saved.showClinicLogo
+            : defaultDischargeLayoutPreferences.showClinicLogo,
+        showClinicEmail:
+          typeof saved.showClinicEmail === "boolean"
+            ? saved.showClinicEmail
+            : defaultDischargeLayoutPreferences.showClinicEmail,
+        showAllergyWarning:
+          typeof saved.showAllergyWarning === "boolean"
+            ? saved.showAllergyWarning
+            : defaultDischargeLayoutPreferences.showAllergyWarning,
+        topSpacingMm:
+          typeof saved.topSpacingMm === "number" && !isNaN(saved.topSpacingMm)
+            ? Math.max(0, Math.min(60, saved.topSpacingMm))
+            : defaultDischargeLayoutPreferences.topSpacingMm,
+        bannerImage: saved.bannerImage ?? null,
+        signatureImage: saved.signatureImage ?? null,
+      }
+    }
+  } catch {}
+  return { ...defaultDischargeLayoutPreferences }
+}
+
+export const saveDischargeLayoutPreferences = (
+  prefs: DischargeLayoutPreferences,
+  clinicId?: string,
+): void => {
+  if (typeof window === "undefined" || !window.localStorage) return
+  try {
+    const raw = JSON.stringify(prefs)
+    window.localStorage.setItem("cliniqo-discharge-layout-preferences", raw)
+    if (clinicId) {
+      window.localStorage.setItem(
+        `cliniqo-discharge-layout-preferences_${clinicId}`,
+        raw,
+      )
+    }
+  } catch {}
+}
+
 export type BillItem = {
   id: number
   description: string

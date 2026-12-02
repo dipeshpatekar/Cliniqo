@@ -56,6 +56,7 @@ export interface DischargePreviewProps {
   signatureImage?: { src: string; name: string } | string | null
   showClinicLogo?: boolean
   showClinicEmail?: boolean
+  showAllergyWarning?: boolean
   topSpacingMm?: number
   isNewlyFinalized?: boolean
   isDraftPreview?: boolean
@@ -271,6 +272,7 @@ export function DischargePreview({
   signatureImage = null,
   showClinicLogo = true,
   showClinicEmail = true,
+  showAllergyWarning = true,
   topSpacingMm = 0,
   isNewlyFinalized = false,
   isDraftPreview = false,
@@ -660,7 +662,7 @@ export function DischargePreview({
           weight: estimateTextHeight(text) + 5,
           node: (
             <div key={`rad-${idx}`} className="dsc-inv-entry">
-              <p>
+              <p style={{ whiteSpace: "pre-wrap" }}>
                 <strong>{text}</strong>
               </p>
             </div>
@@ -699,7 +701,7 @@ export function DischargePreview({
           weight: estimateTextHeight(fullText) + 5,
           node: (
             <div key={`path-${idx}`} className="dsc-inv-entry">
-              <p>
+              <p style={{ whiteSpace: "pre-wrap" }}>
                 <strong>{title}</strong>
                 {inv.findings ? ` — ${inv.findings}` : ""}
               </p>
@@ -968,14 +970,20 @@ export function DischargePreview({
     emergencyMsg,
   ])
 
-  const extraTopOffsetPx =
-    bannerVisible && bannerImage
-      ? 95
-      : topSpacingMm > 0
-        ? Math.round(topSpacingMm * 3.78)
-        : 0
-  const firstPageCapacity = Math.max(420, 650 - extraTopOffsetPx)
-  const subsequentPageCapacity = Math.max(540, 790 - extraTopOffsetPx)
+  const headerHeightDeltaPx = !bannerVisible
+    ? -80
+    : bannerImage
+      ? 72
+      : 0
+  const topSpacingPx = topSpacingMm > 0 ? Math.round(topSpacingMm * 3.78) : 0
+  const firstPageCapacity = Math.max(
+    360,
+    650 - headerHeightDeltaPx - topSpacingPx,
+  )
+  const subsequentPageCapacity = Math.max(
+    460,
+    790 - headerHeightDeltaPx - topSpacingPx,
+  )
 
   const paginatedPages = useMemo(
     () =>
@@ -1010,6 +1018,7 @@ export function DischargePreview({
         }
         doctorRegistrationOverride={isSamplePreview ? "" : undefined}
         formatDoctorPrefix={!isSamplePreview}
+        collapseHiddenElements
       />
 
       {/* Patient Information matching Cliniqo.pdf clean borderless 3-row layout (Page 1 only) */}
@@ -1113,7 +1122,7 @@ export function DischargePreview({
             {/* Page footer: Allergy & signature on last page */}
             <footer className="rx-footer discharge-print-footer-push">
               <div className="rx-footer-left">
-                {genuineAllergies.length > 0 && (
+                {showAllergyWarning && genuineAllergies.length > 0 && (
                   <div className="rx-allergy">
                     <span className="rx-allergy-label">ALLERGY</span>{" "}
                     <strong className="rx-allergy-val">

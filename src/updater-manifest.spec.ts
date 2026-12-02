@@ -147,14 +147,14 @@ describe("Cliniqo Updater Manifest & Release Packaging", () => {
     ).toThrowError(/Signature file .* is empty/)
   })
 
-  it("enforces consistent 1.0.7 version, app identifier, perMachine installMode, and updater configuration", () => {
+  it("enforces consistent 1.0.8 version, app identifier, perMachine installMode, and updater configuration", () => {
     const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"))
     const tauriConf = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8"))
     const cargoToml = fs.readFileSync("src-tauri/Cargo.toml", "utf8")
     const cargoVersionMatch = cargoToml.match(/^version\s*=\s*"([^"]+)"/m)
 
     expect(cargoVersionMatch).not.toBeNull()
-    expect(pkg.version).toBe("1.0.7")
+    expect(pkg.version).toBe("1.0.8")
     expect(pkg.version).toBe(tauriConf.version)
     expect(pkg.version).toBe(cargoVersionMatch![1])
     expect(tauriConf.identifier).toBe("com.cliniqo.desktop")
@@ -163,25 +163,25 @@ describe("Cliniqo Updater Manifest & Release Packaging", () => {
     expect(tauriConf.plugins?.updater?.endpoints?.[0]).toContain("/releases/latest/download/latest.json")
   })
 
-  it("generates a valid v1.0.7 Windows updater manifest targeting v1.0.7 installer assets", () => {
-    const version = "1.0.7"
+  it("generates a valid v1.0.8 Windows updater manifest targeting v1.0.8 installer assets", () => {
+    const version = "1.0.8"
     const exe = `Cliniqo_${version}_x64-setup.exe`
-    fs.writeFileSync(path.join(tempDir, exe), "BIN_107")
-    fs.writeFileSync(path.join(tempDir, `${exe}.sig`), "SIG_107\n")
+    fs.writeFileSync(path.join(tempDir, exe), "BIN_108")
+    fs.writeFileSync(path.join(tempDir, `${exe}.sig`), "SIG_108\n")
 
     const res = resolveUpdaterManifest({
       pkgVersion: version,
       bundleDir: tempDir,
       repo: "dipeshpatekar/Cliniqo",
       refType: "tag",
-      refName: "v1.0.7",
-      ref: "refs/tags/v1.0.7",
+      refName: "v1.0.8",
+      ref: "refs/tags/v1.0.8",
     })
 
-    expect(res.manifest.version).toBe("1.0.7")
+    expect(res.manifest.version).toBe("1.0.8")
     expect(res.manifest.platforms["windows-x86_64"].url).toBe(
-      "https://github.com/dipeshpatekar/Cliniqo/releases/download/v1.0.7/Cliniqo_1.0.7_x64-setup.exe",
+      "https://github.com/dipeshpatekar/Cliniqo/releases/download/v1.0.8/Cliniqo_1.0.8_x64-setup.exe",
     )
-    expect(res.manifest.platforms["windows-x86_64"].signature).toBe("SIG_107")
+    expect(res.manifest.platforms["windows-x86_64"].signature).toBe("SIG_108")
   })
 })

@@ -5,9 +5,12 @@ import {
   useState,
   type KeyboardEvent,
 } from "react"
-import { Check, ChevronDown, UserCheck } from "lucide-react"
+import { Check, ChevronDown, Plus, Trash2, UserCheck } from "lucide-react"
 import { cn } from "../../utils/cn"
-import type { DesktopSessionContext } from "../../desktop/desktop-bridge"
+import type {
+  DesktopSessionContext,
+  IpdAssignedDoctor,
+} from "../../desktop/desktop-bridge"
 import {
   getAvailableAttendingDoctors,
   type AttendingDoctorOption,
@@ -329,6 +332,185 @@ export function AttendingDoctorSelect({
               )}
             </div>
           )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export interface IpdDoctorsSelectorProps {
+  primaryDoctorName: string
+  onPrimaryDoctorChange: (val: string) => void
+  onSelectPrimaryDoctor: (doctor: AttendingDoctorOption) => void
+  additionalDoctors: IpdAssignedDoctor[]
+  onAdditionalDoctorsChange: (doctors: IpdAssignedDoctor[]) => void
+  desktopSession?: DesktopSessionContext | null
+  disabled?: boolean
+  required?: boolean
+  primaryInputName?: string
+}
+
+export function IpdDoctorsSelector({
+  primaryDoctorName,
+  onPrimaryDoctorChange,
+  onSelectPrimaryDoctor,
+  additionalDoctors,
+  onAdditionalDoctorsChange,
+  desktopSession,
+  disabled = false,
+  required = true,
+  primaryInputName = "attendingDoctorName",
+}: IpdDoctorsSelectorProps) {
+  const [availableDoctors, setAvailableDoctors] = useState<
+    AttendingDoctorOption[]
+  >([])
+
+  useEffect(() => {
+    let active = true
+    getAvailableAttendingDoctors(desktopSession)
+      .then((opts) => {
+        if (active) setAvailableDoctors(opts)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [
+    desktopSession?.doctor_id,
+    desktopSession?.doctor_name,
+    desktopSession?.clinic_id,
+  ])
+
+  const handleAddRow = () => {
+    if (disabled) return
+    onAdditionalDoctorsChange([
+      ...additionalDoctors,
+      { id: null, name: "", qualification: null, registration: null },
+    ])
+  }
+
+  const handleUpdateRow = (index: number, next: IpdAssignedDoctor) => {
+    const trimmedKey = next.name.trim().toLowerCase()
+    if (trimmedKey) {
+      if (trimmedKey === primaryDoctorName.trim().toLowerCase()) return
+      const duplicateElsewhere = additionalDoctors.some(
+        (d, i) => i !== index && (d.name || "").trim().toLowerCase() === trimmedKey,
+      )
+      if (duplicateElsewhere) return
+    }
+    onAdditionalDoctorsChange(
+      additionalDoctors.map((d, i) => (i === index ? next : d)),
+    )
+  }
+
+  const handleRemoveRow = (index: number) => {
+    if (disabled) return
+    onAdditionalDoctorsChange(additionalDoctors.filter((_, i) => i !== index))
+  }
+
+  return (
+    <div className="space-y-2.5">
+      <AttendingDoctorSelect
+        name={primaryInputName}
+        required={required}
+        value={primaryDoctorName}
+        desktopSession={desktopSession}
+        disabled={disabled}
+        onChange={onPrimaryDoctorChange}
+        onSelectDoctor={(doc) => {
+          const primaryKey = doc.name.trim().toLowerCase()
+          if (
+            additionalDoctors.some(
+              (d) => (d.name || "").trim().toLowerCase() === primaryKey,
+            )
+          ) {
+            onAdditionalDoctorsChange(
+              additionalDoctors.filter(
+                (d) => (d.name || "").trim().toLowerCase() !== primaryKey,
+              ),
+            )
+          }
+          onSelectPrimaryDoctor(doc)
+        }}
+        placeholder="Select Primary Doctor"
+      />
+
+      {!disabled && (
+        <div>
+          <button
+            type="button"
+            onClick={handleAddRow}
+            data-testid="ipd-add-doctor-btn"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:border-teal-400 hover:text-teal-700 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200 dark:hover:border-teal-500 transition-colors"
+          >
+            <Plus size={14} />
+            Add Doctor
+          </button>
+        </div>
+      )}
+
+      {additionalDoctors.length > 0 && (
+        <div
+          className="space-y-2 pt-1"
+          data-testid="ipd-additional-doctors-list"
+        >
+          <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+            Additional Consultants
+          </div>
+          {additionalDoctors.map((doc, idx) => {
+            const excludedKeys = new Set<string>()
+            const primaryKey = primaryDoctorName.trim().toLowerCase()
+            if (primaryKey) excludedKeys.add(primaryKey)
+            additionalDoctors.forEach((other, otherIdx) => {
+              if (otherIdx !== idx) {
+                const k = (other.name || "").trim().toLowerCase()
+                if (k) excludedKeys.add(k)
+              }
+            })
+            const rowOptions = availableDoctors.filter(
+              (opt) => !excludedKeys.has(opt.name.trim().toLowerCase()),
+            )
+            return (
+              <div key={idx} className="flex items-center gap-2">
+                <div className="flex-1 min-w-0">
+                  <AttendingDoctorSelect
+                    name={`additionalDoctor_${idx}`}
+                    value={doc.name || ""}
+                    options={rowOptions}
+                    desktopSession={desktopSession}
+                    disabled={disabled}
+                    onChange={(val) =>
+                      handleUpdateRow(idx, {
+                        ...doc,
+                        id: val.trim() ? doc.id : null,
+                        name: val,
+                      })
+                    }
+                    onSelectDoctor={(selected) =>
+                      handleUpdateRow(idx, {
+                        id: selected.id || null,
+                        name: selected.name,
+                        qualification: selected.qualification?.trim() || null,
+                        registration:
+                          selected.registrationNumber?.trim() || null,
+                      })
+                    }
+                    placeholder={`Select Doctor ${idx + 2}`}
+                  />
+                </div>
+                {!disabled && (
+                  <button
+                    type="button"
+                    aria-label={`Remove Doctor ${idx + 2}`}
+                    onClick={() => handleRemoveRow(idx)}
+                    className="inline-flex items-center justify-center p-2 rounded-lg border border-slate-200 text-slate-500 hover:text-red-600 hover:border-red-200 hover:bg-red-50 dark:border-slate-700 dark:text-slate-400 dark:hover:text-red-400 dark:hover:bg-red-950/30 transition-colors"
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                )}
+              </div>
+            )
+          })}
         </div>
       )}
     </div>

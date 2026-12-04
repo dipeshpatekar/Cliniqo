@@ -15,6 +15,12 @@ export type IpdAdmissionInput = {
   attendingDoctorName: string
   attendingDoctorQualification?: string
   attendingDoctorRegistration?: string
+  additionalDoctors?: Array<{
+    id?: string | null
+    name: string
+    qualification?: string | null
+    registration?: string | null
+  }>
   department: string
   ward: string
   room: string
@@ -41,6 +47,10 @@ export type Patient = {
   dateOfBirth?: string
   alternatePhone?: string
   address?: string
+  attendingDoctorId?: string
+  attendingDoctorName?: string
+  attendingDoctorQualification?: string
+  attendingDoctorRegistration?: string
   registeredAt?: string
   syncStatus?: "PENDING" | "SYNCED" | "CONFLICT"
   updatedAt?: string
@@ -130,6 +140,10 @@ export type ConsultationData = {
   allergies?: string[]
   conditions?: string[]
   prescriptionNumber?: string
+  attendingDoctorId?: string
+  attendingDoctorName?: string
+  attendingDoctorQualification?: string
+  attendingDoctorRegistration?: string
 }
 
 export type PatientFormFieldPreferences = {
@@ -282,10 +296,13 @@ export const savePrescriptionLayoutPreferences = (
   } catch {}
 }
 
-export type DischargeLayoutPreferences = PrescriptionLayoutPreferences
+export type DischargeLayoutPreferences = PrescriptionLayoutPreferences & {
+  showBannerOnSubsequentPages?: boolean
+}
 
 export const defaultDischargeLayoutPreferences: DischargeLayoutPreferences = {
   bannerVisible: true,
+  showBannerOnSubsequentPages: false,
   showClinicLogo: true,
   showClinicEmail: true,
   showAllergyWarning: true,
@@ -314,6 +331,10 @@ export const loadDischargeLayoutPreferences = (
           typeof saved.bannerVisible === "boolean"
             ? saved.bannerVisible
             : defaultDischargeLayoutPreferences.bannerVisible,
+        showBannerOnSubsequentPages:
+          typeof saved.showBannerOnSubsequentPages === "boolean"
+            ? saved.showBannerOnSubsequentPages
+            : false,
         showClinicLogo:
           typeof saved.showClinicLogo === "boolean"
             ? saved.showClinicLogo
@@ -355,8 +376,22 @@ export const saveDischargeLayoutPreferences = (
   } catch {}
 }
 
+export type BillChargeCategory =
+  | "Accommodation Charges"
+  | "Professional Charges"
+  | "All Other Charges"
+  | "Medical Charges"
+
+export const BILL_CHARGE_CATEGORIES: readonly BillChargeCategory[] = [
+  "Accommodation Charges",
+  "Professional Charges",
+  "All Other Charges",
+  "Medical Charges",
+] as const
+
 export type BillItem = {
   id: number
+  category?: BillChargeCategory
   description: string
   quantity: number
   rate: number
@@ -1130,6 +1165,10 @@ export function mapLocalRecordToPatient(rec: LocalPatientRecord): Patient {
   let registeredAt: string | undefined = undefined
   let alternatePhone: string | undefined = undefined
   let address: string | undefined = undefined
+  let attendingDoctorId: string | undefined = undefined
+  let attendingDoctorName: string | undefined = undefined
+  let attendingDoctorQualification: string | undefined = undefined
+  let attendingDoctorRegistration: string | undefined = undefined
   let ageMonths: number | undefined = undefined
 
   if (rec.age_months !== undefined && rec.age_months !== null) {
@@ -1147,6 +1186,18 @@ export function mapLocalRecordToPatient(rec: LocalPatientRecord): Patient {
         if (parsed.alternatePhone)
           alternatePhone = String(parsed.alternatePhone)
         if (parsed.address) address = String(parsed.address)
+        if (parsed.attendingDoctorId)
+          attendingDoctorId = String(parsed.attendingDoctorId)
+        if (parsed.attendingDoctorName)
+          attendingDoctorName = String(parsed.attendingDoctorName)
+        if (parsed.attendingDoctorQualification)
+          attendingDoctorQualification = String(
+            parsed.attendingDoctorQualification,
+          )
+        if (parsed.attendingDoctorRegistration)
+          attendingDoctorRegistration = String(
+            parsed.attendingDoctorRegistration,
+          )
         if (
           ageMonths === undefined &&
           parsed.ageMonths !== undefined &&
@@ -1205,6 +1256,10 @@ export function mapLocalRecordToPatient(rec: LocalPatientRecord): Patient {
     dateOfBirth: rec.date_of_birth || undefined,
     alternatePhone,
     address,
+    attendingDoctorId: attendingDoctorId || undefined,
+    attendingDoctorName: attendingDoctorName || undefined,
+    attendingDoctorQualification: attendingDoctorQualification || undefined,
+    attendingDoctorRegistration: attendingDoctorRegistration || undefined,
     registeredAt,
     syncStatus: rec.sync_status,
     updatedAt: rec.updated_at,

@@ -1604,6 +1604,9 @@ export class SyncService {
       const items =
         rawItems.length > 0
           ? rawItems.map((it: any) => ({
+              ...(typeof it.category === "string" && it.category.trim()
+                ? { category: it.category.trim() }
+                : {}),
               description: String(
                 it.description || it.name || "Medical Service",
               ).trim(),
@@ -1810,6 +1813,9 @@ export class SyncService {
         mutation.payload.items.length > 0
       ) {
         invoice.items = mutation.payload.items.map((it: any) => ({
+          ...(typeof it.category === "string" && it.category.trim()
+            ? { category: it.category.trim() }
+            : {}),
           description: String(
             it.description || it.name || "Medical Service",
           ).trim(),

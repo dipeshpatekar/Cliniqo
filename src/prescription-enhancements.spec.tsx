@@ -340,32 +340,31 @@ describe("Prescription, Print & UI Enhancements (Issues 13–18)", () => {
       expect(html).toContain("bill-document")
 
       // Headers and titles
-      expect(html).toContain("Patient bill")
-      expect(html).toContain("Tax invoice")
+      expect(html).toContain("BILL / INVOICE")
 
       // Patient details and invoice metadata
-      expect(html).toContain("Vikram Mehta")
+      expect(html).toContain("VIKRAM MEHTA")
       expect(html).toContain("INV-2026-001")
-      expect(html).toContain("Billed to")
+      expect(html).toContain("PATIENT NAME")
 
       // Table headers and items
-      expect(html).toContain("Service or item")
-      expect(html).toContain("Qty")
-      expect(html).toContain("Rate")
-      expect(html).toContain("Amount")
+      expect(html).toContain("PARTICULAR NAME")
+      expect(html).toContain("QTY")
+      expect(html).toContain("CHARGE")
+      expect(html).toContain("AMOUNT")
       expect(html).toContain("Consultation Fee")
       expect(html).toContain("500.00")
 
       // Totals
-      expect(html).toContain("Subtotal")
-      expect(html).toContain("Total amount")
+      expect(html).toContain("SUBTOTAL")
+      expect(html).toContain("TOTAL AMOUNT")
 
-      // Remarks & Payment status
-      expect(html).toContain("bill-remarks")
-      expect(html).toContain("Sample preview invoice")
-      expect(html).toContain("Payment status:")
-      expect(html).toContain("Unpaid")
-      expect(html).toContain("bill-payment-note")
+      // Payment status preserved in top meta; bottom Remarks & Payment status sections removed
+      expect(html).toContain("PAYMENT STATUS")
+      expect(html).toContain("UNPAID")
+      expect(html).not.toContain("bill-remarks")
+      expect(html).not.toContain("Payment status:")
+      expect(html).not.toContain("bill-payment-note")
     })
   })
 
@@ -407,6 +406,70 @@ describe("Prescription, Print & UI Enhancements (Issues 13–18)", () => {
       // Top spacing CSS variable in print
       expect(cssContent).toMatch(/padding-top:\s*var\(--rx-top-spacing,\s*0mm\)\s*!important/)
       expect(cssContent).toMatch(/padding-top:\s*var\(--bill-top-spacing,\s*0mm\)\s*!important/)
+      expect(cssContent).toContain("--doc-meta-font-size: 13.2px;")
+    })
+
+    it("removes rounded status badges from BillPreview and forces uppercase patient name & address without mutating source patient", () => {
+      const samplePatient: Patient = {
+        ...mockPatient,
+        name: "Ananya Iyer",
+        address: "123 Healthcare Boulevard, Medical District",
+      }
+      const billHtml = renderToString(
+        <BillPreview
+          go={vi.fn()}
+          patient={samplePatient}
+          bill={{
+            id: "bill-badge-1",
+            invoiceNumber: "INV-2026-0099",
+            date: "2026-11-09",
+            status: "FINALIZED",
+            paymentStatus: "Paid",
+            discount: 10,
+            taxRatePercent: 0,
+            items: [{ id: 1, description: "Consultation", quantity: 1, rate: 500 }],
+          }}
+          bannerImage={null}
+          signatureImage={null}
+          layout={defaultBillLayoutPreferences}
+          returnPage="bill-form"
+        />,
+      )
+
+      expect(billHtml).not.toContain("status-pill")
+      expect(billHtml).toContain("BILL / INVOICE")
+      expect(billHtml).toContain("ANANYA IYER")
+      expect(billHtml).toContain("123 HEALTHCARE BOULEVARD, MEDICAL DISTRICT")
+      expect(billHtml).toContain("PAID AMOUNT")
+      expect(billHtml).toContain("BALANCE AMOUNT")
+      expect(samplePatient.name).toBe("Ananya Iyer")
+      expect(samplePatient.address).toBe("123 Healthcare Boulevard, Medical District")
+
+      const rxHtml = renderToString(
+        <PrescriptionPreview
+          go={vi.fn()}
+          patient={samplePatient}
+          vitals={{
+            systolic: "",
+            diastolic: "",
+            heartRate: "",
+            spo2: "",
+            temperature: "",
+            height: "",
+            weight: "",
+          }}
+          data={mockConsultationData}
+          bannerVisible={true}
+          bannerImage={null}
+          signatureImage={null}
+          showClinicLogo={true}
+          showClinicEmail={true}
+          showAllergyWarning={true}
+          returnPage="consultation"
+        />,
+      )
+      expect(rxHtml).toContain("ANANYA IYER")
+      expect(rxHtml).toContain("123 HEALTHCARE BOULEVARD, MEDICAL DISTRICT")
     })
   })
 })

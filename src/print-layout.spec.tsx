@@ -600,7 +600,7 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
 
     expect(html).toContain("GST")
     expect(html).toContain("18")
-    expect(html).toContain("Discount")
+    expect(html).toContain("DISCOUNT")
     expect(html).toContain("Doctor’s signature")
 
     const res = generatePdf(html, "scenario_7_bill_multiple_items_discounts_taxes")
@@ -609,8 +609,15 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
   })
 
   it("Scenario 8: Long bill paginates cleanly across 2 pages without orphan footer", () => {
-    const longBillItems = Array.from({ length: 15 }, (_, i) => ({
+    const categories = [
+      "Accommodation Charges",
+      "Professional Charges",
+      "All Other Charges",
+      "Medical Charges",
+    ] as const
+    const longBillItems = Array.from({ length: 32 }, (_, i) => ({
       id: i + 1,
+      category: categories[i % categories.length],
       description: `Diagnostic Investigation & Treatment Procedure #${i + 1}`,
       quantity: 1,
       rate: 350 + i * 50,

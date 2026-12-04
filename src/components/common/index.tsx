@@ -3,8 +3,10 @@ import {
   useRef,
   useState,
   type ComponentType,
+  type CSSProperties,
   type ReactNode,
 } from "react"
+import { createPortal } from "react-dom"
 import { cn } from "../../utils/cn"
 import cliniqoLogo from "../../assets/logo.svg"
 export { cliniqoLogo }
@@ -17,6 +19,20 @@ import {
   Loader2,
 } from "lucide-react"
 
+export type ButtonVariant =
+  | "primary"
+  | "process"
+  | "billing"
+  | "success"
+  | "secondary"
+  | "update"
+  | "edit"
+  | "admission"
+  | "destructive"
+  | "draft"
+  | "ghost"
+  | "danger"
+
 export function Button({
   children,
   variant = "primary",
@@ -27,7 +43,7 @@ export function Button({
   disabled,
   ...props
 }: React.ButtonHTMLAttributes<HTMLButtonElement> & {
-  variant?: "primary" | "secondary" | "ghost" | "danger"
+  variant?: ButtonVariant
   size?: "sm" | "md" | "lg"
   icon?: ComponentType<{ size?: number; strokeWidth?: number }>
   loading?: boolean
@@ -273,7 +289,68 @@ export function SearchableOptionSelect({
   const listRef = useRef<HTMLDivElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const [showAllOptions, setShowAllOptions] = useState(false)
+  const [dropdownStyle, setDropdownStyle] = useState<CSSProperties | null>(null)
   const listId = `searchable-options-${id}`
+
+  useEffect(() => {
+    if (!open || typeof window === "undefined") {
+      setDropdownStyle(null)
+      return
+    }
+
+    const updatePosition = () => {
+      const anchor = rootRef.current
+      if (!anchor) return
+      const rect = anchor.getBoundingClientRect()
+      if (rect.width === 0 && rect.height === 0) return
+
+      const viewportH = window.innerHeight || 800
+      const viewportW = window.innerWidth || 1200
+      const spaceBelow = viewportH - rect.bottom - 8
+      const spaceAbove = rect.top - 8
+      const openUpward = spaceBelow < 220 && spaceAbove > spaceBelow
+      const clampedLeft = Math.max(
+        12,
+        Math.min(rect.left, viewportW - Math.max(rect.width, 240) - 12),
+      )
+
+      if (openUpward) {
+        setDropdownStyle({
+          position: "fixed",
+          left: clampedLeft,
+          minWidth: rect.width,
+          width: "max-content",
+          maxWidth: "min(520px, calc(100vw - 24px))",
+          top: "auto",
+          bottom: Math.max(8, viewportH - rect.top + 4),
+          maxHeight: Math.min(260, Math.max(120, spaceAbove - 4)),
+          marginTop: 0,
+          zIndex: 99999,
+        })
+      } else {
+        setDropdownStyle({
+          position: "fixed",
+          left: clampedLeft,
+          minWidth: rect.width,
+          width: "max-content",
+          maxWidth: "min(520px, calc(100vw - 24px))",
+          top: rect.bottom + 4,
+          bottom: "auto",
+          maxHeight: Math.min(260, Math.max(120, spaceBelow - 4)),
+          marginTop: 0,
+          zIndex: 99999,
+        })
+      }
+    }
+
+    updatePosition()
+    window.addEventListener("scroll", updatePosition, true)
+    window.addEventListener("resize", updatePosition)
+    return () => {
+      window.removeEventListener("scroll", updatePosition, true)
+      window.removeEventListener("resize", updatePosition)
+    }
+  }, [open, options.length, value])
 
   // Normalize options into SearchOptionItem
   const normalizedOptions: SearchOptionItem[] = options.map((opt) =>
@@ -449,12 +526,20 @@ export function SearchableOptionSelect({
           }}
           onBlur={(event) => {
             const nextTarget = event.relatedTarget
-            if (nextTarget instanceof Node && rootRef.current?.contains(nextTarget)) {
+            if (
+              nextTarget instanceof Node &&
+              (rootRef.current?.contains(nextTarget) ||
+                listRef.current?.contains(nextTarget))
+            ) {
               return
             }
             onInputBlur?.()
             window.setTimeout(() => {
-              if (!rootRef.current?.contains(document.activeElement)) {
+              const activeEl = document.activeElement
+              if (
+                !rootRef.current?.contains(activeEl) &&
+                !listRef.current?.contains(activeEl)
+              ) {
                 setOpen(false)
                 setShowAllOptions(false)
               }
@@ -492,125 +577,134 @@ export function SearchableOptionSelect({
         />
         <ChevronDown size={15} />
       </div>
-      {open && (
-        <div
-          ref={listRef}
-          className="medicine-options"
-          id={listId}
-          role="listbox"
-        >
-          {filteredOptions.length > 0 ? (
-            filteredOptions.map((option, idx) => {
-              const isHighlighted = idx === highlightedIndex
-              const isSelected = value === option.value
-              const action = renderOptionAction?.(option)
-              const optionButton = (
-                <button
-                  key={option.value}
-                  id={`${listId}-opt-${idx}`}
-                  type="button"
-                  role="option"
-                  aria-selected={isSelected || isHighlighted}
-                  className={cn(isHighlighted && "highlighted")}
-                  onMouseEnter={() => setHighlightedIndex(idx)}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => selectOption(option)}
-                  style={{
-                    display: "flex",
-                    flexDirection: "column",
-                    alignItems: "flex-start",
-                    gap: "2px",
-                    padding: "8px 12px",
-                    textAlign: "left",
-                    width: action ? "auto" : "100%",
-                  }}
-                >
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      width: "100%",
-                      gap: "8px",
-                    }}
-                  >
-                    <span
-                      style={{
-                        fontWeight: 500,
-                        minWidth: 0,
-                        wordBreak: "break-word",
-                      }}
-                    >
-                      {option.label || option.value}
-                    </span>
-                    <div
+      {open &&
+        (() => {
+          const dropdownNode = (
+            <div
+              ref={listRef}
+              className="medicine-options"
+              id={listId}
+              role="listbox"
+              style={dropdownStyle ?? undefined}
+            >
+              {filteredOptions.length > 0 ? (
+                filteredOptions.map((option, idx) => {
+                  const isHighlighted = idx === highlightedIndex
+                  const isSelected = value === option.value
+                  const action = renderOptionAction?.(option)
+                  const optionButton = (
+                    <button
+                      key={option.value}
+                      id={`${listId}-opt-${idx}`}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected || isHighlighted}
+                      className={cn(isHighlighted && "highlighted")}
+                      onMouseEnter={() => setHighlightedIndex(idx)}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => selectOption(option)}
                       style={{
                         display: "flex",
-                        alignItems: "center",
-                        gap: "6px",
-                        flexShrink: 0,
+                        flexDirection: "column",
+                        alignItems: "flex-start",
+                        gap: "2px",
+                        padding: "8px 12px",
+                        textAlign: "left",
+                        width: action ? "auto" : "100%",
                       }}
                     >
-                      {option.badge && (
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          width: "100%",
+                          gap: "8px",
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontWeight: 500,
+                            minWidth: 0,
+                            wordBreak: "break-word",
+                          }}
+                        >
+                          {option.label || option.value}
+                        </span>
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: "6px",
+                            flexShrink: 0,
+                          }}
+                        >
+                          {option.badge && (
+                            <span
+                              style={{
+                                fontSize: "12px",
+                                fontWeight: 600,
+                                padding: "2px 7px",
+                                borderRadius: "4px",
+                                whiteSpace: "nowrap",
+                                flexShrink: 0,
+                                backgroundColor:
+                                  option.badge === "Clinic Library"
+                                    ? "#ccfbf1"
+                                    : option.badge === "Pharmacy Stock"
+                                      ? "#dbeafe"
+                                      : "#e0f2fe",
+                                color:
+                                  option.badge === "Clinic Library"
+                                    ? "#0f766e"
+                                    : option.badge === "Pharmacy Stock"
+                                      ? "#1e40af"
+                                      : "#0369a1",
+                              }}
+                            >
+                              {option.badge}
+                            </span>
+                          )}
+                          {isSelected && (
+                            <Check size={15} style={{ flexShrink: 0 }} />
+                          )}
+                        </div>
+                      </div>
+                      {option.subtitle && (
                         <span
                           style={{
                             fontSize: "12px",
-                            fontWeight: 600,
-                            padding: "2px 7px",
-                            borderRadius: "4px",
-                            whiteSpace: "nowrap",
-                            flexShrink: 0,
-                            backgroundColor:
-                              option.badge === "Clinic Library"
-                                ? "#ccfbf1"
-                                : option.badge === "Pharmacy Stock"
-                                  ? "#dbeafe"
-                                  : "#e0f2fe",
-                            color:
-                              option.badge === "Clinic Library"
-                                ? "#0f766e"
-                                : option.badge === "Pharmacy Stock"
-                                  ? "#1e40af"
-                                  : "#0369a1",
+                            color: "#64748b",
+                            wordBreak: "break-word",
                           }}
                         >
-                          {option.badge}
+                          {option.subtitle}
                         </span>
                       )}
-                      {isSelected && (
-                        <Check size={15} style={{ flexShrink: 0 }} />
-                      )}
-                    </div>
-                  </div>
-                  {option.subtitle && (
-                    <span
-                      style={{
-                        fontSize: "12px",
-                        color: "#64748b",
-                        wordBreak: "break-word",
-                      }}
+                    </button>
+                  )
+                  return action ? (
+                    <div
+                      key={option.value}
+                      className="medicine-option-row"
+                      role="presentation"
                     >
-                      {option.subtitle}
-                    </span>
-                  )}
-                </button>
-              )
-              return action ? (
-                <div
-                  key={option.value}
-                  className="medicine-option-row"
-                  role="presentation"
-                >
-                  {optionButton}
-                  {action}
-                </div>
-              ) : optionButton
-            })
-          ) : (
-            <div className="medicine-no-results">{emptyMessage}</div>
-          )}
-        </div>
-      )}
+                      {optionButton}
+                      {action}
+                    </div>
+                  ) : (
+                    optionButton
+                  )
+                })
+              ) : (
+                <div className="medicine-no-results">{emptyMessage}</div>
+              )}
+            </div>
+          )
+          return typeof document !== "undefined"
+            ? createPortal(dropdownNode, document.body)
+            : dropdownNode
+        })()}
     </div>
   )
 }

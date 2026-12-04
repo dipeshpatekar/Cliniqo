@@ -198,6 +198,7 @@ export function DischargeModal({
           </Button>
           <Button
             type="submit"
+            variant="success"
             icon={CheckCircle2}
             loading={saving}
             disabled={saving || alreadyDischarged}

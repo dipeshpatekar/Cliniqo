@@ -6,8 +6,15 @@ import { PatientForm } from "./PatientForm"
 import { PatientFormSettings } from "../settings/PatientFormSettings"
 import { InvoicesTab } from "./InvoicesTab"
 import { PrescriptionPreview } from "../consultation/PrescriptionPreview"
+import { Consultation } from "../consultation/Consultation"
+import { reconstructHistoricalPrescription } from "../../routing/prescriptionRouting"
+import {
+  getAvailableAttendingDoctors,
+  resolveRegisteredDoctorProfile,
+} from "./ipdHelpers"
 import type { Patient } from "../../types"
 import {
+  defaultClinicalLibrary,
   defaultPatientFormFieldPreferences,
   getIndiaDateTimeLocalString,
   formatIndiaDateTime,
@@ -889,7 +896,7 @@ describe("Patient Components & UX", () => {
         />,
       )
       const htmlInfant = rawHtmlInfant.replace(/<!-- -->/g, "")
-      expect(htmlInfant).toContain("(2 months · Female)")
+      expect(htmlInfant).toContain("2 MONTHS · FEMALE")
 
       const adultPatient: Patient = {
         id: "AAA-0002",
@@ -935,7 +942,7 @@ describe("Patient Components & UX", () => {
         />,
       )
       const htmlAdult = rawHtmlAdult.replace(/<!-- -->/g, "")
-      expect(htmlAdult).toContain("(21 yrs · Female)")
+      expect(htmlAdult).toContain("21 YRS · FEMALE")
     })
 
     it("deserializes ageMonths correctly from local record sensitive_notes and preserves backwards compatibility", () => {
@@ -1020,6 +1027,356 @@ describe("Patient Components & UX", () => {
       expect(html).toContain("65 patient records in this clinic")
       expect(html).toContain("Showing 1–50 of 65 matching patients")
       expect(html).toContain("Page 1 of 2")
+    })
+
+    it("supports OPD Attending Doctor assignment via reused AttendingDoctorSelect, SQLite/sync round-trip, and document display", () => {
+      const opdFormHtml = renderToString(
+        <PatientForm
+          go={vi.fn()}
+          nextPatientId="AAA-0201"
+          onSave={vi.fn()}
+        />,
+      )
+      expect(opdFormHtml).toContain("Attending Doctor")
+      expect(opdFormHtml).toContain('name="attendingDoctorName"')
+      expect(opdFormHtml).not.toContain("Additional Consultant Doctor")
+
+      const hydrated = mapLocalRecordToPatient({
+        id: "pat-opd-attending-1",
+        server_id: null,
+        clinic_id: "clinic-1",
+        patient_code: "AAA-0201",
+        name: "Ananya Iyer",
+        phone: "9876543210",
+        gender: "Female",
+        date_of_birth: null,
+        age: 34,
+        allergies: [],
+        conditions: [],
+        sensitive_notes: JSON.stringify({
+          address: "123 Healthcare Blvd",
+          attendingDoctorName: "Dr. Nitin Sonone",
+          attendingDoctorQualification: "MD Medicine",
+        }),
+        sync_status: "PENDING",
+        server_version: 0,
+        local_version: 1,
+        updated_at: "2026-12-03T10:00:00Z",
+      })
+      expect(hydrated.attendingDoctorName).toBe("Dr. Nitin Sonone")
+      expect(hydrated.attendingDoctorQualification).toBe("MD Medicine")
+
+      const rxHtml = renderToString(
+        <PrescriptionPreview
+          go={vi.fn()}
+          patient={hydrated}
+          vitals={{
+            systolic: "",
+            diastolic: "",
+            heartRate: "",
+            temperature: "",
+            spo2: "",
+            weight: "",
+          }}
+          data={{
+            chiefComplaint: "",
+            duration: "",
+            diagnosis: "",
+            medicines: [],
+            advice: "",
+            investigation: "",
+            notes: "",
+          }}
+          bannerVisible={true}
+          bannerImage={null}
+          signatureImage={null}
+          showClinicLogo={true}
+          showClinicEmail={true}
+          showAllergyWarning={true}
+          returnPage="consultation"
+        />,
+      )
+      expect(rxHtml).toContain("INCHARGE DR.")
+      expect(rxHtml).toContain("DR. NITIN SONONE")
+      expect(rxHtml).not.toContain("ADDITIONAL CONSULTANT")
+    })
+
+    it("propagates patient attending doctor into Consultation, supports consultation-level override on PrescriptionPreview, and retains historical doctor on reopen", () => {
+      const patient: Patient = {
+        id: "pat-opd-flow-1",
+        name: "Ananya Iyer",
+        initials: "AI",
+        age: 34,
+        gender: "Female",
+        phone: "9876543210",
+        lastVisit: "03/12/2026",
+        allergies: [],
+        conditions: [],
+        careType: "OPD",
+        attendingDoctorId: "doc-1",
+        attendingDoctorName: "Dr. Nitin Sonone",
+        attendingDoctorQualification: "MD Medicine",
+        attendingDoctorRegistration: "MMC-12345",
+      }
+
+      const profileHtml = renderToString(
+        <PatientProfile
+          go={vi.fn()}
+          patient={patient}
+          onDeletePatient={vi.fn()}
+        />,
+      ).replace(/<!-- -->/g, "")
+      expect(profileHtml).toContain('data-testid="patient-attending-doctor"')
+      expect(profileHtml).toContain("Dr. Nitin Sonone")
+
+      const consultationHtml = renderToString(
+        <Consultation
+          go={vi.fn()}
+          patient={patient}
+          clinicalLibrary={defaultClinicalLibrary}
+          vitals={{
+            systolic: "",
+            diastolic: "",
+            heartRate: "",
+            temperature: "",
+            spo2: "",
+            weight: "",
+          }}
+          onVitalsChange={vi.fn()}
+          data={{
+            date: "2026-12-03",
+            time: "10:30",
+            chiefComplaint: "",
+            duration: "",
+            diagnosis: "",
+            medicines: [],
+            advice: "",
+            investigation: "",
+            notes: "",
+            attendingDoctorId: patient.attendingDoctorId,
+            attendingDoctorName: patient.attendingDoctorName,
+            attendingDoctorQualification: patient.attendingDoctorQualification,
+            attendingDoctorRegistration: patient.attendingDoctorRegistration,
+          }}
+          onDataChange={vi.fn()}
+        />,
+      ).replace(/<!-- -->/g, "")
+      expect(consultationHtml).toContain("consultationAttendingDoctor")
+      expect(consultationHtml).toContain("Attending Doctor")
+      expect(consultationHtml).toContain("Dr. Nitin Sonone")
+
+      const overriddenRxHtml = renderToString(
+        <PrescriptionPreview
+          go={vi.fn()}
+          patient={patient}
+          vitals={{
+            systolic: "",
+            diastolic: "",
+            heartRate: "",
+            temperature: "",
+            spo2: "",
+            weight: "",
+          }}
+          data={{
+            chiefComplaint: "Fever",
+            duration: "2 days",
+            diagnosis: "Viral",
+            medicines: [],
+            advice: "",
+            investigation: "",
+            notes: "",
+            attendingDoctorId: "doc-2",
+            attendingDoctorName: "Dr. Priya Kulkarni",
+            attendingDoctorQualification: "MS Ortho",
+            attendingDoctorRegistration: "MMC-67890",
+          }}
+          bannerVisible={true}
+          bannerImage={null}
+          signatureImage={null}
+          showClinicLogo={true}
+          showClinicEmail={true}
+          showAllergyWarning={true}
+          returnPage="consultation"
+        />,
+      ).replace(/<!-- -->/g, "")
+      expect(overriddenRxHtml).toContain("INCHARGE DR.")
+      expect(overriddenRxHtml).toContain("DR. PRIYA KULKARNI")
+      expect(overriddenRxHtml).not.toContain("DR. NITIN SONONE")
+
+      const reconstructed = reconstructHistoricalPrescription(
+        {
+          id: "rx-hist-1",
+          server_id: null,
+          clinic_id: "clinic-1",
+          patient_id: patient.id,
+          consultation_id: "cons-hist-1",
+          prescription_number: "RX-2026-0099",
+          status: "FINALIZED",
+          items_json: "[]",
+          created_at: "2026-12-03T10:30:00Z",
+          updated_at: "2026-12-03T10:30:00Z",
+          sync_status: "SYNCED",
+          server_version: 1,
+          local_version: 1,
+        },
+        {
+          id: "cons-hist-1",
+          server_id: null,
+          clinic_id: "clinic-1",
+          patient_id: patient.id,
+          consultation_date: "2026-12-03T10:30:00",
+          chief_complaint: "Fever",
+          diagnosis: "Viral",
+          status: "FINALIZED",
+          clinical_snapshot_json: JSON.stringify({
+            attendingDoctorId: "doc-2",
+            attendingDoctorName: "Dr. Priya Kulkarni",
+            attendingDoctorQualification: "MS Ortho",
+            attendingDoctorRegistration: "MMC-67890",
+          }),
+          created_at: "2026-12-03T10:30:00Z",
+          updated_at: "2026-12-03T10:30:00Z",
+          sync_status: "SYNCED",
+          server_version: 1,
+          local_version: 1,
+        },
+      )
+      expect(reconstructed.consultationData.attendingDoctorId).toBe("doc-2")
+      expect(reconstructed.consultationData.attendingDoctorName).toBe("Dr. Priya Kulkarni")
+      expect(reconstructed.consultationData.attendingDoctorQualification).toBe("MS Ortho")
+
+      const updatedPatientWithNewDefault: Patient = {
+        ...patient,
+        attendingDoctorId: "doc-3",
+        attendingDoctorName: "Dr. Changed Default",
+      }
+      const historicalRxHtml = renderToString(
+        <PrescriptionPreview
+          go={vi.fn()}
+          patient={updatedPatientWithNewDefault}
+          vitals={reconstructed.vitals}
+          data={reconstructed.consultationData}
+          bannerVisible={true}
+          bannerImage={null}
+          signatureImage={null}
+          showClinicLogo={true}
+          showClinicEmail={true}
+          showAllergyWarning={true}
+          returnPage="patient-profile"
+        />,
+      ).replace(/<!-- -->/g, "")
+      expect(historicalRxHtml).toContain("DR. PRIYA KULKARNI")
+      expect(historicalRxHtml).not.toContain("DR. CHANGED DEFAULT")
+    })
+
+    it("defaults OPD Attending Doctor to logged-in Doctor A, preserves Doctor B on edit, and avoids arbitrary fallback when profile is missing", async () => {
+      const storageMap = new Map<string, string>()
+      storageMap.set(
+        "cliniqo_doctor_profile_doc-a",
+        JSON.stringify({
+          doctor_id: "doc-a",
+          full_name: "Dr. Alpha",
+          qualification: "MD Medicine",
+          registration_number: "MMC-1001",
+          co_doctors: [
+            {
+              id: "doc-b",
+              name: "Dr. Beta",
+              qualification: "MS Ortho",
+            },
+          ],
+        }),
+      )
+      storageMap.set(
+        "cliniqo_doctor_profile_other",
+        JSON.stringify({
+          doctor_id: "doc-other",
+          full_name: "Dr. Arbitrary",
+        }),
+      )
+      const prevStorage = (globalThis as any).localStorage
+      ;(globalThis as any).localStorage = {
+        get length() {
+          return storageMap.size
+        },
+        key: (i: number) => Array.from(storageMap.keys())[i] ?? null,
+        getItem: (k: string) => storageMap.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          storageMap.set(k, v)
+        },
+        removeItem: (k: string) => {
+          storageMap.delete(k)
+        },
+      }
+      try {
+        const sessionDocA = {
+          doctor_id: "doc-a",
+          doctor_name: "Dr. Alpha",
+          clinic_id: "clinic-1",
+          clinic_name: "City Clinic",
+          role: "owner",
+        } as any
+
+        const resolvedA = await resolveRegisteredDoctorProfile(sessionDocA)
+        expect(resolvedA.id).toBe("doc-a")
+        expect(resolvedA.name).toBe("Dr. Alpha")
+
+        const options = await getAvailableAttendingDoctors(sessionDocA)
+        expect(options.map((o) => ({ id: o.id, name: o.name }))).toEqual([
+          { id: "doc-a", name: "Dr. Alpha" },
+          { id: "doc-b", name: "Dr. Beta" },
+        ])
+
+        // Missing profile for an authenticated doctor must not pick an arbitrary profile from localStorage
+        const missingProfile = await resolveRegisteredDoctorProfile({
+          doctor_id: "doc-missing",
+          doctor_name: "",
+          clinic_id: "clinic-1",
+          clinic_name: "City Clinic",
+          role: "doctor",
+        } as any)
+        expect(missingProfile.name).toBe("")
+
+        // New OPD patient registration defaults to logged-in Doctor A
+        const newFormHtml = renderToString(
+          <PatientForm
+            go={vi.fn()}
+            patients={[]}
+            onSave={vi.fn()}
+            desktopSession={sessionDocA}
+          />,
+        ).replace(/<!-- -->/g, "")
+        expect(newFormHtml).toContain('value="Dr. Alpha"')
+
+        // Editing an existing patient assigned to Doctor B keeps Doctor B (does not overwrite with Doctor A)
+        const editFormHtml = renderToString(
+          <PatientForm
+            go={vi.fn()}
+            patients={[]}
+            onSave={vi.fn()}
+            desktopSession={sessionDocA}
+            patient={{
+              id: "pat-edit-b",
+              name: "Kiran Rao",
+              initials: "KR",
+              age: 40,
+              gender: "Male",
+              phone: "9876543210",
+              lastVisit: "03/12/2026",
+              allergies: [],
+              conditions: [],
+              careType: "OPD",
+              attendingDoctorId: "doc-b",
+              attendingDoctorName: "Dr. Beta",
+              attendingDoctorQualification: "MS Ortho",
+            }}
+          />,
+        ).replace(/<!-- -->/g, "")
+        expect(editFormHtml).toContain('value="Dr. Beta"')
+        expect(editFormHtml).not.toContain('value="Dr. Alpha"')
+      } finally {
+        ;(globalThis as any).localStorage = prevStorage
+      }
     })
   })
 })

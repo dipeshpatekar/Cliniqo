@@ -16,6 +16,9 @@ export type InvoiceDocument = Invoice & Document<Types.ObjectId>
 
 @Schema({ _id: false })
 export class InvoiceItem {
+  @Prop({ type: String, required: false, trim: true, maxlength: 80 })
+  category?: string
+
   @Prop({ type: String, required: true, trim: true, maxlength: 300 })
   description: string
 

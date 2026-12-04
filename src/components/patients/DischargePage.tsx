@@ -24,21 +24,25 @@ import {
   getIpdDischargeCard,
   updateIpdDischargeCard,
   type DesktopSessionContext,
+  type IpdDischargeMedicine,
   type IpdInvestigationEntry,
   type LocalIpdAdmissionRecord,
   type LocalIpdDischargeRecord,
 } from "../../desktop/desktop-bridge"
 import { AttendingDoctorSelect } from "./AttendingDoctorSelect"
+import { MedicineListEditor } from "../consultation/MedicineListEditor"
 import {
   formatDateTimeDDMMYYYY,
   formatPatientAgeGender,
   getIndiaDateTimeLocalString,
   getPublicPatientId,
   type ClinicalLibrary,
+  type Medicine,
   type Page,
   type Patient,
   type Vitals,
 } from "../../types"
+import { isMedicineEmpty } from "../../utils/billing"
 import { analyzeAllergies } from "../../utils/allergy"
 import {
   Button,
@@ -223,6 +227,7 @@ export function DischargePage({
   patient,
   admission,
   clinicId,
+  clinicalLibrary,
   desktopSession,
   signatureImage,
   initialDischarge = null,
@@ -401,29 +406,37 @@ export function DischargePage({
     return ""
   })
 
-  // 10. Discharge Advice / Follow-up (Discharge Medications as text entry box)
+  // 10. Discharge Advice / Follow-up (Structured Discharge Medications + legacy text fallback)
+  const mapRecordMedsToEditor = (
+    recs?: IpdDischargeMedicine[] | null,
+  ): Medicine[] =>
+    (recs || [])
+      .filter((m) => m && m.name && m.name.trim())
+      .map((m, idx) => ({
+        id: idx + 1,
+        formulation: m.formulation || "",
+        name: m.name || "",
+        strength: m.strength || "",
+        dose: m.dose || "",
+        frequency: m.frequency || "",
+        duration: m.duration || "",
+        food: m.food || "",
+        directions: m.directions || "",
+        route: m.route || "",
+        activeIngredient: "",
+      }))
+
+  const [dischargeMedicines, setDischargeMedicines] = useState<Medicine[]>(() =>
+    mapRecordMedsToEditor(ownedInitialDischarge?.discharge_medicines),
+  )
+
   const [dischargeMedicinesText, setDischargeMedicinesText] = useState<string>(
     () => {
+      if (ownedInitialDischarge?.discharge_medicines?.length) {
+        return ""
+      }
       if (ownedInitialDischarge?.discharge_medicines_text) {
         return ownedInitialDischarge.discharge_medicines_text
-      }
-      if (ownedInitialDischarge?.discharge_medicines?.length) {
-        return ownedInitialDischarge.discharge_medicines
-          .map((m) =>
-            [
-              m.formulation,
-              m.name,
-              m.strength,
-              m.dose,
-              m.frequency,
-              m.route,
-              m.duration,
-              m.directions,
-            ]
-              .filter(Boolean)
-              .join(" "),
-          )
-          .join("\n")
       }
       return ""
     },
@@ -576,28 +589,14 @@ export function DischargePage({
       setTreatmentGivenText("")
     }
 
-    if (rec.discharge_medicines_text) {
+    if (rec.discharge_medicines?.length) {
+      setDischargeMedicines(mapRecordMedsToEditor(rec.discharge_medicines))
+      setDischargeMedicinesText("")
+    } else if (rec.discharge_medicines_text) {
+      setDischargeMedicines([])
       setDischargeMedicinesText(rec.discharge_medicines_text)
-    } else if (rec.discharge_medicines?.length) {
-      setDischargeMedicinesText(
-        rec.discharge_medicines
-          .map((m) =>
-            [
-              m.formulation,
-              m.name,
-              m.strength,
-              m.dose,
-              m.frequency,
-              m.route,
-              m.duration,
-              m.directions,
-            ]
-              .filter(Boolean)
-              .join(" "),
-          )
-          .join("\n"),
-      )
     } else {
+      setDischargeMedicines([])
       setDischargeMedicinesText("")
     }
 
@@ -713,6 +712,8 @@ export function DischargePage({
               setTreatmentGivenText(parsed.treatmentGivenText)
             else if (typeof parsed.treatmentGivenNotes === "string")
               setTreatmentGivenText(parsed.treatmentGivenNotes)
+            if (Array.isArray(parsed.dischargeMedicines))
+              setDischargeMedicines(parsed.dischargeMedicines)
             if (typeof parsed.dischargeMedicinesText === "string")
               setDischargeMedicinesText(parsed.dischargeMedicinesText)
             if (typeof parsed.dietInstructions === "string")
@@ -758,8 +759,12 @@ export function DischargePage({
     }
   }, [admission.id, admission.status, admission.discharge_card_id, clinicId, patient.id, clinicEmergencyDefaults])
 
-  const persistLocalDraft = () => {
-    if (isEditingFinalized || typeof window === "undefined" || !window.localStorage) {
+  const persistLocalDraft = (forceSave = false) => {
+    if (
+      (!forceSave && isEditingFinalized) ||
+      typeof window === "undefined" ||
+      !window.localStorage
+    ) {
       return
     }
     setAutoSaveStatus("saving")
@@ -791,6 +796,7 @@ export function DischargePage({
           planOther,
           courseOfHospital,
           treatmentGivenText,
+          dischargeMedicines,
           dischargeMedicinesText,
           dietInstructions,
           activityRestrictions,
@@ -834,6 +840,7 @@ export function DischargePage({
     planOther,
     courseOfHospital,
     treatmentGivenText,
+    dischargeMedicines,
     dischargeMedicinesText,
     dietInstructions,
     activityRestrictions,
@@ -891,6 +898,20 @@ export function DischargePage({
       .map((s) => s.trim())
       .filter(Boolean)
 
+    const structuredDischargeMeds: IpdDischargeMedicine[] = dischargeMedicines
+      .filter((m) => !isMedicineEmpty(m) && m.name.trim())
+      .map((m) => ({
+        name: m.name.trim(),
+        formulation: (m.formulation || "").trim(),
+        strength: (m.strength || "").trim(),
+        dose: (m.dose || "").trim(),
+        frequency: (m.frequency || "").trim(),
+        duration: (m.duration || "").trim(),
+        food: (m.food || "").trim(),
+        directions: (m.directions || "").trim(),
+        route: m.route?.trim() || null,
+      }))
+
     return {
       clinic_id: clinicId,
       admission_id: admission.id,
@@ -898,8 +919,11 @@ export function DischargePage({
       final_diagnosis: finalDiagnosis.trim(),
       treatment_summary: treatmentGivenText.trim(),
       procedures: [],
-      discharge_medicines: [],
-      discharge_medicines_text: dischargeMedicinesText.trim() || null,
+      discharge_medicines: structuredDischargeMeds,
+      discharge_medicines_text:
+        structuredDischargeMeds.length > 0
+          ? null
+          : dischargeMedicinesText.trim() || null,
       chief_complaints_text: chiefComplaintsText.trim() || null,
       discharge_instructions: advice.trim(),
       follow_up_recommendations: followUp.trim(),
@@ -909,6 +933,7 @@ export function DischargePage({
         admission.attending_doctor_qualification || null,
       attending_doctor_registration:
         admission.attending_doctor_registration || null,
+      additional_doctors: admission.additional_doctors || [],
       condition_at_discharge: dischargeStatus.trim() || "Improved",
       clinical_notes: courseOfHospital.trim() || null,
       vitals: {
@@ -962,7 +987,7 @@ export function DischargePage({
   }
 
   const handleSaveDraftClick = () => {
-    persistLocalDraft()
+    persistLocalDraft(true)
     setDraftSavedFlash(true)
     window.setTimeout(() => setDraftSavedFlash(false), 2000)
   }
@@ -1077,9 +1102,35 @@ export function DischargePage({
             Draft saved
           </span>
         )}
+        <Button
+          type="button"
+          variant="draft"
+          onClick={handleSaveDraftClick}
+          disabled={isFinalizing}
+          title="Save Draft (Ctrl+S)"
+          data-testid="header-save-discharge-draft-btn"
+        >
+          {draftSavedFlash ? "Draft Saved" : "Save Draft"}
+        </Button>
+        <Button
+          type="button"
+          variant={isEditingFinalized ? "update" : "success"}
+          className="consultation-finalize-action"
+          onClick={() => handleFinalize(false)}
+          disabled={isFinalizing}
+          loading={isFinalizing}
+          title="Finalize & Generate (Ctrl+P to finalize & print)"
+          data-testid="header-finalize-discharge-btn"
+        >
+          {isFinalizing
+            ? "Generating..."
+            : isEditingFinalized
+              ? "Update Discharge Card"
+              : "Finalize & Generate"}
+        </Button>
       </AppHeader>
 
-      <div className="consultation-shell" onBlurCapture={persistLocalDraft}>
+      <div className="consultation-shell" onBlurCapture={() => persistLocalDraft()}>
         {error && (
           <div
             role="alert"
@@ -1593,15 +1644,42 @@ export function DischargePage({
             title="Discharge Advice / Follow-up"
           >
             <div className="dsc-list-stack">
-              <Field label="Discharge Medications" className="full">
-                <TextArea
-                  name="dischargeMedicines"
-                  rows={4}
-                  value={dischargeMedicinesText}
-                  onChange={(e) => setDischargeMedicinesText(e.target.value)}
-                  placeholder="Enter discharge medications, dosage, frequency, route, duration, instructions..."
+              <div className="dsc-subblock dsc-meds-subsection">
+                <h3 className="dsc-subblock-title dsc-meds-heading">
+                  <span className="dsc-meds-icon">
+                    <Pill size={16} />
+                  </span>
+                  Discharge Medications
+                </h3>
+                <MedicineListEditor
+                  medicines={dischargeMedicines}
+                  onChange={setDischargeMedicines}
+                  clinicalLibrary={clinicalLibrary}
+                  desktopSession={desktopSession}
+                  idPrefix="dsc"
+                  addButtonLabel="Add Medicine"
+                  addButtonPlacement="top-left"
+                  addButtonVariant="primary"
+                  emptyText="No discharge medicines added yet."
                 />
-              </Field>
+                {dischargeMedicines.length === 0 &&
+                  dischargeMedicinesText.trim().length > 0 && (
+                    <Field
+                      label="Legacy Discharge Medications Note"
+                      className="full"
+                    >
+                      <TextArea
+                        name="dischargeMedicines"
+                        rows={3}
+                        value={dischargeMedicinesText}
+                        onChange={(e) =>
+                          setDischargeMedicinesText(e.target.value)
+                        }
+                        placeholder="Enter discharge medications..."
+                      />
+                    </Field>
+                  )}
+              </div>
 
               <div className="form-grid two">
                 <Field label="Diet Instructions">
@@ -1712,9 +1790,8 @@ export function DischargePage({
           <footer className="dsc-bottom-actions">
             <Button
               type="button"
-              variant="secondary"
+              variant="draft"
               onClick={handleSaveDraftClick}
-              disabled={isEditingFinalized}
               title="Save Draft (Ctrl+S)"
               data-testid="save-discharge-draft-btn"
             >
@@ -1722,6 +1799,7 @@ export function DischargePage({
             </Button>
             <Button
               type="button"
+              variant={isEditingFinalized ? "update" : "success"}
               className="consultation-finalize-action"
               onClick={() => handleFinalize(false)}
               disabled={isFinalizing}

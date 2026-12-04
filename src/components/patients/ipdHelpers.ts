@@ -45,14 +45,16 @@ export function formatDoctorDisplayName(name?: string | null): string {
 export async function resolveRegisteredDoctorProfile(
   desktopSession?: DesktopSessionContext | null,
 ): Promise<{
+  id?: string
   name: string
   qualification: string
   registrationNumber: string
   coDoctorName?: string
   coDoctorQualification?: string
   coDoctorRegistrationNumber?: string
-  coDoctors?: Array<{ name: string; qualification: string }>
+  coDoctors?: Array<{ id?: string; name: string; qualification: string }>
 }> {
+  let resolvedId = desktopSession?.doctor_id?.trim() || undefined
   let resolvedName = isValidDoctorName(desktopSession?.doctor_name)
     ? desktopSession!.doctor_name.trim()
     : ""
@@ -61,11 +63,14 @@ export async function resolveRegisteredDoctorProfile(
   let coDoctorName = ""
   let coDoctorQualification = ""
   let coDoctorRegistrationNumber = ""
-  let coDoctors: Array<{ name: string; qualification: string }> = []
+  let coDoctors: Array<{ id?: string; name: string; qualification: string }> = []
 
   try {
     const profile = await getDoctorProfile(desktopSession?.doctor_id)
     if (profile) {
+      if (profile.doctor_id?.trim()) {
+        resolvedId = profile.doctor_id.trim()
+      }
       if (isValidDoctorName(profile.full_name)) {
         resolvedName = profile.full_name.trim()
       }
@@ -77,6 +82,7 @@ export async function resolveRegisteredDoctorProfile(
       }
       if (profile.co_doctors?.length) {
         coDoctors = profile.co_doctors.map((d) => ({
+          id: d.id?.trim() || undefined,
           name: d.name.trim(),
           qualification: d.qualification.trim(),
         }))
@@ -97,7 +103,9 @@ export async function resolveRegisteredDoctorProfile(
     }
   } catch {}
 
-  if (!resolvedName) {
+  // Only inspect localStorage fallback if no authenticated doctor_id was provided,
+  // so an authenticated doctor without a valid profile never inherits an arbitrary doctor.
+  if (!resolvedName && !desktopSession?.doctor_id) {
     try {
       const storage =
         typeof window !== "undefined" && window.localStorage
@@ -106,34 +114,36 @@ export async function resolveRegisteredDoctorProfile(
             ? (globalThis as any).localStorage
             : null
       if (storage) {
-        for (let i = 0; i < storage.length; i++) {
-          const key = storage.key(i)
-          if (!key || !key.startsWith("cliniqo_doctor_profile_")) continue
-          const raw = storage.getItem(key)
-          if (!raw) continue
-        const parsed = JSON.parse(raw)
-        if (parsed && isValidDoctorName(parsed.full_name)) {
-          resolvedName = parsed.full_name.trim()
-          qualification = parsed.qualification?.trim() || qualification
-          registrationNumber =
-            parsed.registration_number?.trim() || registrationNumber
-          if (Array.isArray(parsed.co_doctors) && parsed.co_doctors.length) {
-            coDoctors = parsed.co_doctors.map((d: any) => ({
-              name: String(d.name || "").trim(),
-              qualification: String(d.qualification || "").trim(),
-            }))
+        const raw = storage.getItem("cliniqo_doctor_profile_default")
+        if (raw) {
+          const parsed = JSON.parse(raw)
+          if (parsed && isValidDoctorName(parsed.full_name)) {
+            resolvedId = parsed.doctor_id?.trim() || resolvedId
+            resolvedName = parsed.full_name.trim()
+            qualification = parsed.qualification?.trim() || qualification
+            registrationNumber =
+              parsed.registration_number?.trim() || registrationNumber
+            if (Array.isArray(parsed.co_doctors) && parsed.co_doctors.length) {
+              coDoctors = parsed.co_doctors.map((d: any) => ({
+                id: d.id ? String(d.id).trim() : undefined,
+                name: String(d.name || "").trim(),
+                qualification: String(d.qualification || "").trim(),
+              }))
+            }
+            coDoctorName = parsed.co_doctor_name?.trim() || coDoctorName
+            coDoctorQualification =
+              parsed.co_doctor_qualification?.trim() || coDoctorQualification
+            coDoctorRegistrationNumber =
+              parsed.co_doctor_registration_number?.trim() ||
+              coDoctorRegistrationNumber
           }
-          coDoctorName = parsed.co_doctor_name?.trim() || coDoctorName
-          coDoctorQualification = parsed.co_doctor_qualification?.trim() || coDoctorQualification
-          coDoctorRegistrationNumber = parsed.co_doctor_registration_number?.trim() || coDoctorRegistrationNumber
-          break
         }
       }
-    }
-  } catch {}
-}
+    } catch {}
+  }
 
   return {
+    id: resolvedId,
     name: resolvedName,
     qualification,
     registrationNumber,
@@ -145,6 +155,7 @@ export async function resolveRegisteredDoctorProfile(
 }
 
 export interface AttendingDoctorOption {
+  id?: string
   name: string
   role?: string
   qualification?: string
@@ -173,6 +184,7 @@ export async function getAvailableAttendingDoctors(
   // 1. Primary Doctor (authenticated account / profile)
   if (profile.name && isValidDoctorName(profile.name)) {
     addOption({
+      id: profile.id || desktopSession?.doctor_id || undefined,
       name: profile.name,
       role: "Primary Doctor (RMO)",
       qualification: profile.qualification || undefined,
@@ -181,6 +193,7 @@ export async function getAvailableAttendingDoctors(
     })
   } else if (desktopSession?.doctor_name && isValidDoctorName(desktopSession.doctor_name)) {
     addOption({
+      id: desktopSession.doctor_id || undefined,
       name: desktopSession.doctor_name,
       role: "Primary Doctor (RMO)",
       isPrimary: true,
@@ -192,6 +205,7 @@ export async function getAvailableAttendingDoctors(
     for (const d of profile.coDoctors) {
       if (d.name && isValidDoctorName(d.name)) {
         addOption({
+          id: d.id || undefined,
           name: d.name,
           role: "Co-Doctor / Consultant",
           qualification: d.qualification || undefined,

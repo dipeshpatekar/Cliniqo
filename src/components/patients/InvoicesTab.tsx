@@ -48,7 +48,7 @@ export function InvoicesTab({
         <div>
           <h2>Patient invoices</h2>
         </div>
-        <Button size="sm" icon={Plus} onClick={() => onStartBill?.(patient)}>
+        <Button size="sm" variant="billing" icon={Plus} onClick={() => onStartBill?.(patient)}>
           New bill
         </Button>
       </div>
@@ -98,7 +98,7 @@ export function InvoicesTab({
             Create an itemized invoice for consultation, tests, or clinical
             procedures.
           </p>
-          <Button icon={Plus} onClick={() => onStartBill?.(patient)}>
+          <Button variant="billing" icon={Plus} onClick={() => onStartBill?.(patient)}>
             Create first bill
           </Button>
         </div>

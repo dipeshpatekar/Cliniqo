@@ -5,6 +5,7 @@ import { BillPreview } from "./BillPreview"
 import { WhatsAppSettings } from "../settings/WhatsAppSettings"
 import { PrescriptionPreview } from "../consultation/PrescriptionPreview"
 import type { Patient, BillData, BillLayoutPreferences } from "../../types"
+import { computeCategorizedBillTotals } from "../../utils/billing"
 
 describe("Billing Components & UX", () => {
   const samplePatient: Patient = {
@@ -60,7 +61,7 @@ describe("Billing Components & UX", () => {
       )
 
       expect(html).toContain("Create bill")
-      expect(html).toContain("Save draft")
+      expect(html).not.toContain("Save draft")
       expect(html).toContain("Finalize bill")
       expect(html).toContain("Consultation Fee")
       expect(html).toContain("ECG Test")
@@ -100,7 +101,7 @@ describe("Billing Components & UX", () => {
       )
 
       expect(html).not.toContain("Preview bill")
-      expect(html).toContain("Save draft")
+      expect(html).not.toContain("Save draft")
       expect(html).toContain("Finalize bill")
     })
 
@@ -132,24 +133,24 @@ describe("Billing Components & UX", () => {
   })
 
   describe("Invoice Data Contract & Version Alignment (Issues 21-24 & Release Prep)", () => {
-    it("ensures version 1.0.8 is synchronized across config files", async () => {
+    it("ensures version 1.0.9 is synchronized across config files", async () => {
       const fs = await import("node:fs")
       const path = await import("node:path")
 
       // package.json
       const pkgPath = path.resolve(process.cwd(), "package.json")
       const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"))
-      expect(pkg.version).toBe("1.0.8")
+      expect(pkg.version).toBe("1.0.9")
 
       // src-tauri/Cargo.toml
       const cargoPath = path.resolve(process.cwd(), "src-tauri/Cargo.toml")
       const cargoContent = fs.readFileSync(cargoPath, "utf-8")
-      expect(cargoContent).toMatch(/version\s*=\s*"1\.0\.8"/)
+      expect(cargoContent).toMatch(/version\s*=\s*"1\.0\.9"/)
 
       // src-tauri/tauri.conf.json
       const tauriPath = path.resolve(process.cwd(), "src-tauri/tauri.conf.json")
       const tauriConf = JSON.parse(fs.readFileSync(tauriPath, "utf-8"))
-      expect(tauriConf.version).toBe("1.0.8")
+      expect(tauriConf.version).toBe("1.0.9")
     })
 
     it("ensures onFinalized in App.tsx updates return page without duplicate navigation", () => {
@@ -311,6 +312,108 @@ describe("Billing Components & UX", () => {
       )
       const html = rawHtml.replace(/<!-- -->/g, "")
       expect(html).toContain("Back to bill")
+    })
+  })
+
+  describe("Four Charge Categories (Accommodation, Professional, All Other, Medical)", () => {
+    const categorizedBill: BillData = {
+      invoiceNumber: "INV-2026-0099",
+      date: "2026-12-03",
+      status: "DRAFT",
+      paymentStatus: "Paid",
+      discount: 100,
+      taxRatePercent: 5,
+      items: [
+        {
+          id: 1,
+          category: "Accommodation Charges",
+          description: "Private Room Ward",
+          quantity: 2,
+          rate: 1500,
+        },
+        {
+          id: 2,
+          category: "Professional Charges",
+          description: "Surgeon Consultation",
+          quantity: 1,
+          rate: 1000,
+        },
+        {
+          id: 3,
+          category: "Medical Charges",
+          description: "IV Fluids & Antibiotics",
+          quantity: 3,
+          rate: 200,
+        },
+      ],
+    }
+
+    it("computes individual section subtotals, grand subtotal, discount, tax, and total accurately", () => {
+      const totals = computeCategorizedBillTotals(
+        categorizedBill.items,
+        categorizedBill.discount,
+        categorizedBill.taxRatePercent,
+      )
+      expect(totals.sectionTotals["Accommodation Charges"].subtotalRupees).toBe(3000)
+      expect(totals.sectionTotals["Professional Charges"].subtotalRupees).toBe(1000)
+      expect(totals.sectionTotals["All Other Charges"].subtotalRupees).toBe(0)
+      expect(totals.sectionTotals["Medical Charges"].subtotalRupees).toBe(600)
+      expect(totals.subtotalRupees).toBe(4600)
+      expect(totals.discountRupees).toBe(100)
+      expect(totals.taxRupees).toBe(225) // 5% of (4600 - 100 = 4500)
+      expect(totals.totalRupees).toBe(4725)
+    })
+
+    it("renders all four charge sections with Add Charge buttons and section subtotals in BillForm", () => {
+      const html = renderToString(
+        <BillForm
+          go={() => {}}
+          patient={samplePatient}
+          bill={categorizedBill}
+          onChange={() => {}}
+        />,
+      ).replace(/<!-- -->/g, "")
+
+      expect(html).toContain("Accommodation Charges")
+      expect(html).toContain("Professional Charges")
+      expect(html).toContain("All Other Charges")
+      expect(html).toContain("Medical Charges")
+      expect(html).toContain("Add Charge")
+      expect(html).toContain("Private Room Ward")
+      expect(html).toContain("Surgeon Consultation")
+      expect(html).toContain("IV Fluids &amp; Antibiotics")
+      expect(html).toContain("3,000.00")
+      expect(html).toContain("1,000.00")
+      expect(html).toContain("600.00")
+      expect(html).toContain("4,725.00")
+    })
+
+    it("renders non-empty categories with subtotals and hides empty categories in BillPreview", () => {
+      const html = renderToString(
+        <BillPreview
+          go={() => {}}
+          patient={samplePatient}
+          bill={{ ...categorizedBill, status: "FINALIZED" }}
+          bannerImage={null}
+          signatureImage={null}
+          layout={defaultLayout}
+          returnPage="bill-form"
+        />,
+      ).replace(/<!-- -->/g, "")
+
+      expect(html).toContain("ACCOMMODATION CHARGES")
+      expect(html).not.toContain("ACCOMMODATION CHARGES SUBTOTAL")
+      expect(html).toContain("PROFESSIONAL CHARGES")
+      expect(html).not.toContain("PROFESSIONAL CHARGES SUBTOTAL")
+      expect(html).toContain("MEDICAL CHARGES")
+      expect(html).not.toContain("MEDICAL CHARGES SUBTOTAL")
+      expect(html).not.toContain("ALL OTHER CHARGES")
+      expect(html).toContain("SUBTOTAL")
+      expect(html).toContain("TOTAL AMOUNT")
+      expect(html).not.toContain("bill-remarks")
+      expect(html).not.toContain("bill-payment-note")
+      expect(html).not.toContain("Thank you for choosing")
+      expect(html).toContain("4,725.00")
     })
   })
 })

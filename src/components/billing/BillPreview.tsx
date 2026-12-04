@@ -1,17 +1,17 @@
-import { useState, useEffect } from "react"
+import { Fragment, useState, useEffect } from "react"
 import {
   ArrowLeft,
   Printer,
   MessageCircle,
   ReceiptIndianRupee,
   Edit3,
-  HeartPulse,
   Paperclip,
   AlertCircle,
   RefreshCw,
   Check,
 } from "lucide-react"
 import {
+  BILL_CHARGE_CATEGORIES,
   formatDateDDMMYYYY,
   formatPatientAgeGender,
   getPublicPatientId,
@@ -20,10 +20,16 @@ import {
   type BillData,
   type BillLayoutPreferences,
 } from "../../types"
-import { computeBillTotals } from "../../utils/billing"
+import {
+  computeCategorizedBillTotals,
+  normalizeBillItemCategory,
+  numberToIndianWords,
+} from "../../utils/billing"
+import { formatDocumentPatientText } from "../../utils/documentFormat"
 import { cn } from "../../utils/cn"
-import { Button, IconButton, StatusPill, Modal } from "../common"
+import { Button, IconButton, Modal } from "../common"
 import { AppHeader } from "../layout"
+import { PrescriptionLetterhead } from "../consultation/PrescriptionLetterhead"
 import {
   getClinicProfile,
   getDoctorProfile,
@@ -124,13 +130,27 @@ export function BillPreview({
     taxRatePercent,
     taxRupees,
     totalRupees,
-  } = computeBillTotals(bill.items, bill.discount, bill.taxRatePercent)
+    sectionTotals,
+  } = computeCategorizedBillTotals(bill.items, bill.discount, bill.taxRatePercent)
+
+  const validBillItems = bill.items.filter((item) => item.description.trim())
+  let runningSr = 0
+  const categorizedSections = BILL_CHARGE_CATEGORIES.map((category) => ({
+    category,
+    items: validBillItems.filter(
+      (item) => normalizeBillItemCategory(item.category) === category,
+    ),
+    subtotalRupees: sectionTotals[category]?.subtotalRupees ?? 0,
+  })).filter((sec) => sec.items.length > 0)
 
   const formattedDate = bill.date ? formatDateDDMMYYYY(bill.date) : "—"
 
   const isFinalized = bill.status === "FINALIZED"
   const doctorName =
-    doctorProfile?.full_name || desktopSession?.doctor_name || "Doctor"
+    patient.attendingDoctorName?.trim() ||
+    doctorProfile?.full_name ||
+    desktopSession?.doctor_name ||
+    "Doctor"
 
   const handlePrint = (e?: React.MouseEvent) => {
     e?.preventDefault()
@@ -216,253 +236,205 @@ export function BillPreview({
             ["--bill-top-spacing" as any]: `${layout.topSpacingMm || 0}mm`,
           }}
         >
-          <div
-            className={cn(
-              "rx-banner-slot",
-              !layout.showBanner && "rx-content-hidden",
-            )}
-          >
-            {bannerImage ? (
-              <div className="rx-custom-banner">
-                <img src={bannerImage.src} alt="Custom bill banner" />
+          <PrescriptionLetterhead
+            bannerVisible={layout.showBanner}
+            bannerImage={bannerImage}
+            showClinicLogo={layout.showClinicLogo}
+            showClinicEmail={layout.showClinicEmail}
+            clinicLogo={clinicLogo}
+            clinicProfile={clinicProfile}
+            doctorProfile={doctorProfile}
+            desktopSession={desktopSession}
+            doctorNameOverride={patient.attendingDoctorName}
+            doctorQualificationOverride={patient.attendingDoctorQualification}
+            doctorRegistrationOverride={patient.attendingDoctorRegistration}
+          />
+
+          <div className="doc-title-bar">
+            <h2>BILL / INVOICE</h2>
+          </div>
+
+          <section className="rx-patient doc-meta-grid">
+            <div className="doc-meta-col">
+              <div className="doc-meta-row">
+                <span>PATIENT NAME</span>
+                <span className="doc-meta-colon">:</span>
+                <strong className="bill-patient-name">
+                  <span className="rx-patient-name-val">
+                    {formatDocumentPatientText(patient.name) || "—"}
+                  </span>
+                </strong>
               </div>
-            ) : (
-              <header className="rx-header">
-                <div className="rx-clinic">
-                  <span
-                    className={cn(
-                      "rx-logo",
-                      !layout.showClinicLogo && "rx-content-hidden",
-                    )}
-                  >
-                    {clinicLogo ? (
-                      <img
-                        src={clinicLogo}
-                        alt="Clinic logo"
-                        style={{
-                          width: "100%",
-                          height: "100%",
-                          objectFit: "contain",
-                          borderRadius: "4px",
-                        }}
-                      />
-                    ) : (
-                      <HeartPulse size={24} />
-                    )}
-                  </span>
-                  <div>
-                    <h2>
-                      {clinicProfile?.name ||
-                        (desktopSession?.clinic_id
-                          ? `Clinic ${desktopSession.clinic_id}`
-                          : "Medical Clinic")}
-                    </h2>
-                    <p>
-                      {[
-                        clinicProfile?.street,
-                        clinicProfile?.city,
-                        clinicProfile?.state,
-                        clinicProfile?.postal_code,
-                      ]
-                        .filter(Boolean)
-                        .join(", ") ||
-                        (desktopSession?.clinic_id
-                          ? "Registered Healthcare Facility"
-                          : "Local Clinic Workspace")}
-                    </p>
-                    {clinicProfile?.phone && (
-                      <p
-                        style={{
-                          fontSize: "12px",
-                          color: "#1e293b",
-                        }}
-                      >
-                        Ph: {clinicProfile.phone}
-                      </p>
-                    )}
-                    {(clinicProfile?.email || desktopSession?.doctor_email) && (
-                      <p>
-                        <span
-                          className={cn(
-                            !layout.showClinicEmail && "rx-content-hidden",
-                          )}
-                        >
-                          {clinicProfile?.email || desktopSession?.doctor_email}
-                        </span>
-                      </p>
-                    )}
-                  </div>
-                </div>
-                <div className="rx-doctor">
-                  <strong>{doctorName}</strong>
-                  <span>
-                    {doctorProfile?.qualification ||
-                      (desktopSession
-                        ? "Authorized Medical Practitioner"
-                        : "Medical Practitioner")}
-                  </span>
-                  {doctorProfile?.registration_number && (
-                    <span>Reg. No: {doctorProfile.registration_number}</span>
-                  )}
-                  {doctorProfile?.phone && (
-                    <span>Ph: {doctorProfile.phone}</span>
-                  )}
-                </div>
-              </header>
-            )}
-          </div>
-
-          <div className="bill-title">
-            <div>
-              <span>Tax invoice</span>
-              <h2>Patient bill</h2>
+              <div className="doc-meta-row">
+                <span>AGE / SEX</span>
+                <span className="doc-meta-colon">:</span>
+                <strong>
+                  {formatDocumentPatientText(
+                    formatPatientAgeGender(
+                      patient.age,
+                      patient.gender,
+                      "yrs",
+                      patient.ageMonths,
+                    ),
+                  ) || "—"}
+                </strong>
+              </div>
+              <div className="doc-meta-row">
+                <span>ADDRESS</span>
+                <span className="doc-meta-colon">:</span>
+                <strong>
+                  {formatDocumentPatientText(patient.address) || "—"}
+                </strong>
+              </div>
+              <div className="doc-meta-row">
+                <span>PHONE</span>
+                <span className="doc-meta-colon">:</span>
+                <strong>{patient.phone?.trim() || "—"}</strong>
+              </div>
             </div>
-            <div style={{ display: "flex", gap: "8px" }}>
-              <StatusPill tone={isFinalized ? "success" : "warning"}>
-                {isFinalized ? "Finalized" : "Draft"}
-              </StatusPill>
-              <StatusPill
-                tone={bill.paymentStatus === "Paid" ? "success" : "neutral"}
-              >
-                {bill.paymentStatus}
-              </StatusPill>
-            </div>
-          </div>
-
-          <section className="rx-patient">
-            <div>
-              <span>Billed to</span>
-              <strong className="bill-patient-name">
-                <span className="rx-patient-name-val">{patient.name}</span>
-              </strong>
-              <small>
-                {formatPatientAgeGender(
-                  patient.age,
-                  patient.gender,
-                  "years",
-                  patient.ageMonths,
-                )}{" "}
-                · {patient.phone || "—"}
-              </small>
-            </div>
-            <div>
-              <span>Patient ID</span>
-              <strong>{getPublicPatientId(patient)}</strong>
-            </div>
-            <div>
-              <span>Invoice date</span>
-              <strong>{formattedDate}</strong>
+            <div className="doc-meta-col">
+              <div className="doc-meta-row">
+                <span>PATIENT ID</span>
+                <span className="doc-meta-colon">:</span>
+                <strong>{getPublicPatientId(patient)}</strong>
+              </div>
+              <div className="doc-meta-row bill-number">
+                <span>BILL NO.</span>
+                <span className="doc-meta-colon">:</span>
+                <strong>{bill.invoiceNumber}</strong>
+              </div>
+              <div className="doc-meta-row">
+                <span>BILL DATE</span>
+                <span className="doc-meta-colon">:</span>
+                <strong>{formattedDate}</strong>
+              </div>
+              <div className="doc-meta-row">
+                <span>INCHARGE DR.</span>
+                <span className="doc-meta-colon">:</span>
+                <strong>{formatDocumentPatientText(doctorName)}</strong>
+              </div>
+              <div className="doc-meta-row">
+                <span>PAYMENT STATUS</span>
+                <span className="doc-meta-colon">:</span>
+                <strong>{formatDocumentPatientText(bill.paymentStatus)}</strong>
+              </div>
             </div>
           </section>
 
           <section className="bill-document">
-            <div className="bill-number">
-              <span>Invoice number</span>
-              <strong>{bill.invoiceNumber}</strong>
-            </div>
             <table>
               <thead>
                 <tr>
-                  <th>Service or item</th>
-                  <th>Qty</th>
-                  <th>Rate</th>
-                  <th>Amount</th>
+                  <th style={{ width: "42px" }}>SR.</th>
+                  <th>PARTICULAR NAME</th>
+                  <th style={{ width: "70px" }}>QTY</th>
+                  <th style={{ width: "110px" }}>CHARGE</th>
+                  <th style={{ width: "120px" }}>AMOUNT</th>
                 </tr>
               </thead>
               <tbody>
-                {bill.items
-                  .filter((item) => item.description.trim())
-                  .map((item) => (
-                    <tr key={item.id}>
-                      <td>{item.description}</td>
-                      <td>{item.quantity}</td>
-                      <td>
-                        ₹
-                        {(item.rate ?? 0).toLocaleString("en-IN", {
-                          minimumFractionDigits: 2,
-                        })}
-                      </td>
-                      <td>
-                        ₹
-                        {((item.quantity ?? 1) * (item.rate ?? 0)).toLocaleString("en-IN", {
-                          minimumFractionDigits: 2,
-                        })}
+                {categorizedSections.map((section) => (
+                  <Fragment key={section.category}>
+                    <tr className="bill-category-row">
+                      <td colSpan={5}>
+                        <strong>{section.category.toUpperCase()}</strong>
                       </td>
                     </tr>
-                  ))}
+                    {section.items.map((item) => {
+                      runningSr += 1
+                      return (
+                        <tr key={item.id}>
+                          <td>{runningSr})</td>
+                          <td>{item.description}</td>
+                          <td>{item.quantity}</td>
+                          <td>
+                            ₹
+                            {(item.rate ?? 0).toLocaleString("en-IN", {
+                              minimumFractionDigits: 2,
+                            })}
+                          </td>
+                          <td>
+                            ₹
+                            {((item.quantity ?? 1) * (item.rate ?? 0)).toLocaleString(
+                              "en-IN",
+                              {
+                                minimumFractionDigits: 2,
+                              },
+                            )}
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </Fragment>
+                ))}
               </tbody>
             </table>
-            <div className="bill-document-totals">
-              <div>
-                <span>Subtotal</span>
-                <strong>
-                  ₹
-                  {subtotalRupees.toLocaleString("en-IN", {
-                    minimumFractionDigits: 2,
-                  })}
-                </strong>
+            <div className="bill-summary-grid">
+              <div className="bill-in-words">
+                <span>IN WORDS :</span>{" "}
+                <strong>{numberToIndianWords(totalRupees)}</strong>
               </div>
-              {discountRupees > 0 && (
+              <div className="bill-document-totals">
                 <div>
-                  <span>Discount</span>
+                  <span>SUBTOTAL</span>
                   <strong>
-                    − ₹
-                    {discountRupees.toLocaleString("en-IN", {
+                    ₹
+                    {subtotalRupees.toLocaleString("en-IN", {
                       minimumFractionDigits: 2,
                     })}
                   </strong>
                 </div>
-              )}
-              {taxRatePercent > 0 && (
-                <div>
-                  <span>GST ({taxRatePercent}%)</span>
+                {discountRupees > 0 && (
+                  <div>
+                    <span>DISCOUNT</span>
+                    <strong>
+                      − ₹
+                      {discountRupees.toLocaleString("en-IN", {
+                        minimumFractionDigits: 2,
+                      })}
+                    </strong>
+                  </div>
+                )}
+                {taxRatePercent > 0 && (
+                  <div>
+                    <span>GST ({taxRatePercent}%)</span>
+                    <strong>
+                      + ₹
+                      {taxRupees.toLocaleString("en-IN", {
+                        minimumFractionDigits: 2,
+                      })}
+                    </strong>
+                  </div>
+                )}
+                <div className="grand-total">
+                  <span>TOTAL AMOUNT</span>
                   <strong>
-                    + ₹
-                    {taxRupees.toLocaleString("en-IN", {
+                    ₹
+                    {totalRupees.toLocaleString("en-IN", {
                       minimumFractionDigits: 2,
                     })}
                   </strong>
                 </div>
-              )}
-              <div className="grand-total">
-                <span>Total amount</span>
-                <strong>
-                  ₹
-                  {totalRupees.toLocaleString("en-IN", {
-                    minimumFractionDigits: 2,
-                  })}
-                </strong>
+                <div>
+                  <span>PAID AMOUNT</span>
+                  <strong>
+                    ₹
+                    {(bill.paymentStatus === "Paid" ? totalRupees : 0).toLocaleString("en-IN", {
+                      minimumFractionDigits: 2,
+                    })}
+                  </strong>
+                </div>
+                <div>
+                  <span>BALANCE AMOUNT</span>
+                  <strong>
+                    ₹
+                    {(bill.paymentStatus === "Paid" ? 0 : totalRupees).toLocaleString("en-IN", {
+                      minimumFractionDigits: 2,
+                    })}
+                  </strong>
+                </div>
               </div>
             </div>
-          </section>
-
-          {bill.notes && (
-            <section
-              className="bill-remarks"
-              style={{
-                margin: "14px 0",
-                padding: "10px 14px",
-                background: "#f8fafc",
-                border: "1px solid #e2e8f0",
-                borderRadius: "6px",
-                fontSize: "11px",
-              }}
-            >
-              <strong>Remarks:</strong> {bill.notes}
-            </section>
-          )}
-
-          <section
-            className={cn(
-              "bill-payment-note",
-              !layout.showPaymentNote && "rx-content-hidden",
-            )}
-          >
-            <strong>Payment status: {bill.paymentStatus}</strong>
-            <span>
-              Thank you for choosing {clinicProfile?.name || "our clinic"}.
-              Please retain this bill for your records.
-            </span>
           </section>
 
           <footer className="rx-footer bill-footer">

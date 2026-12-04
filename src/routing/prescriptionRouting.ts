@@ -174,6 +174,10 @@ export function reconstructHistoricalPrescription(
   let conditions: string[] = []
   let consultationDate = ""
   let consultationTime = ""
+  let attendingDoctorId: string | undefined = undefined
+  let attendingDoctorName: string | undefined = undefined
+  let attendingDoctorQualification: string | undefined = undefined
+  let attendingDoctorRegistration: string | undefined = undefined
 
   if (verifiedConsultation?.clinical_snapshot_json) {
     try {
@@ -189,6 +193,14 @@ export function reconstructHistoricalPrescription(
       if (snapshot.consultationDate) consultationDate = snapshot.consultationDate
       if (snapshot.consultationTime || snapshot.time) {
         consultationTime = snapshot.consultationTime || snapshot.time
+      }
+      if (snapshot.attendingDoctorId) attendingDoctorId = snapshot.attendingDoctorId
+      if (snapshot.attendingDoctorName) attendingDoctorName = snapshot.attendingDoctorName
+      if (snapshot.attendingDoctorQualification) {
+        attendingDoctorQualification = snapshot.attendingDoctorQualification
+      }
+      if (snapshot.attendingDoctorRegistration) {
+        attendingDoctorRegistration = snapshot.attendingDoctorRegistration
       }
     } catch {}
   }
@@ -225,6 +237,10 @@ export function reconstructHistoricalPrescription(
     followUpInstructions,
     allergies,
     conditions,
+    attendingDoctorId,
+    attendingDoctorName,
+    attendingDoctorQualification,
+    attendingDoctorRegistration,
   }
 
   return {

@@ -15,6 +15,11 @@ import { Type } from "class-transformer"
 import { PaymentStatus } from "../schemas/invoice.schema.js"
 
 export class InvoiceItemDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  category?: string
+
   @IsString()
   @IsNotEmpty()
   @MaxLength(300)

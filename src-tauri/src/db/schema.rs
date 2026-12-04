@@ -1077,6 +1077,17 @@ pub struct PatientRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct IpdAssignedDoctor {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub qualification: Option<String>,
+    #[serde(default)]
+    pub registration: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct IpdAdmissionClinicalData {
     pub admission_reason: String,
     pub diagnosis: String,
@@ -1087,6 +1098,8 @@ pub struct IpdAdmissionClinicalData {
     pub attending_doctor_qualification: Option<String>,
     #[serde(default)]
     pub attending_doctor_registration: Option<String>,
+    #[serde(default)]
+    pub additional_doctors: Vec<IpdAssignedDoctor>,
     #[serde(default)]
     pub department: String,
     #[serde(default)]
@@ -1115,6 +1128,8 @@ pub struct IpdAdmissionRecord {
     pub attending_doctor_name: String,
     pub attending_doctor_qualification: Option<String>,
     pub attending_doctor_registration: Option<String>,
+    #[serde(default)]
+    pub additional_doctors: Vec<IpdAssignedDoctor>,
     pub department: String,
     pub ward: String,
     pub room: String,
@@ -1201,6 +1216,8 @@ pub struct IpdDischargeData {
     pub attending_doctor_qualification: Option<String>,
     #[serde(default)]
     pub attending_doctor_registration: Option<String>,
+    #[serde(default)]
+    pub additional_doctors: Vec<IpdAssignedDoctor>,
     #[serde(default)]
     pub department: String,
     #[serde(default)]
@@ -1305,6 +1322,8 @@ pub struct IpdDischargeRecord {
     pub attending_doctor_name: String,
     pub attending_doctor_qualification: Option<String>,
     pub attending_doctor_registration: Option<String>,
+    #[serde(default)]
+    pub additional_doctors: Vec<IpdAssignedDoctor>,
     pub department: String,
     pub ward: String,
     pub room: String,
@@ -1406,6 +1425,8 @@ pub struct RegisterIpdPatientArgs {
     pub attending_doctor_name: String,
     pub attending_doctor_qualification: Option<String>,
     pub attending_doctor_registration: Option<String>,
+    #[serde(default)]
+    pub additional_doctors: Vec<IpdAssignedDoctor>,
     pub department: String,
     pub ward: String,
     pub room: String,
@@ -1430,6 +1451,8 @@ pub struct AdmitPatientToIpdArgs {
     pub attending_doctor_name: String,
     pub attending_doctor_qualification: Option<String>,
     pub attending_doctor_registration: Option<String>,
+    #[serde(default)]
+    pub additional_doctors: Vec<IpdAssignedDoctor>,
     pub department: String,
     pub ward: String,
     pub room: String,
@@ -1448,6 +1471,8 @@ pub struct UpdateIpdAdmissionArgs {
     pub attending_doctor_name: Option<String>,
     pub attending_doctor_qualification: Option<String>,
     pub attending_doctor_registration: Option<String>,
+    #[serde(default)]
+    pub additional_doctors: Option<Vec<IpdAssignedDoctor>>,
     pub department: Option<String>,
     pub ward: Option<String>,
     pub room: Option<String>,
@@ -1475,6 +1500,8 @@ pub struct CreateIpdDischargeArgs {
     pub attending_doctor_name: Option<String>,
     pub attending_doctor_qualification: Option<String>,
     pub attending_doctor_registration: Option<String>,
+    #[serde(default)]
+    pub additional_doctors: Option<Vec<IpdAssignedDoctor>>,
     pub condition_at_discharge: Option<String>,
     #[serde(default)]
     pub clinical_notes: Option<String>,
@@ -1706,6 +1733,8 @@ pub struct SyncFeedChangeItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InvoiceItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
     pub description: String,
     pub quantity: i64,
     pub unit_price_paise: i64,

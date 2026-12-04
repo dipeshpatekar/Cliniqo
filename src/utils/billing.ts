@@ -1,4 +1,49 @@
-import type { Medicine } from "../types"
+import {
+  BILL_CHARGE_CATEGORIES,
+  type BillChargeCategory,
+  type Medicine,
+} from "../types"
+
+export function normalizeBillItemCategory(
+  category?: string | null,
+): BillChargeCategory {
+  const normalized = (category || "").trim().toLowerCase()
+  const matched = BILL_CHARGE_CATEGORIES.find(
+    (c) => c.toLowerCase() === normalized,
+  )
+  return matched || "All Other Charges"
+}
+
+export function computeCategorizedBillTotals(
+  items: Array<{ category?: string | null; quantity: number; rate: number }>,
+  discountRupees: number = 0,
+  taxRatePercent: number = 0,
+) {
+  const sectionTotals = Object.fromEntries(
+    BILL_CHARGE_CATEGORIES.map((category) => {
+      const catItems = items.filter(
+        (item) => normalizeBillItemCategory(item.category) === category,
+      )
+      const catCalc = computeBillTotals(catItems, 0, 0)
+      return [
+        category,
+        {
+          subtotalPaise: catCalc.subtotalPaise,
+          subtotalRupees: catCalc.subtotalRupees,
+          itemCount: catItems.length,
+        },
+      ]
+    }),
+  ) as Record<
+    BillChargeCategory,
+    { subtotalPaise: number; subtotalRupees: number; itemCount: number }
+  >
+
+  return {
+    ...computeBillTotals(items, discountRupees, taxRatePercent),
+    sectionTotals,
+  }
+}
 
 export function computeBillTotals(
   items: Array<{ quantity: number; rate: number }>,
@@ -133,4 +178,79 @@ export function validateMedicineFormulation(
   }
 
   return { valid: true }
+}
+
+const ONES = [
+  "",
+  "ONE",
+  "TWO",
+  "THREE",
+  "FOUR",
+  "FIVE",
+  "SIX",
+  "SEVEN",
+  "EIGHT",
+  "NINE",
+  "TEN",
+  "ELEVEN",
+  "TWELVE",
+  "THIRTEEN",
+  "FOURTEEN",
+  "FIFTEEN",
+  "SIXTEEN",
+  "SEVENTEEN",
+  "EIGHTEEN",
+  "NINETEEN",
+]
+
+const TENS = [
+  "",
+  "",
+  "TWENTY",
+  "THIRTY",
+  "FORTY",
+  "FIFTY",
+  "SIXTY",
+  "SEVENTY",
+  "EIGHTY",
+  "NINETY",
+]
+
+function twoDigitsToWords(n: number): string {
+  if (n < 20) return ONES[n] || ""
+  const t = Math.floor(n / 10)
+  const o = n % 10
+  return o ? `${TENS[t]} ${ONES[o]}` : TENS[t]
+}
+
+function integerToIndianWords(num: number): string {
+  if (num === 0) return "ZERO"
+  const parts: string[] = []
+  const crore = Math.floor(num / 10000000)
+  let rem = num % 10000000
+  const lakh = Math.floor(rem / 100000)
+  rem %= 100000
+  const thousand = Math.floor(rem / 1000)
+  rem %= 1000
+  const hundred = Math.floor(rem / 100)
+  const rest = rem % 100
+
+  if (crore) parts.push(`${integerToIndianWords(crore)} CRORE`)
+  if (lakh) parts.push(`${twoDigitsToWords(lakh)} LAKH`)
+  if (thousand) parts.push(`${twoDigitsToWords(thousand)} THOUSAND`)
+  if (hundred) parts.push(`${ONES[hundred]} HUNDRED`)
+  if (rest) parts.push(twoDigitsToWords(rest))
+  return parts.join(" ").trim()
+}
+
+export function numberToIndianWords(amountRupees: number): string {
+  if (!Number.isFinite(amountRupees) || amountRupees < 0) return "ZERO ONLY"
+  const roundedPaise = Math.round(amountRupees * 100)
+  const rupees = Math.floor(roundedPaise / 100)
+  const paise = roundedPaise % 100
+  const rupeeWords = `${integerToIndianWords(rupees)} RUPEES`
+  if (paise > 0) {
+    return `${rupeeWords} AND ${twoDigitsToWords(paise)} PAISE ONLY`
+  }
+  return `${rupeeWords} ONLY`
 }

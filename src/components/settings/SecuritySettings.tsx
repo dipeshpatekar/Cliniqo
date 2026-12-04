@@ -83,7 +83,7 @@ export function SecuritySettings({
             </p>
           )}
         </div>
-        <Button variant="danger" onClick={logout}>
+        <Button variant="destructive" onClick={logout}>
           Log out
         </Button>
       </div>

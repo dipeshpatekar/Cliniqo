@@ -151,7 +151,7 @@ describe("Doctor and Clinic Profile Global Live Synchronization", () => {
     expect(html).toContain("Bill preview")
     expect(html).toContain("INV-2026-0001")
     expect(html).toContain("Dr. Initial Name")
-    expect(html).toContain("Aarav Sharma")
+    expect(html).toContain("AARAV SHARMA")
     expect(html).toContain("General Consultation")
   })
 

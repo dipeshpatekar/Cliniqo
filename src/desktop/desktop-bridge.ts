@@ -184,6 +184,13 @@ export interface LocalPatientRecord {
 
 export type IpdAdmissionStatus = "ADMITTED" | "UNDER_TREATMENT" | "DISCHARGED"
 
+export interface IpdAssignedDoctor {
+  id?: string | null
+  name: string
+  qualification?: string | null
+  registration?: string | null
+}
+
 export interface LocalIpdAdmissionRecord {
   id: string
   clinic_id: string
@@ -199,6 +206,7 @@ export interface LocalIpdAdmissionRecord {
   attending_doctor_name: string
   attending_doctor_qualification?: string | null
   attending_doctor_registration?: string | null
+  additional_doctors?: IpdAssignedDoctor[]
   department: string
   ward: string
   room: string
@@ -260,6 +268,7 @@ export interface LocalIpdDischargeRecord {
   attending_doctor_name: string
   attending_doctor_qualification?: string | null
   attending_doctor_registration?: string | null
+  additional_doctors?: IpdAssignedDoctor[]
   department: string
   ward: string
   room: string
@@ -314,6 +323,7 @@ export interface RegisterIpdPatientArgs extends LocalPatientArgs {
   attending_doctor_name: string
   attending_doctor_qualification?: string | null
   attending_doctor_registration?: string | null
+  additional_doctors?: IpdAssignedDoctor[]
   department: string
   ward: string
   room: string
@@ -336,6 +346,7 @@ export interface AdmitPatientToIpdArgs {
   attending_doctor_name: string
   attending_doctor_qualification?: string | null
   attending_doctor_registration?: string | null
+  additional_doctors?: IpdAssignedDoctor[]
   department: string
   ward: string
   room: string
@@ -353,6 +364,7 @@ export interface UpdateIpdAdmissionArgs {
   attending_doctor_name?: string | null
   attending_doctor_qualification?: string | null
   attending_doctor_registration?: string | null
+  additional_doctors?: IpdAssignedDoctor[] | null
   department?: string | null
   ward?: string | null
   room?: string | null
@@ -374,6 +386,7 @@ export interface CreateIpdDischargeArgs {
   attending_doctor_name?: string | null
   attending_doctor_qualification?: string | null
   attending_doctor_registration?: string | null
+  additional_doctors?: IpdAssignedDoctor[] | null
   condition_at_discharge?: string | null
   clinical_notes?: string | null
   vitals?: LocalIpdVitals | null
@@ -1291,10 +1304,103 @@ export async function updateLocalConsultation(
   return invokeTauri<string>("update_local_consultation", { args })
 }
 
+const BROWSER_CONSULTATIONS_STORAGE_KEY = "cliniqo_local_consultations_store_v1"
+const BROWSER_PRESCRIPTIONS_STORAGE_KEY = "cliniqo_local_prescriptions_store_v1"
+let memoryBrowserConsultations: LocalConsultationRecord[] = []
+let memoryBrowserPrescriptions: LocalPrescriptionRecord[] = []
+
+function readBrowserClinicalRecords<T>(key: string, memoryFallback: T[]): T[] {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      const raw = window.localStorage.getItem(key)
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        if (Array.isArray(parsed)) return parsed
+      }
+    }
+  } catch {}
+  return memoryFallback
+}
+
+function writeBrowserClinicalRecords<T>(
+  key: string,
+  records: T[],
+  setMemory: (next: T[]) => void,
+): void {
+  setMemory(records)
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      window.localStorage.setItem(key, JSON.stringify(records))
+    }
+  } catch {}
+}
+
+export function saveBrowserConsultationAndPrescription(
+  consultation?: LocalConsultationRecord | null,
+  prescription?: LocalPrescriptionRecord | null,
+): void {
+  if (consultation) {
+    const current = readBrowserClinicalRecords<LocalConsultationRecord>(
+      BROWSER_CONSULTATIONS_STORAGE_KEY,
+      memoryBrowserConsultations,
+    )
+    const next = [
+      consultation,
+      ...current.filter((c) => c.id !== consultation.id),
+    ]
+    writeBrowserClinicalRecords(
+      BROWSER_CONSULTATIONS_STORAGE_KEY,
+      next,
+      (v) => {
+        memoryBrowserConsultations = v
+      },
+    )
+  }
+  if (prescription) {
+    const current = readBrowserClinicalRecords<LocalPrescriptionRecord>(
+      BROWSER_PRESCRIPTIONS_STORAGE_KEY,
+      memoryBrowserPrescriptions,
+    )
+    const next = [
+      prescription,
+      ...current.filter((r) => r.id !== prescription.id),
+    ]
+    writeBrowserClinicalRecords(
+      BROWSER_PRESCRIPTIONS_STORAGE_KEY,
+      next,
+      (v) => {
+        memoryBrowserPrescriptions = v
+      },
+    )
+  }
+}
+
 export async function getLocalConsultations(
   clinicId: string,
   patientId?: string | null,
 ): Promise<LocalConsultationRecord[]> {
+  if (!isTauriDesktop()) {
+    const all = readBrowserClinicalRecords<LocalConsultationRecord>(
+      BROWSER_CONSULTATIONS_STORAGE_KEY,
+      memoryBrowserConsultations,
+    )
+    return all
+      .filter((c) => {
+        const clinicMatches =
+          !clinicId ||
+          clinicId === "default" ||
+          c.clinic_id === clinicId ||
+          c.clinic_id === "browser-clinic" ||
+          c.clinic_id === "default"
+        const patientMatches = !patientId || c.patient_id === patientId
+        return clinicMatches && patientMatches
+      })
+      .sort((a, b) =>
+        (b.consultation_date || b.updated_at || "").localeCompare(
+          a.consultation_date || a.updated_at || "",
+        ),
+      )
+  }
   const result = await invokeTauri<LocalConsultationRecord[]>(
     "get_local_consultations",
     { clinicId, patientId: patientId || null },
@@ -1502,6 +1608,30 @@ export async function getLocalPrescriptions(
   clinicId: string,
   patientId?: string | null,
 ): Promise<LocalPrescriptionRecord[]> {
+  if (!isTauriDesktop()) {
+    const all = readBrowserClinicalRecords<LocalPrescriptionRecord>(
+      BROWSER_PRESCRIPTIONS_STORAGE_KEY,
+      memoryBrowserPrescriptions,
+    )
+    return all
+      .filter((r) => {
+        const clinicMatches =
+          !clinicId ||
+          clinicId === "default" ||
+          r.clinic_id === clinicId ||
+          r.clinic_id === "browser-clinic" ||
+          r.clinic_id === "default"
+        const patientMatches = !patientId || r.patient_id === patientId
+        return clinicMatches && patientMatches
+      })
+      .sort((a, b) => {
+        const dateCmp = (b.created_at || b.updated_at || "").localeCompare(
+          a.created_at || a.updated_at || "",
+        )
+        if (dateCmp !== 0) return dateCmp
+        return (b.revision_number || 0) - (a.revision_number || 0)
+      })
+  }
   const result = await invokeTauri<LocalPrescriptionRecord[]>(
     "get_local_prescriptions",
     { clinicId, patientId: patientId || null },
@@ -1585,6 +1715,7 @@ export async function resolveSyncConflict(
 }
 
 export interface LocalInvoiceItem {
+  category?: string
   description: string
   quantity: number
   unit_price_paise: number
@@ -3740,6 +3871,29 @@ export async function registerIpdPatient(
   throw new Error("registerIpdPatient browser mode handled in App orchestrator")
 }
 
+function sanitizeBrowserAdditionalDoctors(
+  primaryName: string,
+  doctors?: IpdAssignedDoctor[] | null,
+): IpdAssignedDoctor[] {
+  const primaryKey = (primaryName || "").trim().toLowerCase()
+  const seen = new Set<string>(primaryKey ? [primaryKey] : [])
+  const out: IpdAssignedDoctor[] = []
+  for (const doc of doctors || []) {
+    const trimmed = (doc?.name || "").trim()
+    if (!trimmed || isPlaceholderDoctorName(trimmed)) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({
+      id: doc.id || null,
+      name: trimmed,
+      qualification: doc.qualification?.trim() || null,
+      registration: doc.registration?.trim() || null,
+    })
+  }
+  return out
+}
+
 export async function admitPatientToIpd(
   args: AdmitPatientToIpdArgs,
 ): Promise<LocalIpdAdmissionRecord> {
@@ -3835,6 +3989,10 @@ export async function admitPatientToIpd(
     attending_doctor_name: args.attending_doctor_name.trim(),
     attending_doctor_qualification: args.attending_doctor_qualification || null,
     attending_doctor_registration: args.attending_doctor_registration || null,
+    additional_doctors: sanitizeBrowserAdditionalDoctors(
+      args.attending_doctor_name,
+      args.additional_doctors,
+    ),
     department: args.department.trim(),
     ward: args.ward.trim(),
     room: args.room.trim(),
@@ -3949,6 +4107,12 @@ export async function updateIpdAdmission(
       args.attending_doctor_registration !== undefined
         ? args.attending_doctor_registration
         : current.attending_doctor_registration,
+    additional_doctors: sanitizeBrowserAdditionalDoctors(
+      args.attending_doctor_name ?? current.attending_doctor_name,
+      args.additional_doctors !== undefined
+        ? args.additional_doctors
+        : current.additional_doctors,
+    ),
     department: args.department ?? current.department,
     ward: args.ward ?? current.ward,
     room: args.room ?? current.room,
@@ -4026,6 +4190,12 @@ export async function dischargeIpdPatient(
       args.attending_doctor_qualification ?? adm.attending_doctor_qualification,
     attending_doctor_registration:
       args.attending_doctor_registration ?? adm.attending_doctor_registration,
+    additional_doctors: sanitizeBrowserAdditionalDoctors(
+      args.attending_doctor_name?.trim() || adm.attending_doctor_name,
+      args.additional_doctors !== undefined
+        ? args.additional_doctors
+        : adm.additional_doctors,
+    ),
     department: adm.department,
     ward: adm.ward,
     room: adm.room,

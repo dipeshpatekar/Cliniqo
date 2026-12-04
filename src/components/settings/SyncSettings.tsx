@@ -986,7 +986,7 @@ export function SyncSettings({ onOpenConflictModal }: SyncSettingsProps) {
               Cancel
             </Button>
             <Button
-              variant="danger"
+              variant="destructive"
               onClick={handleExecuteRestore}
               disabled={isRestoring}
               loading={isRestoring}

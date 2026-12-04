@@ -27,6 +27,7 @@ import {
 } from "../../types"
 import { cn } from "../../utils/cn"
 import { getGenuineAllergies } from "../../utils/allergy"
+import { formatDocumentPatientText } from "../../utils/documentFormat"
 import { Button, IconButton, Modal, SavedBookmarkIcon } from "../common"
 import { AppHeader } from "../layout"
 import {
@@ -39,6 +40,7 @@ import {
 } from "../../desktop/desktop-bridge"
 import { PrescriptionEditModal } from "./PrescriptionEditModal"
 import { PrescriptionLetterhead } from "./PrescriptionLetterhead"
+import { PrescriptionMedicinesTable } from "./PrescriptionMedicinesTable"
 
 export const BookmarkSuccessIcon = SavedBookmarkIcon
 
@@ -245,7 +247,7 @@ export function PrescriptionPreview({
           onRevisePrescription && (
             <Button
               type="button"
-              variant="primary"
+              variant="edit"
               icon={Edit3}
               onClick={() => setShowEditModal(true)}
             >
@@ -373,61 +375,99 @@ export function PrescriptionPreview({
             clinicProfile={clinicProfile}
             doctorProfile={doctorProfile}
             desktopSession={desktopSession}
+            doctorNameOverride={
+              data.attendingDoctorName?.trim() || patient.attendingDoctorName
+            }
+            doctorQualificationOverride={
+              data.attendingDoctorQualification?.trim() ||
+              patient.attendingDoctorQualification
+            }
+            doctorRegistrationOverride={
+              data.attendingDoctorRegistration?.trim() ||
+              patient.attendingDoctorRegistration
+            }
           />
 
-          {/* Patient Info Row: PATIENT NAME · AGE · GENDER | PATIENT ID | RX NO. | DATE */}
-          <section className="rx-patient">
-            <div>
-              <span>PATIENT NAME · AGE · GENDER</span>
-              <strong className="rx-patient-info-val">
-                <span className="rx-patient-name rx-patient-name-val">
-                  {patient.name ? patient.name.toUpperCase() : ""}
-                </span>
-                {formatPatientAgeGender(
-                  patient.age,
-                  patient.gender,
-                  "yrs",
-                  patient.ageMonths,
-                ) &&
-                  formatPatientAgeGender(
-                    patient.age,
-                    patient.gender,
-                    "yrs",
-                    patient.ageMonths,
-                  ) !== "— · —" && (
-                    <span className="rx-patient-demographics rx-patient-age-gender">
-                      {" "}
-                      (
-                      {formatPatientAgeGender(
-                        patient.age,
-                        patient.gender,
-                        "yrs",
-                        patient.ageMonths,
-                      )}
-                      )
-                    </span>
+          <div className="doc-title-bar">
+            <h2>PRESCRIPTION</h2>
+          </div>
+
+          {/* Structured Two-Column Patient & Document Metadata */}
+          <section className="rx-patient doc-meta-grid">
+            <div className="doc-meta-col">
+              <div className="doc-meta-row">
+                <span>PATIENT NAME</span>
+                <span className="doc-meta-colon">:</span>
+                <strong className="rx-patient-info-val">
+                  <span className="rx-patient-name rx-patient-name-val">
+                    {formatDocumentPatientText(patient.name) || "—"}
+                  </span>
+                </strong>
+              </div>
+              <div className="doc-meta-row">
+                <span>AGE / SEX</span>
+                <span className="doc-meta-colon">:</span>
+                <strong className="rx-patient-demographics rx-patient-age-gender">
+                  {formatDocumentPatientText(
+                    formatPatientAgeGender(
+                      patient.age,
+                      patient.gender,
+                      "yrs",
+                      patient.ageMonths,
+                    ),
+                  ) || "—"}
+                </strong>
+              </div>
+              <div className="doc-meta-row">
+                <span>ADDRESS</span>
+                <span className="doc-meta-colon">:</span>
+                <strong>
+                  {formatDocumentPatientText(patient.address) || "—"}
+                </strong>
+              </div>
+              <div className="doc-meta-row">
+                <span>PHONE</span>
+                <span className="doc-meta-colon">:</span>
+                <strong>{patient.phone?.trim() || "—"}</strong>
+              </div>
+            </div>
+            <div className="doc-meta-col">
+              <div className="doc-meta-row">
+                <span>PATIENT ID</span>
+                <span className="doc-meta-colon">:</span>
+                <strong>{getPublicPatientId(patient)}</strong>
+              </div>
+              <div className="doc-meta-row">
+                <span>RX NO.</span>
+                <span className="doc-meta-colon">:</span>
+                <strong>
+                  {prescriptionRecord
+                    ? prescriptionRecord.revision_number > 1
+                      ? `${prescriptionRecord.prescription_number} (Rev ${prescriptionRecord.revision_number})`
+                      : prescriptionRecord.prescription_number
+                    : data.prescriptionNumber || "RX-PREVIEW"}
+                </strong>
+              </div>
+              <div className="doc-meta-row">
+                <span>DATE</span>
+                <span className="doc-meta-colon">:</span>
+                <strong>
+                  {formatPrescriptionDateWithTime(data.date, data.time)}
+                </strong>
+              </div>
+              <div className="doc-meta-row">
+                <span>INCHARGE DR.</span>
+                <span className="doc-meta-colon">:</span>
+                <strong>
+                  {formatDocumentPatientText(
+                    data.attendingDoctorName?.trim() ||
+                      patient.attendingDoctorName?.trim() ||
+                      doctorProfile?.full_name ||
+                      desktopSession?.doctor_name ||
+                      "Doctor",
                   )}
-              </strong>
-            </div>
-            <div>
-              <span>PATIENT ID</span>
-              <strong>{getPublicPatientId(patient)}</strong>
-            </div>
-            <div>
-              <span>RX NO.</span>
-              <strong>
-                {prescriptionRecord
-                  ? prescriptionRecord.revision_number > 1
-                    ? `${prescriptionRecord.prescription_number} (Rev ${prescriptionRecord.revision_number})`
-                    : prescriptionRecord.prescription_number
-                  : data.prescriptionNumber || "RX-PREVIEW"}
-              </strong>
-            </div>
-            <div>
-              <span>DATE</span>
-              <strong>
-                {formatPrescriptionDateWithTime(data.date, data.time)}
-              </strong>
+                </strong>
+              </div>
             </div>
           </section>
 
@@ -524,101 +564,12 @@ export function PrescriptionPreview({
             )
           })()}
 
-          {/* Medicines Table (℞ symbol, columns: MEDICINE | DOSE & FREQUENCY | INSTRUCTIONS | DURATION) */}
-          <section
-            className={cn(
-              "rx-medicines",
-              data.medicines.length > 0 && "has-data",
-            )}
-          >
-            <div className="rx-symbol">℞</div>
-            <table>
-              <thead>
-                <tr>
-                  <th>MEDICINE</th>
-                  <th>DOSE & FREQUENCY</th>
-                  <th>INSTRUCTIONS</th>
-                  <th>DURATION</th>
-                </tr>
-              </thead>
-              <tbody>
-                {itemsError ? (
-                  <tr>
-                    <td colSpan={4}>
-                      <div
-                        className="rx-empty"
-                        style={{
-                          border: "1px dashed var(--danger, #ef4444)",
-                          backgroundColor: "#fef2f2",
-                          color: "#991b1b",
-                          padding: "16px",
-                          borderRadius: "8px",
-                        }}
-                      >
-                        <strong
-                          style={{
-                            display: "block",
-                            color: "#b91c1c",
-                            marginBottom: "4px",
-                          }}
-                        >
-                          Unable to load medicines
-                        </strong>
-                        <span style={{ color: "#7f1d1d" }}>{itemsError}</span>
-                      </div>
-                    </td>
-                  </tr>
-                ) : data.medicines.length > 0 ? (
-                  data.medicines.map((medicine) => (
-                    <tr key={medicine.id}>
-                      <td>
-                        <strong className="rx-med-name">
-                          {medicine.formulation
-                            ? `${medicine.formulation} · `
-                            : ""}
-                          {medicine.name || "Unnamed medicine"}
-                        </strong>
-                        {medicine.strength && (
-                          <span className="rx-med-strength">
-                            {medicine.strength}
-                          </span>
-                        )}
-                      </td>
-                      <td>
-                        {[
-                          formatMedicineDose(
-                            medicine.dose,
-                            medicine.formulation,
-                          ),
-                          medicine.frequency,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ") || "—"}
-                      </td>
-                      <td>
-                        {[medicine.food, medicine.directions]
-                          .filter(Boolean)
-                          .join(" · ") || "—"}
-                      </td>
-                      <td>{medicine.duration || "—"}</td>
-                    </tr>
-                  ))
-                ) : (
-                  <tr>
-                    <td colSpan={4}>
-                      <div className="rx-empty">
-                        <strong>No medicines added.</strong>
-                        <span>
-                          Medicine fields remain blank until entered by the
-                          doctor.
-                        </span>
-                      </div>
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </section>
+          {/* Medicines Table (℞ symbol, columns: SR. | MEDICINE | DOSE & FREQUENCY | INSTRUCTIONS | DURATION) */}
+          <PrescriptionMedicinesTable
+            medicines={data.medicines}
+            showRxSymbol={true}
+            itemsError={itemsError}
+          />
 
           {/* Footer: Allergy & Follow-up (left) | Doctor's signature & Page (right) */}
           <footer className="rx-footer">

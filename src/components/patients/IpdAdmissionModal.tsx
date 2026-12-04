@@ -4,6 +4,7 @@ import {
   admitPatientToIpd,
   updateIpdAdmission,
   type DesktopSessionContext,
+  type IpdAssignedDoctor,
   type LocalIpdAdmissionRecord,
 } from "../../desktop/desktop-bridge"
 import {
@@ -24,7 +25,7 @@ import {
   isValidDoctorName,
   resolveRegisteredDoctorProfile,
 } from "./ipdHelpers"
-import { AttendingDoctorSelect } from "./AttendingDoctorSelect"
+import { IpdDoctorsSelector } from "./AttendingDoctorSelect"
 
 export interface IpdAdmissionModalProps {
   isOpen: boolean
@@ -57,6 +58,9 @@ export function IpdAdmissionModal({
     editingAdmission?.admission_reason || "",
   )
   const [diagnosis, setDiagnosis] = useState(editingAdmission?.diagnosis || "")
+  const [attendingDoctorId, setAttendingDoctorId] = useState(
+    editingAdmission?.attending_doctor_id || desktopSession?.doctor_id || "",
+  )
   const [attendingDoctorName, setAttendingDoctorName] = useState(
     editingAdmission?.attending_doctor_name &&
       isValidDoctorName(editingAdmission.attending_doctor_name)
@@ -70,6 +74,9 @@ export function IpdAdmissionModal({
     useState(editingAdmission?.attending_doctor_qualification || "")
   const [attendingDoctorRegistration, setAttendingDoctorRegistration] =
     useState(editingAdmission?.attending_doctor_registration || "")
+  const [additionalDoctors, setAdditionalDoctors] = useState<
+    IpdAssignedDoctor[]
+  >(editingAdmission?.additional_doctors || [])
   const [department, setDepartment] = useState(
     editingAdmission?.department || "General Medicine",
   )
@@ -141,12 +148,13 @@ export function IpdAdmissionModal({
           admission_id: editingAdmission.id,
           admission_reason: admissionReason.trim(),
           diagnosis: diagnosis.trim(),
-          attending_doctor_id: desktopSession?.doctor_id || null,
+          attending_doctor_id: attendingDoctorId || null,
           attending_doctor_name: attendingDoctorName.trim(),
           attending_doctor_qualification:
             attendingDoctorQualification.trim() || null,
           attending_doctor_registration:
             attendingDoctorRegistration.trim() || null,
+          additional_doctors: additionalDoctors,
           department: department.trim(),
           ward: ward.trim(),
           room: room.trim(),
@@ -180,12 +188,13 @@ export function IpdAdmissionModal({
           admission_date: admissionDate.trim(),
           admission_reason: admissionReason.trim(),
           diagnosis: diagnosis.trim(),
-          attending_doctor_id: desktopSession?.doctor_id || null,
+          attending_doctor_id: attendingDoctorId || null,
           attending_doctor_name: attendingDoctorName.trim(),
           attending_doctor_qualification:
             attendingDoctorQualification.trim() || null,
           attending_doctor_registration:
             attendingDoctorRegistration.trim() || null,
+          additional_doctors: additionalDoctors,
           department: department.trim(),
           ward: ward.trim(),
           room: room.trim(),
@@ -282,28 +291,24 @@ export function IpdAdmissionModal({
             />
           </Field>
 
-          <Field label="Attending Doctor" required>
-            <AttendingDoctorSelect
-              name="attendingDoctorName"
-              required
-              value={attendingDoctorName}
+          <Field label="Attending Doctor(s)" required>
+            <IpdDoctorsSelector
+              primaryDoctorName={attendingDoctorName}
               desktopSession={desktopSession}
               disabled={blockedByActive}
-              onChange={(val) => {
+              onPrimaryDoctorChange={(val) => {
                 doctorEditedRef.current = true
                 setAttendingDoctorName(val)
               }}
-              onSelectDoctor={(doc) => {
+              onSelectPrimaryDoctor={(doc) => {
                 doctorEditedRef.current = true
+                setAttendingDoctorId(doc.id || "")
                 setAttendingDoctorName(doc.name)
-                if (doc.qualification) {
-                  setAttendingDoctorQualification(doc.qualification)
-                }
-                if (doc.registrationNumber) {
-                  setAttendingDoctorRegistration(doc.registrationNumber)
-                }
+                setAttendingDoctorQualification(doc.qualification || "")
+                setAttendingDoctorRegistration(doc.registrationNumber || "")
               }}
-              placeholder="Registered doctor name"
+              additionalDoctors={additionalDoctors}
+              onAdditionalDoctorsChange={setAdditionalDoctors}
             />
           </Field>
 
@@ -336,12 +341,12 @@ export function IpdAdmissionModal({
             />
           </Field>
 
-          <Field label="Admission Reason" required className="full">
+          <Field label="Complaints on Admission" required className="full">
             <TextInput
               required
               value={admissionReason}
               onChange={(e) => setAdmissionReason(e.target.value)}
-              placeholder="Reason for inpatient admission"
+              placeholder="Enter patient's complaints at the time of admission"
               disabled={blockedByActive}
             />
           </Field>
@@ -373,6 +378,7 @@ export function IpdAdmissionModal({
           </Button>
           <Button
             type="submit"
+            variant="admission"
             icon={BedDouble}
             disabled={blockedByActive || saving}
             loading={saving}

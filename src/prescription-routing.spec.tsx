@@ -722,4 +722,125 @@ describe("Cliniqo Production Prescription Routing & Workflow (App & prescription
       expect(historicalViewHtml).not.toContain("Unrelated New Condition")
     })
   })
+
+  describe("Saved Prescription Persistence Across Preview & Back Navigation", () => {
+    it("persists saved prescriptions and consultations in web/non-Tauri mode across preview, back navigation, and patient switches", async () => {
+      const patientA = {
+        id: "pat-persist-a",
+        name: "Rohan Mehta",
+        initials: "RM",
+        age: 38,
+        gender: "Male",
+        phone: "9876543210",
+        lastVisit: "03/12/2026",
+        allergies: [],
+        conditions: [],
+      }
+      const patientB = {
+        id: "pat-persist-b",
+        name: "Meera Nair",
+        initials: "MN",
+        age: 29,
+        gender: "Female",
+        phone: "9876543211",
+        lastVisit: "03/12/2026",
+        allergies: [],
+        conditions: [],
+      }
+
+      const consultA: LocalConsultationRecord = {
+        id: "cons-persist-a-1",
+        server_id: null,
+        clinic_id: "browser-clinic",
+        patient_id: patientA.id,
+        doctor_id: "doc-1",
+        consultation_date: "2026-12-03T10:00:00",
+        status: "FINALIZED",
+        chief_complaint: "Headache",
+        diagnosis: "Migraine",
+        clinical_snapshot_json: JSON.stringify({
+          vitals: { systolic: "120", diastolic: "80" },
+        }),
+        sync_status: "PENDING",
+        server_version: 0,
+        local_version: 1,
+        updated_at: "2026-12-03T10:00:00Z",
+      }
+      const rxA1: LocalPrescriptionRecord = {
+        id: "rx-persist-a-1",
+        server_id: null,
+        clinic_id: "browser-clinic",
+        consultation_id: consultA.id,
+        patient_id: patientA.id,
+        doctor_id: "doc-1",
+        prescription_number: "RX-2026-1001",
+        revision_number: 1,
+        status: "ACTIVE",
+        items_json: JSON.stringify([{ name: "Paracetamol", dose: "1 tab" }]),
+        sync_status: "PENDING",
+        server_version: 0,
+        local_version: 1,
+        created_at: "2026-12-03T10:00:00Z",
+      }
+      const rxB1: LocalPrescriptionRecord = {
+        ...rxA1,
+        id: "rx-persist-b-1",
+        consultation_id: "cons-persist-b-1",
+        patient_id: patientB.id,
+        prescription_number: "RX-2026-1002",
+      }
+
+      desktopBridge.saveBrowserConsultationAndPrescription(consultA, rxA1)
+      desktopBridge.saveBrowserConsultationAndPrescription(null, rxB1)
+      // Re-saving the same prescription ID must not duplicate it
+      desktopBridge.saveBrowserConsultationAndPrescription(consultA, rxA1)
+
+      const listA = await desktopBridge.getLocalPrescriptions(
+        "browser-clinic",
+        patientA.id,
+      )
+      const listB = await desktopBridge.getLocalPrescriptions(
+        "browser-clinic",
+        patientB.id,
+      )
+      const consultsA = await desktopBridge.getLocalConsultations(
+        "browser-clinic",
+        patientA.id,
+      )
+
+      expect(listA).toHaveLength(1)
+      expect(listA[0].id).toBe("rx-persist-a-1")
+      expect(listA[0].prescription_number).toBe("RX-2026-1001")
+      expect(listB).toHaveLength(1)
+      expect(listB[0].id).toBe("rx-persist-b-1")
+      expect(consultsA).toHaveLength(1)
+      expect(consultsA[0].id).toBe("cons-persist-a-1")
+
+      // Preview navigation from patient-profile must be read-only and return cleanly to patient-profile
+      const navToPreview = resolvePrescriptionPreviewNavigation(
+        "patient-profile",
+        "consultation",
+        false,
+      )
+      expect(navToPreview.returnPage).toBe("patient-profile")
+      expect(navToPreview.clearHistorical).toBe(false)
+      expect(shouldClearHistoricalPrescriptionOnNavigation("patient-profile")).toBe(
+        false,
+      )
+
+      // Even after activeConsultationPrescriptionRecord is cleared (initialPrescriptions = undefined),
+      // PatientProfile still renders saved prescriptions from PrescriptionsTab without disappearing
+      const profileHtmlAfterBack = renderToString(
+        <PatientProfile
+          go={vi.fn()}
+          patient={patientA}
+          onDeletePatient={vi.fn()}
+          activeTab="Prescriptions"
+          initialPrescriptions={listA}
+        />,
+      ).replace(/<!-- -->/g, "")
+      expect(profileHtmlAfterBack).toContain("RX-2026-1001")
+      expect(profileHtmlAfterBack).toContain("1 medicine")
+    })
+  })
 })

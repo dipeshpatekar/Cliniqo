@@ -10,14 +10,19 @@ import {
   AlertCircle,
 } from "lucide-react"
 import {
+  BILL_CHARGE_CATEGORIES,
   formatPatientAgeGender,
   getPublicPatientId,
+  type BillChargeCategory,
   type Page,
   type Patient,
   type BillData,
   type BillItem,
 } from "../../types"
-import { computeBillTotals } from "../../utils/billing"
+import {
+  computeCategorizedBillTotals,
+  normalizeBillItemCategory,
+} from "../../utils/billing"
 import {
   Button,
   IconButton,
@@ -72,7 +77,8 @@ export function BillForm({
     discountRupees,
     taxRupees,
     totalRupees,
-  } = computeBillTotals(bill.items, bill.discount, bill.taxRatePercent)
+    sectionTotals,
+  } = computeCategorizedBillTotals(bill.items, bill.discount, bill.taxRatePercent)
 
   const updateItem = (id: number, updates: Partial<BillItem>) => {
     if (isFinalized) return
@@ -84,13 +90,19 @@ export function BillForm({
     })
   }
 
-  const addItem = () => {
+  const addItem = (category: BillChargeCategory = "All Other Charges") => {
     if (isFinalized) return
     onChange({
       ...bill,
       items: [
         ...bill.items,
-        { id: Date.now(), description: "", quantity: 1, rate: 0 },
+        {
+          id: Date.now() + Math.floor(Math.random() * 1000),
+          category,
+          description: "",
+          quantity: 1,
+          rate: 0,
+        },
       ],
     })
   }
@@ -116,6 +128,7 @@ export function BillForm({
       const unitPaise = Math.max(0, Math.round((Number(it.rate) || 0) * 100))
       const lineTotalPaise = qty * unitPaise
       return {
+        category: normalizeBillItemCategory(it.category),
         description: desc,
         quantity: qty,
         unit_price_paise: unitPaise,
@@ -310,29 +323,19 @@ export function BillForm({
           <ArrowLeft size={18} />
         </IconButton>
         {!isFinalized && (
-          <>
-            <Button
-              variant="secondary"
-              title="Save draft (Ctrl+S)"
-              onClick={handleSaveDraft}
-              disabled={isSaving || isFinalizing}
-              loading={isSaving}
-            >
-              {isSaving ? "Saving draft..." : "Save draft"}
-            </Button>
-            <Button
-              icon={ReceiptIndianRupee}
-              disabled={!canFinalize || isFinalizing || isSaving}
-              loading={isFinalizing}
-              onClick={handleFinalizeBill}
-            >
-              {isFinalizing ? "Finalizing bill..." : "Finalize bill"}
-            </Button>
-          </>
+          <Button
+            variant="billing"
+            icon={ReceiptIndianRupee}
+            disabled={!canFinalize || isFinalizing || isSaving}
+            loading={isFinalizing}
+            onClick={handleFinalizeBill}
+          >
+            {isFinalizing ? "Finalizing bill..." : "Finalize bill"}
+          </Button>
         )}
         {isFinalized && (
           <Button
-            variant="primary"
+            variant="billing"
             title="Print bill (Ctrl+P)"
             onClick={() => go("bill-preview")}
           >
@@ -461,82 +464,128 @@ export function BillForm({
             </Field>
           </div>
 
-          <div className="bill-items-head">
-            <span>Service or item</span>
-            <span>Qty</span>
-            <span>Unit Rate (₹)</span>
-            <span>Amount (₹)</span>
-            <span />
-          </div>
+          {BILL_CHARGE_CATEGORIES.map((category) => {
+            const categoryItems = bill.items.filter(
+              (item) => normalizeBillItemCategory(item.category) === category,
+            )
+            const categorySubtotal =
+              sectionTotals[category]?.subtotalRupees ?? 0
 
-          <div className="bill-items">
-            {bill.items.map((item) => (
-              <div className="bill-item-row" key={item.id}>
-                <TextInput
-                  aria-label="Service or item"
-                  value={item.description}
-                  disabled={isFinalized}
-                  onChange={(event) =>
-                    updateItem(item.id, { description: event.target.value })
-                  }
-                  placeholder="e.g. Consultation fee, ECG, Procedure"
-                />
-                <TextInput
-                  aria-label="Quantity"
-                  type="number"
-                  min="1"
-                  disabled={isFinalized}
-                  value={item.quantity}
-                  onChange={(event) =>
-                    updateItem(item.id, {
-                      quantity: Math.max(1, Number(event.target.value)),
-                    })
-                  }
-                />
-                <div className="money-input">
-                  <IndianRupee size={14} />
-                  <input
-                    aria-label="Rate"
-                    type="number"
-                    min="0"
-                    disabled={isFinalized}
-                    value={item.rate || ""}
-                    onChange={(event) =>
-                      updateItem(item.id, {
-                        rate: Math.max(0, Number(event.target.value)),
-                      })
-                    }
-                    placeholder="0"
-                  />
+            return (
+              <div className="bill-category-section" key={category}>
+                <div className="bill-category-section-head">
+                  <div>
+                    <strong>{category}</strong>
+                    <small>
+                      {categoryItems.length}{" "}
+                      {categoryItems.length === 1 ? "charge" : "charges"}
+                    </small>
+                  </div>
+                  <span className="bill-category-subtotal">
+                    Subtotal: ₹
+                    {categorySubtotal.toLocaleString("en-IN", {
+                      minimumFractionDigits: 2,
+                    })}
+                  </span>
                 </div>
-                <strong>
-                  ₹
-                  {(item.quantity * item.rate).toLocaleString("en-IN", {
-                    minimumFractionDigits: 2,
-                  })}
-                </strong>
-                <IconButton
-                  label="Remove item"
-                  onClick={() => removeItem(item.id)}
-                  disabled={isFinalized || bill.items.length === 1}
-                >
-                  <Trash2 size={16} />
-                </IconButton>
-              </div>
-            ))}
-          </div>
 
-          {!isFinalized && (
-            <Button
-              size="sm"
-              variant="secondary"
-              icon={Plus}
-              title="Add bill item (Ctrl+Shift+I)"
-              onClick={addItem}
-            >
-              Add item
-            </Button>
-          )}
+                {!isFinalized && (
+                  <div className="bill-category-add-row">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      icon={Plus}
+                      title={`Add item to ${category} (Ctrl+Shift+I)`}
+                      onClick={() => addItem(category)}
+                    >
+                      Add Charge
+                    </Button>
+                  </div>
+                )}
+
+                {categoryItems.length > 0 ? (
+                  <>
+                    <div className="bill-items-head">
+                      <span>Service or item</span>
+                      <span>Qty</span>
+                      <span>Unit Rate (₹)</span>
+                      <span>Amount (₹)</span>
+                      <span />
+                    </div>
+
+                    <div className="bill-items">
+                      {categoryItems.map((item) => (
+                        <div className="bill-item-row" key={item.id}>
+                          <TextInput
+                            aria-label="Service or item"
+                            value={item.description}
+                            disabled={isFinalized}
+                            onChange={(event) =>
+                              updateItem(item.id, {
+                                description: event.target.value,
+                              })
+                            }
+                            placeholder={`e.g. ${category} item`}
+                          />
+                          <TextInput
+                            aria-label="Quantity"
+                            type="number"
+                            min="1"
+                            disabled={isFinalized}
+                            value={item.quantity}
+                            onChange={(event) =>
+                              updateItem(item.id, {
+                                quantity: Math.max(
+                                  1,
+                                  Number(event.target.value),
+                                ),
+                              })
+                            }
+                          />
+                          <div className="money-input">
+                            <IndianRupee size={14} />
+                            <input
+                              aria-label="Rate"
+                              type="number"
+                              min="0"
+                              disabled={isFinalized}
+                              value={item.rate || ""}
+                              onChange={(event) =>
+                                updateItem(item.id, {
+                                  rate: Math.max(0, Number(event.target.value)),
+                                })
+                              }
+                              placeholder="0"
+                            />
+                          </div>
+                          <strong>
+                            ₹
+                            {(item.quantity * item.rate).toLocaleString(
+                              "en-IN",
+                              {
+                                minimumFractionDigits: 2,
+                              },
+                            )}
+                          </strong>
+                          <IconButton
+                            label="Remove item"
+                            onClick={() => removeItem(item.id)}
+                            disabled={isFinalized || bill.items.length === 1}
+                          >
+                            <Trash2 size={16} />
+                          </IconButton>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <p className="bill-category-empty">
+                    No charges added under {category}.
+                  </p>
+                )}
+              </div>
+            )
+          })}
 
           <div className="form-grid one" style={{ marginTop: "18px" }}>
             <Field label="Invoice / Payment remarks (Optional)">
@@ -552,6 +601,21 @@ export function BillForm({
           </div>
 
           <div className="bill-summary">
+            {BILL_CHARGE_CATEGORIES.map((category) => {
+              const sec = sectionTotals[category]
+              if (!sec || sec.itemCount === 0) return null
+              return (
+                <div key={category} className="bill-summary-category">
+                  <span>{category}</span>
+                  <strong>
+                    ₹
+                    {sec.subtotalRupees.toLocaleString("en-IN", {
+                      minimumFractionDigits: 2,
+                    })}
+                  </strong>
+                </div>
+              )
+            })}
             <div>
               <span>Subtotal</span>
               <strong>
@@ -615,6 +679,7 @@ export function BillForm({
           </Button>
           {!isFinalized && (
             <Button
+              variant="billing"
               icon={ReceiptIndianRupee}
               disabled={!canFinalize || isFinalizing || isSaving}
               loading={isFinalizing}
@@ -625,7 +690,7 @@ export function BillForm({
           )}
           {isFinalized && (
             <Button
-              variant="primary"
+              variant="billing"
               onClick={() => go("bill-preview")}
             >
               Print bill

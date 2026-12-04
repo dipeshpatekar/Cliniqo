@@ -140,6 +140,16 @@ export function DischargeLayoutSettings({
                 updateLayout({ bannerVisible: !activeLayout.bannerVisible }),
             },
             {
+              key: "showBannerOnSubsequentPages",
+              label: "Show banner on subsequent pages",
+              enabled: Boolean(activeLayout.showBannerOnSubsequentPages),
+              onToggle: () =>
+                updateLayout({
+                  showBannerOnSubsequentPages:
+                    !activeLayout.showBannerOnSubsequentPages,
+                }),
+            },
+            {
               key: "showClinicLogo",
               label: "Show clinic logo",
               enabled: activeLayout.showClinicLogo,

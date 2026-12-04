@@ -5816,6 +5816,7 @@ impl DbOperations {
             let item_total = it.quantity * it.unit_price_paise;
             subtotal_paise += item_total;
             validated_items.push(InvoiceItem {
+                category: it.category.as_ref().map(|c| c.trim().to_string()).filter(|c| !c.is_empty()),
                 description: it.description.trim().to_string(),
                 quantity: it.quantity,
                 unit_price_paise: it.unit_price_paise,
@@ -8064,6 +8065,7 @@ impl DbOperations {
             attending_doctor_name: clinical.attending_doctor_name,
             attending_doctor_qualification: clinical.attending_doctor_qualification,
             attending_doctor_registration: clinical.attending_doctor_registration,
+            additional_doctors: clinical.additional_doctors,
             department: clinical.department,
             ward: clinical.ward,
             room: clinical.room,
@@ -8076,6 +8078,30 @@ impl DbOperations {
             created_at,
             updated_at,
         })
+    }
+
+    fn sanitize_additional_ipd_doctors(
+        primary_name: &str,
+        doctors: Vec<crate::db::schema::IpdAssignedDoctor>,
+    ) -> Vec<crate::db::schema::IpdAssignedDoctor> {
+        let primary_key = primary_name.trim().to_lowercase();
+        let mut seen = std::collections::HashSet::new();
+        if !primary_key.is_empty() {
+            seen.insert(primary_key);
+        }
+        let mut out = Vec::new();
+        for mut doc in doctors {
+            let trimmed = doc.name.trim().to_string();
+            if trimmed.is_empty() || Self::is_placeholder_doctor_name(&trimmed) {
+                continue;
+            }
+            let key = trimmed.to_lowercase();
+            if seen.insert(key) {
+                doc.name = trimmed;
+                out.push(doc);
+            }
+        }
+        out
     }
 
     fn create_ipd_admission_in_tx(
@@ -8091,6 +8117,7 @@ impl DbOperations {
         attending_doctor_name: &str,
         attending_doctor_qualification: Option<String>,
         attending_doctor_registration: Option<String>,
+        additional_doctors: Vec<crate::db::schema::IpdAssignedDoctor>,
         department: &str,
         ward: &str,
         room: &str,
@@ -8159,6 +8186,10 @@ impl DbOperations {
                 .filter(|s| !s.trim().is_empty()),
             attending_doctor_registration: attending_doctor_registration
                 .filter(|s| !s.trim().is_empty()),
+            additional_doctors: Self::sanitize_additional_ipd_doctors(
+                attending_doctor_name,
+                additional_doctors,
+            ),
             department: department.trim().to_string(),
             ward: ward.trim().to_string(),
             room: room.trim().to_string(),
@@ -8334,6 +8365,7 @@ impl DbOperations {
             &args.attending_doctor_name,
             args.attending_doctor_qualification,
             args.attending_doctor_registration,
+            args.additional_doctors,
             &args.department,
             &args.ward,
             &args.room,
@@ -8398,6 +8430,7 @@ impl DbOperations {
             &args.attending_doctor_name,
             args.attending_doctor_qualification,
             args.attending_doctor_registration,
+            args.additional_doctors,
             &args.department,
             &args.ward,
             &args.room,
@@ -8568,6 +8601,17 @@ impl DbOperations {
             clinical.attending_doctor_registration =
                 if v.trim().is_empty() { None } else { Some(v) };
         }
+        if let Some(docs) = args.additional_doctors {
+            clinical.additional_doctors = Self::sanitize_additional_ipd_doctors(
+                &clinical.attending_doctor_name,
+                docs,
+            );
+        } else {
+            clinical.additional_doctors = Self::sanitize_additional_ipd_doctors(
+                &clinical.attending_doctor_name,
+                std::mem::take(&mut clinical.additional_doctors),
+            );
+        }
         if let Some(v) = args.department {
             clinical.department = v.trim().to_string();
         }
@@ -8646,6 +8690,11 @@ impl DbOperations {
                 .attending_doctor_registration
                 .filter(|s| !s.trim().is_empty())
                 .or(clinical.attending_doctor_registration),
+            additional_doctors: Self::sanitize_additional_ipd_doctors(
+                &clinical.attending_doctor_name,
+                args.additional_doctors
+                    .unwrap_or(clinical.additional_doctors),
+            ),
             department: clinical.department,
             ward: clinical.ward,
             room: clinical.room,
@@ -9028,6 +9077,7 @@ impl DbOperations {
             attending_doctor_name: data.attending_doctor_name,
             attending_doctor_qualification: data.attending_doctor_qualification,
             attending_doctor_registration: data.attending_doctor_registration,
+            additional_doctors: data.additional_doctors,
             department: data.department,
             ward: data.ward,
             room: data.room,

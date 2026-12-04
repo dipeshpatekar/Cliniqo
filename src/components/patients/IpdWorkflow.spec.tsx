@@ -624,7 +624,8 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
     expect(pageHtml).toContain("Add Pathological Investigation")
     expect(pageHtml).toContain("dsc-inv-textarea")
     expect(pageHtml).not.toContain("Result / Findings")
-    expect(pageHtml).not.toContain("Add Medicine")
+    expect(pageHtml).toContain("Add Medicine")
+    expect(pageHtml).toContain("No discharge medicines added yet.")
     expect(pageHtml).not.toContain("dsc-collapsible-trigger")
     expect(pageHtml).not.toContain("dsc-collapsible-chevron")
     expect(pageHtml).toContain("dsc-section-card")
@@ -820,9 +821,9 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
     expect(previewHtml).toContain('<div class="rx-page-number">Page 2 of')
     expect(previewHtml).toContain('class="dsc-patient-info"')
     expect(previewHtml).not.toContain("dsc-patient-box")
-    expect(previewHtml.match(/PATIENT NAME · AGE · GENDER/g)).toHaveLength(1)
+    expect(previewHtml.match(/PATIENT NAME/g)).toHaveLength(1)
     expect(previewHtml).toContain("ASHABAI THOKAL")
-    expect(previewHtml).toContain("A/P Nayfad")
+    expect(previewHtml).toContain("A/P NAYFAD")
     expect(previewHtml).toContain(edited.uhid)
     expect(previewHtml).toContain('<small class="dsc-sig-designation">Consultant</small>')
     expect(previewHtml).toContain('<small class="dsc-sig-designation">RMO</small>')
@@ -1381,8 +1382,8 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
     // Radiological Investigations starts on Page 1 (not pushed unnecessarily to Page 2)
     expect(page1Html).toContain("Radiological Investigations :")
 
-    // Clinic & Doctor header repeated on subsequent pages
-    expect(afterPage1Html).toContain("rx-header")
+    // Clinic & Doctor banner is on Page 1 only by default (hidden on subsequent pages)
+    expect(afterPage1Html).not.toContain("rx-header")
 
     // All investigation items preserved without loss
     expect(longHtml).toContain("Radiology Scan 1")
@@ -1587,5 +1588,461 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
     expect(allHidden60Html).not.toContain("rx-banner-slot")
     expect(allHidden60Html).toContain("padding-top:calc(40px + 60mm)")
     expect(allHidden60Html).toContain("--rx-top-spacing:60mm")
+  })
+
+  it("renders structured Discharge Medication editor in Section 10 with saved discharge_medicines and uppercases patient info in DischargePreview", () => {
+    const clinicId = `clinic-dsc-meds-${Date.now()}`
+    const patient: Patient = {
+      id: "pat-dsc-meds-1",
+      patient_id: "AAA-0999",
+      uhid: "HMS2026000999",
+      name: "Rahul Sharma",
+      initials: "RS",
+      age: 42,
+      gender: "Male",
+      phone: "9876500001",
+      address: "42 Park Avenue, Medical District",
+      allergies: [],
+      lastVisit: "03/12/2026",
+      status: "Active",
+    }
+    const admission: LocalIpdAdmissionRecord = {
+      id: "adm-dsc-meds-1",
+      clinic_id: clinicId,
+      patient_id: patient.id,
+      uhid: patient.uhid!,
+      admission_number: "2026000999",
+      attending_doctor_name: "Dr. Dilip Bambale",
+      admission_date: "2026-12-01T10:00",
+      status: "UNDER_TREATMENT",
+      has_discharge_card: false,
+      created_at: "2026-12-01T10:00:00Z",
+      updated_at: "2026-12-01T10:00:00Z",
+    }
+    const record: LocalIpdDischargeRecord = {
+      id: "dsc-meds-rec-1",
+      clinic_id: clinicId,
+      patient_id: patient.id,
+      admission_id: admission.id,
+      uhid: patient.uhid!,
+      discharge_number: "DSC-2026-0999",
+      admission_date: admission.admission_date,
+      discharge_date: "2026-12-03T11:00",
+      final_diagnosis: "Viral Fever",
+      treatment_summary: "IV fluids and antipyretics",
+      procedures: [],
+      discharge_medicines: [
+        {
+          name: "Paracetamol",
+          formulation: "Tablet",
+          strength: "650 mg",
+          dose: "1 tablet",
+          frequency: "Three times daily",
+          duration: "5 days",
+          food: "After food",
+          directions: "",
+          route: null,
+        },
+      ],
+      discharge_instructions: "Adequate hydration",
+      follow_up_recommendations: "Review after 5 days",
+      attending_doctor_name: "Dr. Dilip Bambale",
+      condition_at_discharge: "Improved",
+      created_at: "2026-12-03T11:00:00Z",
+      updated_at: "2026-12-03T11:00:00Z",
+    }
+
+    const editorHtml = renderToString(
+      <DischargePage
+        go={vi.fn()}
+        patient={patient}
+        admission={admission}
+        clinicId={clinicId}
+        initialDischarge={record}
+        onFinalized={vi.fn()}
+      />,
+    )
+    expect(editorHtml).toContain("dsc-med-editor")
+    expect(editorHtml).toContain("Add Medicine")
+    expect(editorHtml).toContain("dsc-meds-subsection")
+    expect(editorHtml).toContain("dsc-med-add-top")
+    expect(editorHtml).toContain("Paracetamol")
+    expect(editorHtml).toContain("650 mg")
+    expect(editorHtml).toContain('data-testid="header-save-discharge-draft-btn"')
+    expect(editorHtml).toContain('data-testid="header-finalize-discharge-btn"')
+    expect(editorHtml).toContain('data-testid="save-discharge-draft-btn"')
+    expect(editorHtml).toContain('data-testid="finalize-discharge-btn"')
+
+    const previewHtml = renderToString(
+      <DischargePreview
+        go={vi.fn()}
+        patient={patient}
+        admission={admission}
+        dischargeRecord={record}
+        clinicId={clinicId}
+        onEditDischarge={vi.fn()}
+      />,
+    )
+    expect(previewHtml).toContain("RAHUL SHARMA")
+    expect(previewHtml).toContain("42 PARK AVENUE, MEDICAL DISTRICT")
+    const normalizedPreviewHtml = previewHtml.replace(/<!-- -->/g, "")
+    expect(normalizedPreviewHtml).toContain("MEDICINE ON DISCHARGE :")
+    expect(normalizedPreviewHtml).toContain("rx-medicines")
+    expect(normalizedPreviewHtml).toContain("Tablet · Paracetamol")
+    expect(normalizedPreviewHtml).toContain("650 mg")
+    expect(patient.name).toBe("Rahul Sharma")
+  })
+
+  it("supports multi-doctor IPD assignment, deduplication, updates, Patient Info tabs, and Discharge Card rendering", async () => {
+    const clinicId = `clinic-multi-doc-${Date.now()}`
+    const patient: Patient = {
+      id: `pat-multi-${Date.now()}`,
+      name: "Sneha Deshmukh",
+      initials: "SD",
+      age: 46,
+      gender: "Female",
+      phone: "9876500112",
+      lastVisit: "04/12/2026",
+      allergies: [],
+      conditions: [],
+      careType: "IPD",
+      uhid: "HMS-2026-0091",
+    }
+
+    const admitted = await admitPatientToIpd({
+      clinic_id: clinicId,
+      patient_id: patient.id,
+      admission_date: "2026-12-04T09:00",
+      admission_reason: "Post-op care",
+      diagnosis: "Appendicitis",
+      attending_doctor_id: "doc-primary",
+      attending_doctor_name: "Dr. Arvind Joshi",
+      attending_doctor_qualification: "MS General Surgery",
+      additional_doctors: [
+        {
+          id: "doc-primary",
+          name: "Dr. Arvind Joshi", // duplicate of primary should be stripped
+          qualification: "MS General Surgery",
+        },
+        {
+          id: "doc-c1",
+          name: "Dr. Neha Kulkarni",
+          qualification: "MD Anaesthesia",
+        },
+        {
+          id: "doc-c2",
+          name: "Dr. Vikram Patel",
+          qualification: "MD Medicine",
+        },
+        {
+          id: "doc-c1",
+          name: "Dr. Neha Kulkarni", // duplicate additional should be stripped
+        },
+      ],
+      department: "Surgery",
+      ward: "Surgical Ward",
+      room: "204",
+      bed: "B-2",
+    })
+
+    expect(admitted.attending_doctor_name).toBe("Dr. Arvind Joshi")
+    expect(admitted.additional_doctors).toHaveLength(2)
+    expect(admitted.additional_doctors?.map((d) => d.name)).toEqual([
+      "Dr. Neha Kulkarni",
+      "Dr. Vikram Patel",
+    ])
+
+    // Unrelated update (e.g. bed transfer) preserves existing additional_doctors
+    const afterUnrelatedUpdate = await updateIpdAdmission({
+      clinic_id: clinicId,
+      admission_id: admitted.id,
+      bed: "B-3",
+    })
+    expect(afterUnrelatedUpdate.bed).toBe("B-3")
+    expect(afterUnrelatedUpdate.additional_doctors?.map((d) => d.name)).toEqual([
+      "Dr. Neha Kulkarni",
+      "Dr. Vikram Patel",
+    ])
+
+    // Updating doctors (removing one, keeping one) persists cleanly
+    const afterDoctorUpdate = await updateIpdAdmission({
+      clinic_id: clinicId,
+      admission_id: admitted.id,
+      additional_doctors: [
+        {
+          id: "doc-c2",
+          name: "Dr. Vikram Patel",
+          qualification: "MD Medicine",
+        },
+      ],
+    })
+    expect(afterDoctorUpdate.additional_doctors?.map((d) => d.name)).toEqual([
+      "Dr. Vikram Patel",
+    ])
+
+    // IpdAdmissionModal renders multi-doctor selector with existing additional doctors
+    const modalHtml = renderToString(
+      <IpdAdmissionModal
+        isOpen={true}
+        onClose={vi.fn()}
+        patient={patient}
+        clinicId={clinicId}
+        editingAdmission={afterUnrelatedUpdate}
+        onSuccess={vi.fn()}
+      />,
+    ).replace(/<!-- -->/g, "")
+    expect(modalHtml).toContain("Attending Doctor(s)")
+    expect(modalHtml).toContain("Add Doctor")
+    expect(modalHtml).toContain("Additional Consultants")
+    expect(modalHtml).toContain("Dr. Arvind Joshi")
+    expect(modalHtml).toContain("Dr. Neha Kulkarni")
+    expect(modalHtml).toContain("Dr. Vikram Patel")
+    expect(modalHtml).toContain('aria-label="Remove Doctor 2"')
+    expect(modalHtml).toContain('aria-label="Remove Doctor 3"')
+
+    // OverviewTab & IpdAdmissionsTab display Primary and Additional Consultant(s)
+    const overviewHtml = renderToString(
+      <OverviewTab
+        go={vi.fn()}
+        patient={patient}
+        ipdAdmissions={[afterUnrelatedUpdate]}
+      />,
+    ).replace(/<!-- -->/g, "")
+    expect(overviewHtml).toContain("Dr. Arvind Joshi")
+    expect(overviewHtml).toContain("Additional Consultant(s)")
+    expect(overviewHtml).toContain("Dr. Neha Kulkarni, Dr. Vikram Patel")
+
+    const admissionsHtml = renderToString(
+      <IpdAdmissionsTab
+        patient={patient}
+        admissions={[afterUnrelatedUpdate]}
+      />,
+    ).replace(/<!-- -->/g, "")
+    expect(admissionsHtml).toContain("Additional Consultant(s)")
+    expect(admissionsHtml).toContain("Dr. Neha Kulkarni, Dr. Vikram Patel")
+
+    // DischargeCard snapshots and renders Primary + Additional Consultant(s)
+    const dischargeRecord = await dischargeIpdPatient({
+      clinic_id: clinicId,
+      admission_id: admitted.id,
+      discharge_date: "2026-12-06T11:00",
+      final_diagnosis: "Appendicitis (Resolved)",
+      treatment_summary: "Laparoscopic appendectomy",
+      procedures: ["Appendectomy"],
+      discharge_medicines: [],
+      discharge_instructions: "Rest for 1 week",
+      follow_up_recommendations: "Review after 7 days",
+      attending_doctor_name: afterUnrelatedUpdate.attending_doctor_name,
+      additional_doctors: afterUnrelatedUpdate.additional_doctors,
+    })
+
+    const dischargeHtml = renderToString(
+      <DischargePreview
+        go={vi.fn()}
+        patient={patient}
+        admission={afterUnrelatedUpdate}
+        dischargeRecord={dischargeRecord}
+        clinicId={clinicId}
+        onEditDischarge={vi.fn()}
+      />,
+    ).replace(/<!-- -->/g, "")
+    expect(dischargeHtml).toContain("INCHARGE DR.")
+    expect(dischargeHtml).toContain("DR. ARVIND JOSHI")
+    expect(dischargeHtml).toContain("INCHARGE DR. 2")
+    expect(dischargeHtml).toContain("DR. NEHA KULKARNI (MD ANAESTHESIA)")
+    expect(dischargeHtml).toContain("CONSULTANT 3")
+    expect(dischargeHtml).toContain("DR. VIKRAM PATEL (MD MEDICINE)")
+  })
+
+  it("renders Discharge Card banner on page 1 only by default, and repeats on subsequent pages when enabled in settings", () => {
+    const settingsHtml = renderToString(
+      <DischargeLayoutSettings
+        go={vi.fn()}
+        clinicId="clinic-banner-test"
+      />,
+    ).replace(/<!-- -->/g, "")
+    expect(settingsHtml).toContain("Show banner on subsequent pages")
+
+    const longText = Array.from({ length: 24 }, (_, i) =>
+      `Day ${i + 1}: Patient remained hemodynamically stable with regular monitoring, physiotherapy, and step-down oral medications.`,
+    ).join("\n")
+
+    const longPatient: Patient = {
+      id: "pat-multipage-1",
+      name: "Kavita Rao",
+      initials: "KR",
+      age: 52,
+      gender: "Female",
+      phone: "9876500199",
+      lastVisit: "04/12/2026",
+      allergies: [],
+      conditions: [],
+      careType: "IPD",
+      uhid: "HMS-2026-0111",
+    }
+    const longAdmission: any = {
+      id: "adm-multipage-1",
+      clinic_id: "clinic-banner-test",
+      patient_id: longPatient.id,
+      uhid: "HMS-2026-0111",
+      admission_number: "ADM-2026-0111",
+      admission_date: "2026-12-01T09:00",
+      status: "DISCHARGED",
+      discharged_at: "2026-12-04T11:00",
+      admission_reason: "Severe respiratory tract infection",
+      diagnosis: "Community-Acquired Pneumonia",
+      attending_doctor_name: "Dr. Arvind Joshi",
+      department: "Medicine",
+      ward: "ICU",
+      room: "101",
+      bed: "ICU-1",
+    }
+    const longDischarge: any = {
+      id: "dsc-multipage-1",
+      clinic_id: "clinic-banner-test",
+      admission_id: longAdmission.id,
+      patient_id: longPatient.id,
+      uhid: "HMS-2026-0111",
+      admission_number: "ADM-2026-0111",
+      discharge_number: "DSC-2026-0111",
+      admission_date: longAdmission.admission_date,
+      discharge_date: "2026-12-04T11:00",
+      final_diagnosis: "Community-Acquired Pneumonia",
+      treatment_summary: longText,
+      course_of_hospital: longText,
+      procedures: [],
+      discharge_medicines: [],
+      discharge_instructions: longText,
+      follow_up_recommendations: "Review after 5 days",
+      attending_doctor_name: "Dr. Arvind Joshi",
+      department: "Medicine",
+      ward: "ICU",
+      room: "101",
+      bed: "ICU-1",
+    }
+
+    const defaultHtml = renderToString(
+      <DischargePreview
+        go={vi.fn()}
+        patient={longPatient}
+        admission={longAdmission}
+        dischargeRecord={longDischarge}
+        clinicId="clinic-banner-test"
+        bannerVisible={true}
+        onEditDischarge={vi.fn()}
+      />,
+    )
+    const defaultPageCount = (defaultHtml.match(/id="printable-discharge-page-/g) || []).length
+    const defaultHeaderCount = (defaultHtml.match(/class="rx-header/g) || []).length
+    expect(defaultPageCount).toBeGreaterThanOrEqual(2)
+    expect(defaultHeaderCount).toBe(1)
+
+    const repeatedHtml = renderToString(
+      <DischargePreview
+        go={vi.fn()}
+        patient={longPatient}
+        admission={longAdmission}
+        dischargeRecord={longDischarge}
+        clinicId="clinic-banner-test"
+        bannerVisible={true}
+        showBannerOnSubsequentPages={true}
+        onEditDischarge={vi.fn()}
+      />,
+    )
+    const repeatedPageCount = (repeatedHtml.match(/id="printable-discharge-page-/g) || []).length
+    const repeatedHeaderCount = (repeatedHtml.match(/class="rx-header/g) || []).length
+    expect(repeatedPageCount).toBeGreaterThanOrEqual(2)
+    expect(repeatedHeaderCount).toBe(repeatedPageCount)
+  })
+
+  it("renders Pathological Investigations as a dynamic 4-5 column date-above-value table and wraps >5 entries into additional rows", () => {
+    const patient: Patient = {
+      id: "pat-path-tbl-1",
+      name: "Meena Joshi",
+      initials: "MJ",
+      age: 44,
+      gender: "Female",
+      phone: "9876500222",
+      lastVisit: "04/12/2026",
+      allergies: [],
+      conditions: [],
+      careType: "IPD",
+      uhid: "HMS-2026-0222",
+    }
+    const admission: any = {
+      id: "adm-path-tbl-1",
+      clinic_id: "clinic-path-test",
+      patient_id: patient.id,
+      uhid: "HMS-2026-0222",
+      admission_number: "ADM-2026-0222",
+      admission_date: "2026-12-01T09:00",
+      status: "DISCHARGED",
+      discharged_at: "2026-12-04T11:00",
+      admission_reason: "Fever",
+      diagnosis: "Viral Fever",
+      attending_doctor_name: "Dr. Arvind Joshi",
+      department: "Medicine",
+      ward: "General Ward",
+      room: "102",
+      bed: "B-4",
+    }
+    const discharge: any = {
+      id: "dsc-path-tbl-1",
+      clinic_id: "clinic-path-test",
+      admission_id: admission.id,
+      patient_id: patient.id,
+      uhid: "HMS-2026-0222",
+      admission_number: "ADM-2026-0222",
+      discharge_number: "DSC-2026-0222",
+      admission_date: admission.admission_date,
+      discharge_date: "2026-12-04T11:00",
+      final_diagnosis: "Viral Fever",
+      treatment_summary: "Supportive care",
+      procedures: [],
+      discharge_medicines: [],
+      pathological_investigations: [
+        { date: "2026-12-01", name: "CBC", findings: "Hb 12.1" },
+        { date: "2026-12-01", name: "CRP", findings: "14 mg/L" },
+        { date: "2026-12-02", name: "ESR", findings: "22 mm/hr" },
+        { date: "2026-12-02", name: "LFT", findings: "Normal" },
+        { date: "2026-12-03", name: "RFT", findings: "Creatinine 0.9" },
+        { date: "2026-12-03", name: "Electrolytes", findings: "Na 139 / K 4.1" },
+        { date: "2026-12-04", name: "Urine R/M", findings: "Clear" },
+      ],
+      discharge_instructions: "Rest",
+      follow_up_recommendations: "Review in 5 days",
+      attending_doctor_name: "Dr. Arvind Joshi",
+      department: "Medicine",
+      ward: "General Ward",
+      room: "102",
+      bed: "B-4",
+    }
+
+    const html = renderToString(
+      <DischargePreview
+        go={vi.fn()}
+        patient={patient}
+        admission={admission}
+        dischargeRecord={discharge}
+        clinicId="clinic-path-test"
+        onEditDischarge={vi.fn()}
+      />,
+    ).replace(/<!-- -->/g, "")
+
+    expect(html).toContain('class="dsc-path-table"')
+    expect(html).toContain('class="dsc-path-date-row"')
+    expect(html).toContain('class="dsc-path-val-row"')
+    expect((html.match(/class="dsc-path-table"/g) || []).length).toBe(1)
+    expect((html.match(/class="dsc-path-date-row"/g) || []).length).toBe(2)
+    expect((html.match(/class="dsc-path-val-row"/g) || []).length).toBe(2)
+    expect((html.match(/<col style="width:20\.0000%"/g) || []).length).toBe(5)
+    expect((html.match(/<th><\/th>/g) || []).length).toBe(0)
+    expect((html.match(/<td><\/td>/g) || []).length).toBe(0)
+    expect(html).toContain("01/12/2026")
+    expect(html).toContain("04/12/2026")
+    expect(html).toContain("CBC")
+    expect(html).toContain("Hb 12.1")
+    expect(html).toContain("Electrolytes")
+    expect(html).toContain("Urine R/M")
   })
 })

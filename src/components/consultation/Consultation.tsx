@@ -71,12 +71,14 @@ import {
 import { AppHeader } from "../layout"
 import { CompactField } from "./CompactField"
 import { AdviceInstructionsField } from "./AdviceInstructionsField"
+import { AttendingDoctorSelect } from "../patients/AttendingDoctorSelect"
 import {
   isTauriDesktop,
   refreshDesktopSession,
   getLocalFormulary,
   saveLocalFormularyItem,
   finalizeConsultationWithPrescription,
+  saveBrowserConsultationAndPrescription,
   saveLocalConsultationDraft,
   getLatestPatientMedicalHistory,
   searchCatalogue,
@@ -430,6 +432,15 @@ export function Consultation({
         allergies: data.allergies ?? patient.allergies ?? [],
         conditions: data.conditions ?? patient.conditions ?? [],
         medicines: data.medicines,
+        attendingDoctorId: data.attendingDoctorId ?? patient.attendingDoctorId,
+        attendingDoctorName:
+          data.attendingDoctorName ?? patient.attendingDoctorName,
+        attendingDoctorQualification:
+          data.attendingDoctorQualification ??
+          patient.attendingDoctorQualification,
+        attendingDoctorRegistration:
+          data.attendingDoctorRegistration ??
+          patient.attendingDoctorRegistration,
         savedAt: new Date().toISOString(),
       })
 
@@ -1111,6 +1122,16 @@ export function Consultation({
       followUpInstructions: snapshotData.followUpInstructions || "",
       allergies: snapshotAllergies,
       conditions: snapshotConditions,
+      attendingDoctorId:
+        snapshotData.attendingDoctorId ?? patient.attendingDoctorId,
+      attendingDoctorName:
+        snapshotData.attendingDoctorName ?? patient.attendingDoctorName,
+      attendingDoctorQualification:
+        snapshotData.attendingDoctorQualification ??
+        patient.attendingDoctorQualification,
+      attendingDoctorRegistration:
+        snapshotData.attendingDoctorRegistration ??
+        patient.attendingDoctorRegistration,
     })
 
     if (!finalizationMutationIdRef.current) {
@@ -1450,6 +1471,7 @@ export function Consultation({
           local_version: 1,
           created_at: finalizedTimestamp,
         }
+        saveBrowserConsultationAndPrescription(mockConsultationRecord, mockRxRecord)
         onDataChange({
           ...snapshotData,
           prescriptionNumber: rxNumber,
@@ -1690,7 +1712,7 @@ export function Consultation({
           </span>
         )}
         <Button
-          variant="secondary"
+          variant="draft"
           aria-live="polite"
           title="Save draft (Ctrl+S)"
           onClick={handleSaveDraft}
@@ -1704,6 +1726,7 @@ export function Consultation({
           )}
         </Button>
         <Button
+          variant="success"
           className="consultation-finalize-action"
           aria-label="Finalize prescription"
           title="Finalize prescription (Ctrl+F)"
@@ -1796,6 +1819,44 @@ export function Consultation({
               View profile <ExternalLink size={14} />
             </button>
           </div>
+
+          <section className="form-section">
+            <div className="form-grid two">
+              <Field label="Attending Doctor">
+                <AttendingDoctorSelect
+                  name="consultationAttendingDoctor"
+                  value={
+                    data.attendingDoctorName !== undefined
+                      ? data.attendingDoctorName
+                      : patient.attendingDoctorName || ""
+                  }
+                  desktopSession={desktopSession}
+                  onChange={(val) =>
+                    updateData({
+                      attendingDoctorName: val,
+                      ...(!val.trim()
+                        ? {
+                            attendingDoctorId: undefined,
+                            attendingDoctorQualification: undefined,
+                            attendingDoctorRegistration: undefined,
+                          }
+                        : {}),
+                    })
+                  }
+                  onSelectDoctor={(doc) =>
+                    updateData({
+                      attendingDoctorId: doc.id || undefined,
+                      attendingDoctorName: doc.name,
+                      attendingDoctorQualification: doc.qualification || undefined,
+                      attendingDoctorRegistration:
+                        doc.registrationNumber || undefined,
+                    })
+                  }
+                  placeholder="Assigned attending doctor"
+                />
+              </Field>
+            </div>
+          </section>
 
           <section className="form-section consultation-datetime-section">
             <div className="consultation-datetime-row flex flex-wrap sm:flex-nowrap items-center justify-between gap-4">

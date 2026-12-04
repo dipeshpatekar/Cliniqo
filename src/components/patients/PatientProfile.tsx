@@ -180,44 +180,44 @@ export function PatientProfile({
 
   const loadHistory = useCallback(async () => {
     let matchedC: LocalConsultationRecord[] = []
-    let dedupedRx: LocalPrescriptionRecord[] = initialPrescriptions || []
+    let dedupedRx: LocalPrescriptionRecord[] = [...(initialPrescriptions || [])]
+    const activeClinicId = desktopSession?.clinic_id || "default"
+    const isDesktop = isTauriDesktop() && Boolean(desktopSession?.clinic_id)
 
-    if (isTauriDesktop() && desktopSession?.clinic_id) {
+    if (isDesktop) {
       setLoadingHistory(true)
-      try {
-        const [cList, rxList] = await Promise.all([
-          getLocalConsultations(desktopSession.clinic_id, patient.id).catch(
-            () => [],
-          ),
-          getLocalPrescriptions(desktopSession.clinic_id, patient.id).catch(
-            () => [],
-          ),
-        ])
-        matchedC = (cList || []).filter(
-          (c) =>
-            c.patient_id === patient.id ||
-            c.patient_id === patient.displayId ||
-            c.patient_id === patient.patientCode,
-        )
-        const matchedRx = (rxList || []).filter(
-          (r) =>
-            r.patient_id === patient.id ||
-            r.patient_id === patient.displayId ||
-            r.patient_id === patient.patientCode,
-        )
-        // Deduplicate prescriptions by unique record ID, or prescription number and revision number
-        const seenKeys = new Set<string>()
-        dedupedRx = []
-        for (const r of matchedRx) {
-          const key = r.id || `${r.prescription_number}_rev${r.revision_number}`
-          if (!seenKeys.has(key)) {
-            seenKeys.add(key)
-            dedupedRx.push(r)
-          }
+    }
+    try {
+      const [cList, rxList] = await Promise.all([
+        getLocalConsultations(activeClinicId, patient.id).catch(() => []),
+        getLocalPrescriptions(activeClinicId, patient.id).catch(() => []),
+      ])
+      matchedC = (cList || []).filter(
+        (c) =>
+          c.patient_id === patient.id ||
+          c.patient_id === patient.displayId ||
+          c.patient_id === patient.patientCode,
+      )
+      const matchedRx = (rxList || []).filter(
+        (r) =>
+          r.patient_id === patient.id ||
+          r.patient_id === patient.displayId ||
+          r.patient_id === patient.patientCode,
+      )
+      // Merge fetched prescriptions with initialPrescriptions and deduplicate
+      const seenKeys = new Set<string>()
+      dedupedRx = []
+      for (const r of [...matchedRx, ...(initialPrescriptions || [])]) {
+        const key = r.id || `${r.prescription_number}_rev${r.revision_number}`
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key)
+          dedupedRx.push(r)
         }
-      } catch (err) {
-        console.error("Failed to load patient history:", err)
-      } finally {
+      }
+    } catch (err) {
+      console.error("Failed to load patient history:", err)
+    } finally {
+      if (isDesktop) {
         setLoadingHistory(false)
       }
     }
@@ -263,7 +263,7 @@ export function PatientProfile({
           }
         }
       }
-    } catch {}
+    } catch { }
 
     setConsultations(mergedConsultations)
     setPrescriptions(dedupedRx)
@@ -342,7 +342,7 @@ export function PatientProfile({
         </IconButton>
         {!activeAdmission && (
           <Button
-            variant="secondary"
+            variant="admission"
             icon={BedDouble}
             data-testid="admit-to-ipd-btn"
             onClick={() => {
@@ -356,7 +356,7 @@ export function PatientProfile({
         {activeAdmission && (
           <>
             <Button
-              variant="secondary"
+              variant="admission"
               icon={BedDouble}
               data-testid="update-admission-btn"
               onClick={() => {
@@ -367,7 +367,7 @@ export function PatientProfile({
               Update Admission
             </Button>
             <Button
-              variant="secondary"
+              variant="success"
               icon={CheckCircle2}
               data-testid="discharge-btn"
               onClick={() =>
@@ -381,7 +381,7 @@ export function PatientProfile({
           </>
         )}
         <Button
-          variant="secondary"
+          variant="billing"
           icon={ReceiptIndianRupee}
           title="Open billing (Ctrl+Shift+B)"
           onClick={() => onStartBill?.(patient)}
@@ -389,6 +389,7 @@ export function PatientProfile({
           Create bill
         </Button>
         <Button
+          variant="process"
           icon={Stethoscope}
           title="Start consultation (Ctrl+Shift+C)"
           onClick={() => {
@@ -414,7 +415,7 @@ export function PatientProfile({
             className={cn(
               "w-10 h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700/60 transition-colors",
               showMoreActions &&
-                "bg-slate-100 dark:bg-slate-700 border-teal-500/50 text-teal-700 dark:text-teal-300",
+              "bg-slate-100 dark:bg-slate-700 border-teal-500/50 text-teal-700 dark:text-teal-300",
             )}
             onClick={() => setShowMoreActions((prev) => !prev)}
           >
@@ -425,7 +426,7 @@ export function PatientProfile({
             <div
               role="menu"
               aria-label="Patient options"
-              className="absolute right-0 top-[calc(100%+6px)] w-48 z-50 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-xl p-1.5 text-sm text-slate-800 dark:text-slate-100 animate-in fade-in zoom-in-95 duration-100"
+              className="absolute right-0 top-[calc(100%+6px)] w-56 min-w-[224px] z-50 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-xl p-1.5 text-sm text-slate-800 dark:text-slate-100 animate-in fade-in zoom-in-95 duration-100"
             >
               <button
                 type="button"
@@ -439,10 +440,10 @@ export function PatientProfile({
               >
                 <Edit3
                   size={16}
-                  className="text-slate-500 dark:text-slate-400 group-hover:text-teal-600 dark:group-hover:text-teal-400"
+                  className="shrink-0 text-slate-500 dark:text-slate-400 group-hover:text-teal-600 dark:group-hover:text-teal-400"
                 />
-                <span className="flex-1 font-medium">Edit patient</span>
-                <span className="text-[11px] text-slate-400 dark:text-slate-500 font-mono">
+                <span className="flex-1 font-medium whitespace-nowrap">Edit patient</span>
+                <span className="shrink-0 text-[11px] text-slate-400 dark:text-slate-500 font-mono whitespace-nowrap">
                   Ctrl+E
                 </span>
               </button>
@@ -461,9 +462,9 @@ export function PatientProfile({
                   >
                     <Trash2
                       size={16}
-                      className="text-rose-600 dark:text-rose-400"
+                      className="shrink-0 text-rose-600 dark:text-rose-400"
                     />
-                    <span className="font-medium">Delete patient</span>
+                    <span className="font-medium whitespace-nowrap">Delete patient</span>
                   </button>
                 </>
               )}
@@ -565,6 +566,15 @@ export function PatientProfile({
                 <ShieldCheck size={16} />
                 <small>UHID</small>
                 <strong data-testid="patient-uhid">{effectiveUhid}</strong>
+              </span>
+            )}
+            {patient.attendingDoctorName?.trim() && (
+              <span>
+                <UserRound size={16} />
+                <small>Attending Doctor</small>
+                <strong data-testid="patient-attending-doctor">
+                  {patient.attendingDoctorName}
+                </strong>
               </span>
             )}
             <span>
@@ -761,12 +771,12 @@ export function PatientProfile({
               prev.map((a) =>
                 a.id === discharge.admission_id
                   ? {
-                      ...a,
-                      status: "DISCHARGED",
-                      discharged_at: discharge.discharge_date,
-                      has_discharge_card: true,
-                      discharge_card_id: discharge.id,
-                    }
+                    ...a,
+                    status: "DISCHARGED",
+                    discharged_at: discharge.discharge_date,
+                    has_discharge_card: true,
+                    discharge_card_id: discharge.id,
+                  }
                   : a,
               ),
             )

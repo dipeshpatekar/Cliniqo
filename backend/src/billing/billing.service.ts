@@ -63,6 +63,7 @@ export function computeInvoiceTotals(
     }
     const totalPaise = item.quantity * item.unitPricePaise
     return {
+      ...(item.category ? { category: item.category.trim() } : {}),
       description: item.description.trim(),
       quantity: item.quantity,
       unitPricePaise: item.unitPricePaise,

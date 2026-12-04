@@ -223,15 +223,16 @@ pub async fn login_with_auto_key_sync(
     match session_mgr.login(token, clinic_id, role) {
         Ok(session) => Ok(session),
         Err(crate::auth::AuthError::SignatureVerificationFailed) => {
-            log::info!("JWT signature verification failed with local decoding key. Fetching active public key from trusted backend...");
+            log::info!("[Auth] Stage 1 JWT signature verification failed with local decoding key; attempting public key sync from trusted backend.");
             if let Err(e) = sync_backend_public_key_from_server(session_mgr).await {
-                log::warn!("Could not sync public key from backend: {e}");
+                log::warn!("[Auth] Stage 2 public key sync failed: {e}");
                 return Err("Token signature verification failed: cryptographic signature mismatch.".to_string());
             }
             // Retry login with newly synchronized backend public key
-            session_mgr
-                .login(token, clinic_id, role)
-                .map_err(|e| e.to_string())
+            session_mgr.login(token, clinic_id, role).map_err(|e| {
+                log::warn!("[Auth] Stage 3 JWT verification failed after public key sync: {e}");
+                e.to_string()
+            })
         }
         Err(e) => Err(e.to_string()),
     }

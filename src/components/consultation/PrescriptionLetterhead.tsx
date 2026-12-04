@@ -161,10 +161,10 @@ export function PrescriptionLetterhead({
                 <p
                   style={{
                     fontSize: "12px",
-                    color: "#1e293b",
+                    color: "#0f172a",
                   }}
                 >
-                  Ph: {clinicProfile.phone}
+                  Mob: {clinicProfile.phone}
                 </p>
               )}
               {(clinicProfile?.email || desktopSession?.doctor_email) &&
@@ -175,7 +175,7 @@ export function PrescriptionLetterhead({
                         !showClinicEmail && "rx-content-hidden",
                       )}
                     >
-                      {clinicProfile?.email || desktopSession?.doctor_email}
+                      Email: {clinicProfile?.email || desktopSession?.doctor_email}
                     </span>
                   </p>
                 )}

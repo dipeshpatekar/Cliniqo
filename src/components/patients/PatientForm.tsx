@@ -38,12 +38,13 @@ import {
   isTauriDesktop,
   type PatientSaveDiagnostic,
   type DesktopSessionContext,
+  type IpdAssignedDoctor,
 } from "../../desktop/desktop-bridge"
 import {
   isValidDoctorName,
   resolveRegisteredDoctorProfile,
 } from "./ipdHelpers"
-import { AttendingDoctorSelect } from "./AttendingDoctorSelect"
+import { AttendingDoctorSelect, IpdDoctorsSelector } from "./AttendingDoctorSelect"
 
 export function PatientForm({
   go,
@@ -94,16 +95,26 @@ export function PatientForm({
   const [dateOfBirth, setDateOfBirth] = useState(patient?.dateOfBirth || "")
   const [admissionReason, setAdmissionReason] = useState("")
   const [ipdDiagnosis, setIpdDiagnosis] = useState("")
-  const [attendingDoctorName, setAttendingDoctorName] = useState(
-    isValidDoctorName(desktopSession?.doctor_name)
-      ? desktopSession!.doctor_name.trim()
-      : "",
+  const [attendingDoctorId, setAttendingDoctorId] = useState(
+    patient?.attendingDoctorId ||
+    (!patient && isValidDoctorName(desktopSession?.doctor_name)
+      ? desktopSession?.doctor_id || ""
+      : ""),
   )
-  const attendingDoctorEditedRef = useRef(false)
+  const [attendingDoctorName, setAttendingDoctorName] = useState(
+    patient?.attendingDoctorName ||
+    (!patient && isValidDoctorName(desktopSession?.doctor_name)
+      ? desktopSession!.doctor_name.trim()
+      : ""),
+  )
+  const attendingDoctorEditedRef = useRef(Boolean(patient?.attendingDoctorName))
   const [attendingDoctorQualification, setAttendingDoctorQualification] =
-    useState("")
+    useState(patient?.attendingDoctorQualification || "")
   const [attendingDoctorRegistration, setAttendingDoctorRegistration] =
-    useState("")
+    useState(patient?.attendingDoctorRegistration || "")
+  const [ipdAdditionalDoctors, setIpdAdditionalDoctors] = useState<
+    IpdAssignedDoctor[]
+  >([])
   const [department, setDepartment] = useState("General Medicine")
   const [ward, setWard] = useState("General Ward")
   const [room, setRoom] = useState("")
@@ -125,18 +136,19 @@ export function PatientForm({
     let active = true
     resolveRegisteredDoctorProfile(desktopSession)
       .then((doc) => {
-        if (!active) return
-        if (doc.name && !attendingDoctorEditedRef.current) {
+        if (!active || attendingDoctorEditedRef.current) return
+        if (doc.name) {
+          setAttendingDoctorId(doc.id || desktopSession?.doctor_id || "")
           setAttendingDoctorName(doc.name)
-        }
-        if (doc.qualification) {
-          setAttendingDoctorQualification(doc.qualification)
-        }
-        if (doc.registrationNumber) {
-          setAttendingDoctorRegistration(doc.registrationNumber)
+          if (doc.qualification) {
+            setAttendingDoctorQualification(doc.qualification)
+          }
+          if (doc.registrationNumber) {
+            setAttendingDoctorRegistration(doc.registrationNumber)
+          }
         }
       })
-      .catch(() => {})
+      .catch(() => { })
     return () => {
       active = false
     }
@@ -177,22 +189,22 @@ export function PatientForm({
           if (formRef.current) {
             const form = formRef.current
             if (parsed.age !== undefined && form.elements.namedItem("age")) {
-              ;(form.elements.namedItem("age") as HTMLInputElement).value = parsed.age
+              ; (form.elements.namedItem("age") as HTMLInputElement).value = parsed.age
             }
             if (parsed.ageMonths !== undefined && form.elements.namedItem("ageMonths")) {
-              ;(form.elements.namedItem("ageMonths") as HTMLInputElement).value = parsed.ageMonths
+              ; (form.elements.namedItem("ageMonths") as HTMLInputElement).value = parsed.ageMonths
             }
             if (parsed.gender && form.elements.namedItem("gender")) {
-              ;(form.elements.namedItem("gender") as HTMLSelectElement).value = parsed.gender
+              ; (form.elements.namedItem("gender") as HTMLSelectElement).value = parsed.gender
             }
             if (parsed.dateOfBirth && form.elements.namedItem("dateOfBirth")) {
               setDateOfBirth(parsed.dateOfBirth)
             }
             if (parsed.alternatePhone && form.elements.namedItem("alternatePhone")) {
-              ;(form.elements.namedItem("alternatePhone") as HTMLInputElement).value = parsed.alternatePhone
+              ; (form.elements.namedItem("alternatePhone") as HTMLInputElement).value = parsed.alternatePhone
             }
             if (parsed.address && form.elements.namedItem("address")) {
-              ;(form.elements.namedItem("address") as HTMLTextAreaElement).value = parsed.address
+              ; (form.elements.namedItem("address") as HTMLTextAreaElement).value = parsed.address
             }
             if (parsed.registeredAt && form.elements.namedItem("registeredAt")) {
               setRegisteredAt(parsed.registeredAt)
@@ -201,7 +213,7 @@ export function PatientForm({
           setAutoSaveStatus("saved")
         }
       }
-    } catch {}
+    } catch { }
 
     const timer = setTimeout(() => {
       isInitialDraftLoadedRef.current = true
@@ -246,7 +258,7 @@ export function PatientForm({
         savedAt: new Date().toISOString(),
       }
       window.localStorage.setItem(draftPatientKey, JSON.stringify(payload))
-    } catch {}
+    } catch { }
 
     // For unconfirmed IPD registrations, keep crash-recovery draft local without creating a premature OPD record
     if (!patient && careTypeRef.current === "IPD") {
@@ -264,10 +276,10 @@ export function PatientForm({
       const matchingExistingPatient =
         normPhone.length === 10
           ? patients.find(
-              (record) =>
-                record.id !== patient?.id &&
-                (record.phone || "").replace(/\D/g, "").slice(-10) === normPhone,
-            )
+            (record) =>
+              record.id !== patient?.id &&
+              (record.phone || "").replace(/\D/g, "").slice(-10) === normPhone,
+          )
           : undefined
 
       if (matchingExistingPatient && !createdPatientIdRef.current && !patient) {
@@ -327,7 +339,7 @@ export function PatientForm({
       // Once the patient is safely registered in SQLite / patientRecords, clear unpersisted form draft
       try {
         window.localStorage.removeItem(draftPatientKey)
-      } catch {}
+      } catch { }
     } catch (err) {
       console.warn("[Cliniqo] Patient auto-save failed:", err)
       setAutoSaveStatus("error")
@@ -372,10 +384,10 @@ export function PatientForm({
     () =>
       phone.trim() && normalizedPhone.length === 10
         ? patients.find(
-            (record) =>
-              record.id !== patient?.id &&
-              record.phone.replace(/\D/g, "").slice(-10) === normalizedPhone,
-          )
+          (record) =>
+            record.id !== patient?.id &&
+            record.phone.replace(/\D/g, "").slice(-10) === normalizedPhone,
+        )
         : undefined,
     [normalizedPhone, patient?.id, patients, phone],
   )
@@ -504,21 +516,23 @@ export function PatientForm({
     const ipdAdmissionPayload: IpdAdmissionInput | undefined =
       isIpdNewRegistration
         ? {
-            admissionDate: admissionDate.trim(),
-            admissionReason: admissionReason.trim(),
-            diagnosis: ipdDiagnosis.trim(),
-            attendingDoctorId: desktopSession?.doctor_id || undefined,
-            attendingDoctorName: attendingDoctorName.trim(),
-            attendingDoctorQualification:
-              attendingDoctorQualification.trim() || undefined,
-            attendingDoctorRegistration:
-              attendingDoctorRegistration.trim() || undefined,
-            department: department.trim(),
-            ward: ward.trim(),
-            room: room.trim(),
-            bed: bed.trim(),
-            clinicalNotes: ipdClinicalNotes.trim() || undefined,
-          }
+          admissionDate: admissionDate.trim(),
+          admissionReason: admissionReason.trim(),
+          diagnosis: ipdDiagnosis.trim(),
+          attendingDoctorId: attendingDoctorId || undefined,
+          attendingDoctorName: attendingDoctorName.trim(),
+          attendingDoctorQualification:
+            attendingDoctorQualification.trim() || undefined,
+          attendingDoctorRegistration:
+            attendingDoctorRegistration.trim() || undefined,
+          additionalDoctors:
+            ipdAdditionalDoctors.length > 0 ? ipdAdditionalDoctors : undefined,
+          department: department.trim(),
+          ward: ward.trim(),
+          room: room.trim(),
+          bed: bed.trim(),
+          clinicalNotes: ipdClinicalNotes.trim() || undefined,
+        }
         : undefined
 
     if (!duplicatePatient) {
@@ -553,12 +567,12 @@ export function PatientForm({
               data.get("ageMonths") !== null
                 ? String(data.get("ageMonths")).trim() !== ""
                   ? Math.min(
-                      11,
-                      Math.max(
-                        0,
-                        parseInt(String(data.get("ageMonths")), 10) || 0,
-                      ),
-                    )
+                    11,
+                    Math.max(
+                      0,
+                      parseInt(String(data.get("ageMonths")), 10) || 0,
+                    ),
+                  )
                   : 0
                 : (patient?.ageMonths ?? 0),
             gender: String(data.get("gender") || patient?.gender || "").trim(),
@@ -576,6 +590,14 @@ export function PatientForm({
               data.get("alternatePhone") || patient?.alternatePhone || "",
             ),
             address: String(data.get("address") || patient?.address || ""),
+            attendingDoctorId: attendingDoctorName.trim()
+              ? attendingDoctorId.trim() || desktopSession?.doctor_id || undefined
+              : undefined,
+            attendingDoctorName: attendingDoctorName.trim() || undefined,
+            attendingDoctorQualification:
+              attendingDoctorQualification.trim() || undefined,
+            attendingDoctorRegistration:
+              attendingDoctorRegistration.trim() || undefined,
             registeredAt:
               registeredAtVal ||
               patient?.registeredAt ||
@@ -589,7 +611,7 @@ export function PatientForm({
         setDirty(false)
         try {
           window.localStorage.removeItem(draftPatientKey)
-        } catch {}
+        } catch { }
       } catch (err: any) {
         const diag: PatientSaveDiagnostic = err?.diagnostic || {
           category: "UNKNOWN_SAVE_FAILURE",
@@ -718,6 +740,7 @@ export function PatientForm({
           <Button
             type="submit"
             form="patient-form"
+            variant="admission"
             icon={BedDouble}
             disabled={isSaving}
             loading={isSaving}
@@ -738,6 +761,7 @@ export function PatientForm({
             <Button
               type="submit"
               form="patient-form"
+              variant="process"
               value="consultation"
               icon={Stethoscope}
               title="Save & start consultation (Ctrl+Shift+C)"
@@ -894,7 +918,7 @@ export function PatientForm({
                 aria-pressed={careType === "IPD"}
                 className={
                   careType === "IPD"
-                    ? "care-type-btn care-type-btn-active"
+                    ? "care-type-btn care-type-btn-ipd-active"
                     : "care-type-btn"
                 }
                 onClick={() => setCareType("IPD")}
@@ -959,7 +983,7 @@ export function PatientForm({
                       type="number"
                       defaultValue={
                         patient?.ageMonths !== undefined &&
-                        patient?.ageMonths !== null
+                          patient?.ageMonths !== null
                           ? patient.ageMonths
                           : ""
                       }
@@ -1054,12 +1078,61 @@ export function PatientForm({
                   />
                 </Field>
               )}
+
+              {(careType === "OPD" || editing) && (
+                <Field label="Attending Doctor" className="full">
+                  <div className="flex items-center gap-2">
+                    <div className="flex-1 min-w-0">
+                      <AttendingDoctorSelect
+                        name="attendingDoctorName"
+                        value={attendingDoctorName}
+                        desktopSession={desktopSession}
+                        onChange={(val) => {
+                          attendingDoctorEditedRef.current = true
+                          setAttendingDoctorName(val)
+                          if (!val.trim()) {
+                            setAttendingDoctorId("")
+                            setAttendingDoctorQualification("")
+                            setAttendingDoctorRegistration("")
+                          }
+                        }}
+                        onSelectDoctor={(doc) => {
+                          attendingDoctorEditedRef.current = true
+                          setAttendingDoctorId(doc.id || "")
+                          setAttendingDoctorName(doc.name)
+                          setAttendingDoctorQualification(doc.qualification || "")
+                          setAttendingDoctorRegistration(
+                            doc.registrationNumber || "",
+                          )
+                        }}
+                        placeholder="Registered doctor name"
+                      />
+                    </div>
+                    {attendingDoctorName.trim() && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          attendingDoctorEditedRef.current = true
+                          setAttendingDoctorId("")
+                          setAttendingDoctorName("")
+                          setAttendingDoctorQualification("")
+                          setAttendingDoctorRegistration("")
+                        }}
+                      >
+                        Remove
+                      </Button>
+                    )}
+                  </div>
+                </Field>
+              )}
             </div>
           </FormSection>
 
           {!editing && careType === "IPD" && (
             <FormSection icon={BedDouble} title="IPD Admission Details">
-              <div className="form-grid four">
+              <div className="form-grid four ipd-admission-grid">
                 <Field
                   label="Admission Date & Time"
                   required
@@ -1098,7 +1171,7 @@ export function PatientForm({
                 </Field>
 
                 <Field
-                  label="Attending Doctor"
+                  label="Attending Doctor(s)"
                   required
                   className="two-col-span"
                   error={
@@ -1107,26 +1180,24 @@ export function PatientForm({
                       : undefined
                   }
                 >
-                  <AttendingDoctorSelect
-                    name="attendingDoctorName"
-                    required
-                    value={attendingDoctorName}
+                  <IpdDoctorsSelector
+                    primaryDoctorName={attendingDoctorName}
                     desktopSession={desktopSession}
-                    onChange={(val) => {
+                    onPrimaryDoctorChange={(val) => {
                       attendingDoctorEditedRef.current = true
                       setAttendingDoctorName(val)
                     }}
-                    onSelectDoctor={(doc) => {
+                    onSelectPrimaryDoctor={(doc) => {
                       attendingDoctorEditedRef.current = true
+                      setAttendingDoctorId(doc.id || "")
                       setAttendingDoctorName(doc.name)
-                      if (doc.qualification) {
-                        setAttendingDoctorQualification(doc.qualification)
-                      }
-                      if (doc.registrationNumber) {
-                        setAttendingDoctorRegistration(doc.registrationNumber)
-                      }
+                      setAttendingDoctorQualification(doc.qualification || "")
+                      setAttendingDoctorRegistration(
+                        doc.registrationNumber || "",
+                      )
                     }}
-                    placeholder="Registered doctor name"
+                    additionalDoctors={ipdAdditionalDoctors}
+                    onAdditionalDoctorsChange={setIpdAdditionalDoctors}
                   />
                 </Field>
 
@@ -1173,12 +1244,12 @@ export function PatientForm({
                 </Field>
 
                 <Field
-                  label="Admission Reason"
+                  label="Complaints on Admission"
                   required
                   className="two-col-span"
                   error={
                     submitted && !admissionReason.trim()
-                      ? "Admission reason is required"
+                      ? "Complaints on admission is required"
                       : undefined
                   }
                 >
@@ -1187,7 +1258,7 @@ export function PatientForm({
                     required
                     value={admissionReason}
                     onChange={(e) => setAdmissionReason(e.target.value)}
-                    placeholder="Chief reason for inpatient admission"
+                    placeholder="Enter patient's complaints at the time of admission"
                   />
                 </Field>
 
@@ -1227,7 +1298,7 @@ export function PatientForm({
             {!editing && careType === "IPD" ? (
               <Button
                 type="submit"
-                variant="primary"
+                variant="admission"
                 icon={BedDouble}
                 value="profile"
                 disabled={isSaving}
@@ -1249,6 +1320,7 @@ export function PatientForm({
                 </Button>
                 <Button
                   type="submit"
+                  variant="process"
                   value="consultation"
                   icon={Stethoscope}
                   title="Save & start consultation (Ctrl+Shift+C)"
@@ -1275,7 +1347,7 @@ export function PatientForm({
           setDirty(false)
           try {
             window.localStorage.removeItem(draftPatientKey)
-          } catch {}
+          } catch { }
           go("patients")
         }}
         onCancel={() => setShowDiscardConfirm(false)}

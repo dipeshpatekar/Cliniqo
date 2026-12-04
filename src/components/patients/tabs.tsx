@@ -183,9 +183,8 @@ export function OverviewTab({
           <span>Current medicines</span>
           <strong>
             {prescriptions.length > 0
-              ? `${prescriptions.length} active ${
-                  prescriptions.length === 1 ? "prescription" : "prescriptions"
-                }`
+              ? `${prescriptions.length} active ${prescriptions.length === 1 ? "prescription" : "prescriptions"
+              }`
               : "None recorded"}
           </strong>
         </div>
@@ -261,6 +260,18 @@ export function OverviewTab({
                   "—"}
               </dd>
             </div>
+            {latestAdmission.additional_doctors &&
+              latestAdmission.additional_doctors.length > 0 && (
+                <div>
+                  <dt>Additional Consultant(s)</dt>
+                  <dd>
+                    {latestAdmission.additional_doctors
+                      .map((d) => formatDoctorDisplayName(d.name))
+                      .filter(Boolean)
+                      .join(", ")}
+                  </dd>
+                </div>
+              )}
             {latestAdmission.discharged_at && (
               <div>
                 <dt>Discharged Date</dt>
@@ -283,7 +294,7 @@ export function OverviewTab({
               onEditIpdAdmission && (
                 <Button
                   size="sm"
-                  variant="secondary"
+                  variant="admission"
                   onClick={() => onEditIpdAdmission(latestAdmission)}
                 >
                   Update Admission
@@ -294,6 +305,7 @@ export function OverviewTab({
               onOpenDischargeModal && (
                 <Button
                   size="sm"
+                  variant="success"
                   icon={CheckCircle2}
                   onClick={() => onOpenDischargeModal(latestAdmission)}
                 >
@@ -314,7 +326,7 @@ export function OverviewTab({
             {latestAdmission.status === "DISCHARGED" && onAdmitToIpd && (
               <Button
                 size="sm"
-                variant="secondary"
+                variant="admission"
                 icon={BedDouble}
                 onClick={onAdmitToIpd}
               >
@@ -604,7 +616,7 @@ export function PrescriptionsTab({
               const parsed = JSON.parse(r.items_json)
               itemCount = Array.isArray(parsed) ? parsed.length : 0
             }
-          } catch {}
+          } catch { }
 
           const handleClick = () => {
             if (onViewPrescription) {
@@ -689,7 +701,7 @@ export function IpdAdmissionsTab({
           )}
         </div>
         {!hasActive && onAdmitToIpd && (
-          <Button size="sm" icon={BedDouble} onClick={onAdmitToIpd}>
+          <Button size="sm" variant="admission" icon={BedDouble} onClick={onAdmitToIpd}>
             Admit to IPD
           </Button>
         )}
@@ -752,12 +764,23 @@ export function IpdAdmissionsTab({
                       {formatDoctorDisplayName(adm.attending_doctor_name) || "—"}
                     </dd>
                   </div>
+                  {adm.additional_doctors && adm.additional_doctors.length > 0 && (
+                    <div>
+                      <dt>Additional Consultant(s)</dt>
+                      <dd>
+                        {adm.additional_doctors
+                          .map((d) => formatDoctorDisplayName(d.name))
+                          .filter(Boolean)
+                          .join(", ")}
+                      </dd>
+                    </div>
+                  )}
                   <div>
                     <dt>Diagnosis</dt>
                     <dd>{adm.diagnosis || "—"}</dd>
                   </div>
                   <div>
-                    <dt>Admission Reason</dt>
+                    <dt>Complaints on Admission</dt>
                     <dd>{adm.admission_reason || "—"}</dd>
                   </div>
                   {adm.clinical_notes && (
@@ -774,7 +797,7 @@ export function IpdAdmissionsTab({
                     {isActive && onEditAdmission && (
                       <Button
                         size="sm"
-                        variant="secondary"
+                        variant="admission"
                         onClick={() => onEditAdmission(adm)}
                       >
                         Update Admission
@@ -783,7 +806,7 @@ export function IpdAdmissionsTab({
                     {isActive && onOpenDischargeModal && (
                       <Button
                         size="sm"
-                        variant="primary"
+                        variant="success"
                         icon={CheckCircle2}
                         onClick={() => onOpenDischargeModal(adm)}
                       >

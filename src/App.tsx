@@ -11,6 +11,7 @@ import { Menu, AlertCircle, Download, X } from "lucide-react"
 
 // Re-export utility functions for backward compatibility with existing tests
 export { computeBillTotals, validateMedicineFormulation } from "./utils/billing"
+import { normalizeBillItemCategory } from "./utils/billing"
 export {
   emptyMedicine,
   createEmptyConsultationData,
@@ -127,6 +128,7 @@ import {
   getInventoryStockSummary,
   importInventoryStock,
   getLocalConsultations,
+  saveBrowserConsultationAndPrescription,
   finalizeConsultationWithPrescription,
   updateLocalPrescription,
   reviseLocalPrescription,
@@ -258,12 +260,14 @@ const SAMPLE_PREVIEW_BILL: BillData = {
   items: [
     {
       id: 1,
+      category: "Professional Charges",
       description: "General Consultation & Clinical Review",
       quantity: 1,
       rate: 500,
     },
     {
       id: 2,
+      category: "Medical Charges",
       description: "Diagnostic Vitals Assessment",
       quantity: 1,
       rate: 150,
@@ -333,7 +337,44 @@ const SAMPLE_PREVIEW_DISCHARGE_RECORD: LocalIpdDischargeRecord = {
   treatment_summary:
     "Inj. Ceftriaxone 1g IV BD x 3 days; Neb. Duolin + Budecort TDS; Tab. Paracetamol 650mg SOS",
   procedures: [],
-  discharge_medicines: [],
+  discharge_medicines: [
+    {
+      id: 201,
+      name: "Cefuroxime",
+      formulation: "Tablet",
+      strength: "500mg",
+      dose: "1 Tab",
+      route: "Oral",
+      frequency: "1-0-1",
+      duration: "5 Days",
+      food: "After Food",
+      directions: "Take after meals",
+    },
+    {
+      id: 202,
+      name: "Montelukast + Levocetirizine",
+      formulation: "Tablet",
+      strength: "10mg / 5mg",
+      dose: "1 Tab",
+      route: "Oral",
+      frequency: "0-0-1",
+      duration: "7 Days",
+      food: "After Food",
+      directions: "Take at bedtime",
+    },
+    {
+      id: 203,
+      name: "Ambroxol",
+      formulation: "Syrup",
+      strength: "30mg/5ml",
+      dose: "10 ml",
+      route: "Oral",
+      frequency: "1-1-1",
+      duration: "5 Days",
+      food: "After Food",
+      directions: "",
+    },
+  ],
   chief_complaints: [
     "High-grade fever with chills for 4 days",
     "Productive cough with yellowish expectoration",
@@ -384,8 +425,7 @@ const SAMPLE_PREVIEW_DISCHARGE_RECORD: LocalIpdDischargeRecord = {
     "Chest physiotherapy, incentive spirometry, and SpO2 monitoring.",
   course_of_hospital:
     "Patient was admitted with high-grade fever, cough, and mild breathlessness. Initial evaluation revealed right lower lobe consolidation. Managed with IV Ceftriaxone, nebulisation, antipyretics, and supportive care. Fever subsided within 48 hours, inflammatory markers trended down, and oxygen saturation remained stable on room air. Patient is hemodynamically stable and fit for discharge.",
-  discharge_medicines_text:
-    "Tab. Cefuroxime 500mg BD x 5 days (After food)\nTab. Montelukast + Levocetirizine OD HS x 7 days\nSyp. Ambroxol 10ml TDS x 5 days",
+  discharge_medicines_text: "",
   diet_instructions: "Soft nutritious diet with adequate oral hydration.",
   activity_restrictions:
     "Avoid cold exposure, dust, and strenuous physical exertion for 5 days.",
@@ -1932,6 +1972,12 @@ export default function App({
       const emptyData = createEmptyConsultationData()
       emptyData.conditions = initialConditions
       emptyData.allergies = []
+      emptyData.attendingDoctorId = patient.attendingDoctorId || undefined
+      emptyData.attendingDoctorName = patient.attendingDoctorName
+      emptyData.attendingDoctorQualification =
+        patient.attendingDoctorQualification
+      emptyData.attendingDoctorRegistration =
+        patient.attendingDoctorRegistration
       setConsultationData(emptyData)
       setVitals({
         systolic: "",
@@ -2000,6 +2046,22 @@ export default function App({
           conditions: Array.isArray(snap.conditions)
             ? snap.conditions
             : patient.conditions || [],
+          attendingDoctorId:
+            snap.attendingDoctorId ??
+            patient.attendingDoctorId ??
+            desktopSession?.doctor_id,
+          attendingDoctorName:
+            snap.attendingDoctorName !== undefined
+              ? snap.attendingDoctorName
+              : patient.attendingDoctorName,
+          attendingDoctorQualification:
+            snap.attendingDoctorQualification !== undefined
+              ? snap.attendingDoctorQualification
+              : patient.attendingDoctorQualification,
+          attendingDoctorRegistration:
+            snap.attendingDoctorRegistration !== undefined
+              ? snap.attendingDoctorRegistration
+              : patient.attendingDoctorRegistration,
         }
       } catch (err) {
         console.error("Failed to parse clinical snapshot for draft:", err)
@@ -2056,33 +2118,31 @@ export default function App({
 
     // Fetch exact associated consultation using verified clinic_id & consultation_id
     let matchedConsultation: LocalConsultationRecord | undefined
-    const effectiveClinicId = rx.clinic_id || desktopSession?.clinic_id
-    if (isTauriDesktop() && effectiveClinicId) {
-      try {
-        const findExactMatch = (list: LocalConsultationRecord[]) =>
-          list.find(
-            (c) =>
-              c.clinic_id === rx.clinic_id &&
-              (c.id === rx.consultation_id ||
-                (Boolean(c.server_id) && c.server_id === rx.consultation_id)),
-          )
-
-        const cList = await getLocalConsultations(
-          effectiveClinicId,
-          targetPatient.id,
+    const effectiveClinicId = rx.clinic_id || desktopSession?.clinic_id || "default"
+    try {
+      const findExactMatch = (list: LocalConsultationRecord[]) =>
+        list.find(
+          (c) =>
+            (!rx.clinic_id || c.clinic_id === rx.clinic_id) &&
+            (c.id === rx.consultation_id ||
+              (Boolean(c.server_id) && c.server_id === rx.consultation_id)),
         )
-        matchedConsultation = findExactMatch(cList)
 
-        if (!matchedConsultation && rx.patient_id && rx.patient_id !== targetPatient.id) {
-          const rxPatientConsults = await getLocalConsultations(
-            effectiveClinicId,
-            rx.patient_id,
-          )
-          matchedConsultation = findExactMatch(rxPatientConsults)
-        }
-      } catch (err) {
-        console.error("Failed to fetch consultations for prescription:", err)
+      const cList = await getLocalConsultations(
+        effectiveClinicId,
+        targetPatient.id,
+      )
+      matchedConsultation = findExactMatch(cList)
+
+      if (!matchedConsultation && rx.patient_id && rx.patient_id !== targetPatient.id) {
+        const rxPatientConsults = await getLocalConsultations(
+          effectiveClinicId,
+          rx.patient_id,
+        )
+        matchedConsultation = findExactMatch(rxPatientConsults)
       }
+    } catch (err) {
+      console.error("Failed to fetch consultations for prescription:", err)
     }
 
     const {
@@ -2162,6 +2222,10 @@ export default function App({
           followUpInstructions: medicinesOrData.followUpInstructions,
           allergies: medicinesOrData.allergies,
           conditions: medicinesOrData.conditions,
+          attendingDoctorId: baseConsultationData.attendingDoctorId,
+          attendingDoctorName: baseConsultationData.attendingDoctorName,
+          attendingDoctorQualification: baseConsultationData.attendingDoctorQualification,
+          attendingDoctorRegistration: baseConsultationData.attendingDoctorRegistration,
         }
       : {
           ...baseConsultationData,
@@ -2201,6 +2265,10 @@ export default function App({
           followUpInstructions: medicinesOrData.followUpInstructions,
           allergies: medicinesOrData.allergies,
           conditions: medicinesOrData.conditions,
+          attendingDoctorId: baseConsultationData.attendingDoctorId || undefined,
+          attendingDoctorName: baseConsultationData.attendingDoctorName || undefined,
+          attendingDoctorQualification: baseConsultationData.attendingDoctorQualification || undefined,
+          attendingDoctorRegistration: baseConsultationData.attendingDoctorRegistration || undefined,
         }),
       }
 
@@ -2391,6 +2459,10 @@ export default function App({
           followUpInstructions: medicinesOrData.followUpInstructions,
           allergies: medicinesOrData.allergies,
           conditions: medicinesOrData.conditions,
+          attendingDoctorId: baseData.attendingDoctorId,
+          attendingDoctorName: baseData.attendingDoctorName,
+          attendingDoctorQualification: baseData.attendingDoctorQualification,
+          attendingDoctorRegistration: baseData.attendingDoctorRegistration,
         }
       : {
           ...baseData,
@@ -2428,6 +2500,10 @@ export default function App({
             followUpInstructions: medicinesOrData.followUpInstructions,
             allergies: medicinesOrData.allergies,
             conditions: medicinesOrData.conditions,
+            attendingDoctorId: baseData.attendingDoctorId || undefined,
+            attendingDoctorName: baseData.attendingDoctorName || undefined,
+            attendingDoctorQualification: baseData.attendingDoctorQualification || undefined,
+            attendingDoctorRegistration: baseData.attendingDoctorRegistration || undefined,
           }),
           prescription_number: targetRecord.prescription_number,
           items_json: JSON.stringify(medicines),
@@ -2567,6 +2643,7 @@ export default function App({
 
     setActiveConsultationPrescriptionRecord(committedRecord)
     if (!isTauriDesktop()) {
+      saveBrowserConsultationAndPrescription(null, committedRecord)
       setCommittedFinalizedPreview({
         record: committedRecord,
         consultationData: updatedConsultationData,
@@ -2609,6 +2686,7 @@ export default function App({
           parsedItems = rawItems.map(
             (
               it: {
+                category?: string
                 description?: string
                 quantity?: number
                 unit_price_paise?: number
@@ -2616,6 +2694,9 @@ export default function App({
               idx: number,
             ) => ({
               id: idx + 1,
+              category: it.category
+                ? normalizeBillItemCategory(it.category)
+                : undefined,
               description: it.description || "",
               quantity: Number(it.quantity) || 1,
               rate:
@@ -2699,6 +2780,7 @@ export default function App({
       items: [
         {
           id: Date.now(),
+          category: "Professional Charges",
           description: "Consultation fee",
           quantity: 1,
           rate: 800,
@@ -2801,6 +2883,12 @@ export default function App({
           alternatePhone: patient.alternatePhone,
           address: patient.address,
           ageMonths: patient.ageMonths !== undefined ? patient.ageMonths : 0,
+          attendingDoctorId: patient.attendingDoctorId || undefined,
+          attendingDoctorName: patient.attendingDoctorName || undefined,
+          attendingDoctorQualification:
+            patient.attendingDoctorQualification || undefined,
+          attendingDoctorRegistration:
+            patient.attendingDoctorRegistration || undefined,
         }
 
         if (ipdAdmission && !wasEditing) {
@@ -2826,6 +2914,7 @@ export default function App({
               ipdAdmission.attendingDoctorQualification || null,
             attending_doctor_registration:
               ipdAdmission.attendingDoctorRegistration || null,
+            additional_doctors: ipdAdmission.additionalDoctors || [],
             department: ipdAdmission.department,
             ward: ipdAdmission.ward,
             room: ipdAdmission.room,
@@ -2886,6 +2975,7 @@ export default function App({
                   ipdAdmission.attendingDoctorQualification || null,
                 attending_doctor_registration:
                   ipdAdmission.attendingDoctorRegistration || null,
+                additional_doctors: ipdAdmission.additionalDoctors || [],
                 department: ipdAdmission.department,
                 ward: ipdAdmission.ward,
                 room: ipdAdmission.room,
@@ -2953,6 +3043,7 @@ export default function App({
             ipdAdmission.attendingDoctorQualification || null,
           attending_doctor_registration:
             ipdAdmission.attendingDoctorRegistration || null,
+          additional_doctors: ipdAdmission.additionalDoctors || [],
           department: ipdAdmission.department,
           ward: ipdAdmission.ward,
           room: ipdAdmission.room,
@@ -3672,6 +3763,9 @@ export default function App({
         clinicId={desktopSession?.clinic_id || "default"}
         desktopSession={desktopSession}
         bannerVisible={dischargeLayout.bannerVisible}
+        showBannerOnSubsequentPages={Boolean(
+          dischargeLayout.showBannerOnSubsequentPages,
+        )}
         bannerImage={dischargeLayout.bannerImage}
         signatureImage={dischargeLayout.signatureImage}
         showClinicLogo={dischargeLayout.showClinicLogo}

@@ -21,21 +21,28 @@ export interface PrescriptionMedicinesTableProps {
   emptyTitle?: string
   emptySubtitle?: string
   compact?: boolean
+  showRoute?: boolean
+  showSerialNumber?: boolean
 }
 
 export function PrescriptionMedicinesTable({
   medicines,
   showRxSymbol = true,
   itemsError = null,
-  emptyTitle = "No medicines added.",
-  emptySubtitle = "Medicine fields remain blank until entered by the doctor.",
   compact = false,
+  showRoute = true,
+  showSerialNumber = true,
 }: PrescriptionMedicinesTableProps) {
+  const printableMedicines = medicines.filter((medicine) =>
+    medicine.name?.trim(),
+  )
+  if (printableMedicines.length === 0 && !itemsError) return null
+
   return (
     <section
       className={cn(
         "rx-medicines",
-        medicines.length > 0 && "has-data",
+        printableMedicines.length > 0 && "has-data",
         compact && "rx-medicines-compact",
       )}
     >
@@ -43,7 +50,7 @@ export function PrescriptionMedicinesTable({
       <table>
         <thead>
           <tr>
-            <th style={{ width: "42px" }}>SR.</th>
+            {showSerialNumber && <th style={{ width: "42px" }}>SR.</th>}
             <th>MEDICINE</th>
             <th>DOSE &amp; FREQUENCY</th>
             <th>INSTRUCTIONS</th>
@@ -53,7 +60,7 @@ export function PrescriptionMedicinesTable({
         <tbody>
           {itemsError ? (
             <tr>
-              <td colSpan={5}>
+              <td colSpan={showSerialNumber ? 5 : 4}>
                 <div
                   className="rx-empty"
                   style={{
@@ -77,8 +84,8 @@ export function PrescriptionMedicinesTable({
                 </div>
               </td>
             </tr>
-          ) : medicines.length > 0 ? (
-            medicines.map((medicine, medIndex) => {
+          ) : printableMedicines.length > 0 ? (
+            printableMedicines.map((medicine, medIndex) => {
               const doseLabel = medicine.dose?.trim()
                 ? formatMedicineDose(
                     medicine.dose.trim(),
@@ -88,7 +95,7 @@ export function PrescriptionMedicinesTable({
               const doseFreqParts = [
                 doseLabel,
                 medicine.frequency?.trim(),
-                medicine.route?.trim(),
+                showRoute ? medicine.route?.trim() : null,
               ].filter(Boolean)
               const instructionParts = [
                 medicine.food?.trim(),
@@ -97,13 +104,11 @@ export function PrescriptionMedicinesTable({
 
               return (
                 <tr key={medicine.id ?? medIndex}>
-                  <td>{medIndex + 1})</td>
+                  {showSerialNumber && <td>{medIndex + 1})</td>}
                   <td>
                     <strong className="rx-med-name">
-                      {medicine.formulation
-                        ? `${medicine.formulation} · `
-                        : ""}
-                      {medicine.name || "Unnamed medicine"}
+                      {medicine.formulation ? `${medicine.formulation} · ` : ""}
+                      {medicine.name}
                     </strong>
                     {medicine.strength && (
                       <span className="rx-med-strength">
@@ -111,22 +116,13 @@ export function PrescriptionMedicinesTable({
                       </span>
                     )}
                   </td>
-                  <td>{doseFreqParts.join(" · ") || "—"}</td>
-                  <td>{instructionParts.join(" · ") || "—"}</td>
-                  <td>{medicine.duration?.trim() || "—"}</td>
+                  <td>{doseFreqParts.join(" · ")}</td>
+                  <td>{instructionParts.join(" · ")}</td>
+                  <td>{medicine.duration?.trim()}</td>
                 </tr>
               )
             })
-          ) : (
-            <tr>
-              <td colSpan={5}>
-                <div className="rx-empty">
-                  <strong>{emptyTitle}</strong>
-                  <span>{emptySubtitle}</span>
-                </div>
-              </td>
-            </tr>
-          )}
+          ) : null}
         </tbody>
       </table>
     </section>

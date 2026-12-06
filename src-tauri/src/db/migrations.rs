@@ -2066,11 +2066,13 @@ mod tests {
                 invoice_date: "2026-11-18".to_string(),
                 status: Some("FINALIZED".to_string()),
                 payment_status: Some("PAID".to_string()),
+                amount_paid_paise: None,
                 items: vec![InvoiceItem {
                     description: "OPD".to_string(),
                     quantity: 1,
                     unit_price_paise: 70000,
                     total_paise: 70000,
+                category: Some("All Other Charges".to_string()),
                 }],
                 discount_paise: Some(0),
                 tax_rate_percent: Some(0.0),
@@ -2253,6 +2255,7 @@ mod tests {
                 room: "101".to_string(),
                 bed: "1".to_string(),
                 clinical_notes: None,
+                additional_doctors: Vec::new(),
             },
         )
         .unwrap();

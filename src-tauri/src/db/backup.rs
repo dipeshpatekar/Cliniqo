@@ -1666,6 +1666,7 @@ mod tests {
                     room: "102".to_string(),
                     bed: "C-4".to_string(),
                     clinical_notes: None,
+                    additional_doctors: Vec::new(),
                 },
             )
             .unwrap();

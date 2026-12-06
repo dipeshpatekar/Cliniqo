@@ -35,9 +35,9 @@ import {
 } from "../common"
 import { AppHeader } from "../layout"
 import {
-  isTauriDesktop,
   saveLocalInvoice,
   finalizeLocalInvoice,
+  getLocalInvoiceById,
   type LocalInvoiceItem,
   type LocalInvoiceRecord,
   type DesktopSessionContext,
@@ -68,17 +68,84 @@ export function BillForm({
   const isFinalized = bill.status === "FINALIZED"
 
   const {
-    subtotalPaise,
     discountPaise,
     taxRatePercent,
-    taxPaise,
-    totalPaise,
     subtotalRupees,
     discountRupees,
     taxRupees,
     totalRupees,
     sectionTotals,
   } = computeCategorizedBillTotals(bill.items, bill.discount, bill.taxRatePercent)
+  const amountPaidRupees = Math.min(
+    totalRupees,
+    Math.max(0, Number(bill.amountPaid ?? (bill.paymentStatus === "Paid" ? totalRupees : 0)) || 0),
+  )
+  const [amountPaidInput, setAmountPaidInput] = useState(() =>
+    bill.amountPaid == null && bill.paymentStatus !== "Paid"
+      ? ""
+      : String(amountPaidRupees),
+  )
+  useEffect(() => {
+    setAmountPaidInput(
+      bill.amountPaid == null && bill.paymentStatus !== "Paid"
+        ? ""
+        : String(amountPaidRupees),
+    )
+  }, [bill.id, totalRupees])
+  const paymentStatus =
+    amountPaidRupees <= 0
+      ? "Unpaid"
+      : amountPaidRupees >= totalRupees
+        ? "Paid"
+        : "Partially paid"
+
+  const updateAmountPaid = (amount: number) => {
+    const normalizedAmount = Math.round(
+      Math.min(totalRupees, Math.max(0, Number(amount) || 0)) * 100,
+    ) / 100
+    setAmountPaidInput(String(normalizedAmount))
+    const nextPaymentStatus =
+      normalizedAmount <= 0
+        ? "Unpaid"
+        : normalizedAmount >= totalRupees
+          ? "Paid"
+          : "Partially paid"
+
+    onChange({
+      ...bill,
+      amountPaid: normalizedAmount,
+      paymentStatus: nextPaymentStatus,
+    })
+  }
+
+  const updatePaymentStatus = (status: string) => {
+    if (status === "Paid") updateAmountPaid(totalRupees)
+    if (status === "Unpaid") updateAmountPaid(0)
+  }
+
+  const handleAmountPaidInput = (value: string) => {
+    setAmountPaidInput(value)
+    if (value === "") {
+      onChange({ ...bill, amountPaid: undefined, paymentStatus: "Unpaid" })
+      return
+    }
+
+    const enteredAmount = Number(value)
+    const normalizedAmount = Math.round(
+      Math.min(totalRupees, Math.max(0, Number.isFinite(enteredAmount) ? enteredAmount : 0)) * 100,
+    ) / 100
+    if (enteredAmount > totalRupees) setAmountPaidInput(String(normalizedAmount))
+    onChange({
+      ...bill,
+      amountPaid: normalizedAmount,
+      paymentStatus:
+        normalizedAmount <= 0
+          ? "Unpaid"
+          : normalizedAmount >= totalRupees
+            ? "Paid"
+            : "Partially paid",
+    })
+  }
 
   const updateItem = (id: number, updates: Partial<BillItem>) => {
     if (isFinalized) return
@@ -147,34 +214,35 @@ export function BillForm({
       const items = mapToLocalInvoiceItems()
       const invoiceDate = bill.date || new Date().toISOString().split("T")[0]
 
-      if (isTauriDesktop() && desktopSession?.clinic_id) {
+      {
+        const clinicId = desktopSession?.clinic_id || "web-clinic"
         const savedId = await saveLocalInvoice({
           id: bill.id || null,
-          clinic_id: desktopSession.clinic_id,
+          clinic_id: clinicId,
           patient_id: patient.id,
           consultation_id: bill.consultationId || null,
           invoice_number: bill.invoiceNumber,
           invoice_date: invoiceDate,
           status: "DRAFT",
-          payment_status:
-            (bill.paymentStatus || "Unpaid").toUpperCase() === "PAID"
-              ? "PAID"
-              : "UNPAID",
+          payment_status: paymentStatus.toUpperCase().replace(" ", "_"),
+          amount_paid_paise: Math.round(amountPaidRupees * 100),
           items,
           discount_paise: discountPaise,
           tax_rate_percent: taxRatePercent,
           notes: bill.notes || null,
         })
         if (savedId) {
+          const persistedInvoice = await getLocalInvoiceById(clinicId, savedId)
           onChange({
             ...bill,
             id: savedId,
             status: "DRAFT",
             date: invoiceDate,
+            invoiceNumber: persistedInvoice?.invoice_number || bill.invoiceNumber,
           })
         }
       }
-      setSaveFeedback("Draft invoice saved to local encrypted storage.")
+      setSaveFeedback("Draft invoice saved.")
       window.setTimeout(() => setSaveFeedback(null), 2500)
     } catch (err: unknown) {
       console.error("Failed to save draft invoice:", err)
@@ -196,20 +264,18 @@ export function BillForm({
       const items = mapToLocalInvoiceItems()
       const invoiceDate = bill.date || new Date().toISOString().split("T")[0]
 
-      if (isTauriDesktop() && desktopSession?.clinic_id) {
-        // Persist latest form values first to encrypted local SQLite (saving new or updating existing draft)
+      {
+        const clinicId = desktopSession?.clinic_id || "web-clinic"
         const savedId = await saveLocalInvoice({
           id: bill.id || null,
-          clinic_id: desktopSession.clinic_id,
+          clinic_id: clinicId,
           patient_id: patient.id,
           consultation_id: bill.consultationId || null,
           invoice_number: bill.invoiceNumber,
           invoice_date: invoiceDate,
           status: "DRAFT",
-          payment_status:
-            (bill.paymentStatus || "Unpaid").toUpperCase() === "PAID"
-              ? "PAID"
-              : "UNPAID",
+          payment_status: paymentStatus.toUpperCase().replace(" ", "_"),
+          amount_paid_paise: Math.round(amountPaidRupees * 100),
           items,
           discount_paise: discountPaise,
           tax_rate_percent: taxRatePercent,
@@ -222,10 +288,7 @@ export function BillForm({
         }
 
         // Finalize saved invoice using finalize_local_invoice
-        const finalizedRecord = await finalizeLocalInvoice(
-          desktopSession.clinic_id,
-          activeInvoiceId,
-        )
+        const finalizedRecord = await finalizeLocalInvoice(clinicId, activeInvoiceId)
 
         if (!finalizedRecord) {
           throw new Error("Invoice finalization returned no record.")
@@ -234,47 +297,22 @@ export function BillForm({
         const updatedBill: BillData = {
           ...bill,
           id: finalizedRecord.id,
+          invoiceNumber: finalizedRecord.invoice_number,
           date: finalizedRecord.invoice_date || invoiceDate,
           status: "FINALIZED",
           paymentStatus:
-            (finalizedRecord.payment_status || bill.paymentStatus || "Unpaid").toUpperCase() === "PAID"
+            finalizedRecord.payment_status === "PAID"
               ? "Paid"
-              : "Unpaid",
+              : finalizedRecord.payment_status === "PARTIALLY_PAID"
+                ? "Partially paid"
+                : "Unpaid",
+          amountPaid: (finalizedRecord.amount_paid_paise || 0) / 100,
           discount: discountRupees,
           taxRatePercent: taxRatePercent,
           patientId: patient.id,
         }
         onChange(updatedBill)
         onFinalized?.(finalizedRecord)
-      } else {
-        onChange({ ...bill, status: "FINALIZED", patientId: patient.id })
-        onFinalized?.({
-          id: bill.id || `inv-${Date.now()}`,
-          server_id: null,
-          clinic_id: desktopSession?.clinic_id || "web-clinic",
-          patient_id: patient.id,
-          consultation_id: bill.consultationId || null,
-          invoice_number: bill.invoiceNumber,
-          invoice_date: invoiceDate,
-          status: "FINALIZED",
-          payment_status:
-            (bill.paymentStatus || "Unpaid").toUpperCase() === "PAID"
-              ? "PAID"
-              : "UNPAID",
-          subtotal_paise: subtotalPaise,
-          discount_paise: discountPaise,
-          tax_rate_percent: taxRatePercent,
-          tax_paise: taxPaise,
-          total_paise: totalPaise,
-          items,
-          notes: bill.notes || null,
-          payment_notes: null,
-          sync_status: "PENDING",
-          server_version: 0,
-          local_version: 1,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        })
       }
 
       // Automatically navigate to Bill Preview page
@@ -350,7 +388,7 @@ export function BillForm({
             <SavedBookmarkIcon size={19} className="shrink-0" />
             <div>
               <strong>{saveFeedback}</strong>
-              <span>Changes are persisted in encrypted local storage.</span>
+              <span>Changes are saved on this device.</span>
             </div>
           </div>
         )}
@@ -431,18 +469,14 @@ export function BillForm({
             </Field>
             <Field label="Payment status">
               <SelectInput
-                value={bill.paymentStatus}
-                disabled={isFinalized}
-                onChange={(event) =>
-                  onChange({
-                    ...bill,
-                    paymentStatus: event.target
-                      .value as BillData["paymentStatus"],
-                  })
-                }
+                value={paymentStatus}
+                disabled={isFinalized || totalRupees <= 0}
+                onChange={(event) => updatePaymentStatus(event.target.value)}
+                aria-label="Payment status"
               >
-                <option>Unpaid</option>
-                <option>Paid</option>
+                <option value="Unpaid">Unpaid</option>
+                <option value="Partially paid" disabled>Partially paid</option>
+                <option value="Paid">Paid</option>
               </SelectInput>
             </Field>
             <Field label="GST / Tax configuration">
@@ -664,6 +698,26 @@ export function BillForm({
                   minimumFractionDigits: 2,
                 })}
               </strong>
+            </div>
+            <label>
+              <span>Amount already paid</span>
+              <div className="money-input">
+                <IndianRupee size={13} />
+                <input
+                  aria-label="Amount already paid"
+                  type="number"
+                  min="0"
+                  max={totalRupees}
+                  step="0.01"
+                  disabled={isFinalized}
+                  value={amountPaidInput}
+                  onChange={(event) => handleAmountPaidInput(event.target.value)}
+                />
+              </div>
+            </label>
+            <div>
+              <span>Balance due</span>
+              <strong>₹{Math.max(0, totalRupees - amountPaidRupees).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</strong>
             </div>
           </div>
         </FormSection>

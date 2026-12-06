@@ -300,7 +300,7 @@ export function MedicineListEditor({
       if (catItem.strengths && catItem.strengths.length > 0) {
         setCatalogueStrengthsMap((prev) => ({
           ...prev,
-          [medicineId]: catItem.strengths,
+          [medicineId]: catItem.strengths.map((strength) => strength.rawStrength),
         }))
       } else {
         getCatalogueStrengths(cleanName, undefined, resolvedFormulation)

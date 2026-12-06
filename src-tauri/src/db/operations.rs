@@ -20,7 +20,7 @@ use super::schema::{
     RegisterIpdPatientResult, SaveCatalogueCacheItemArgs, SaveClinicalMedicineArgs,
     SaveAdviceInstructionArgs, SaveFormularyArgs, SaveInvoiceArgs, StockImportSummary, StockItemInput, StockItemRecord,
     StockSummaryRecord, SyncConflictRecord, SyncFeedChangeItem, SyncOutboxSummary, SyncStateRecord,
-    UpdateIpdAdmissionArgs,
+    UpdateIpdAdmissionArgs, UpdateInvoicePaymentArgs,
 };
 
 #[derive(Error, Debug)]
@@ -5571,6 +5571,11 @@ impl DbOperations {
                     let billing_data = EncryptedBillingData {
                         items,
                         notes,
+                        amount_paid_paise: if payment_status.eq_ignore_ascii_case("PAID") {
+                            total_paise.max(0)
+                        } else {
+                            0
+                        },
                     };
                     let billing_bytes = serde_json::to_vec(&billing_data)?;
                     let (enc_billing, nonce_billing) = encrypt_payload(&dek.key, &billing_bytes)?;
@@ -5851,14 +5856,35 @@ impl DbOperations {
 
         let invoice_id = args.id.unwrap_or_else(|| Uuid::new_v4().to_string());
         let status = args.status.unwrap_or_else(|| "DRAFT".to_string());
-        let payment_status = match args.payment_status.as_deref().unwrap_or("UNPAID").trim() {
-            s if s.eq_ignore_ascii_case("paid") => "PAID".to_string(),
-            _ => "UNPAID".to_string(),
+        let requested_paid = args.amount_paid_paise.unwrap_or_else(|| {
+            if args
+                .payment_status
+                .as_deref()
+                .is_some_and(|status| status.eq_ignore_ascii_case("PAID"))
+            {
+                total_paise
+            } else {
+                0
+            }
+        });
+        if requested_paid < 0 {
+            return Err(DatabaseOpError::ConflictResolution(
+                "Amount paid cannot be negative".to_string(),
+            ));
+        }
+        let amount_paid_paise = requested_paid.min(total_paise);
+        let payment_status = if amount_paid_paise <= 0 || total_paise <= 0 {
+            "UNPAID".to_string()
+        } else if amount_paid_paise >= total_paise {
+            "PAID".to_string()
+        } else {
+            "PARTIALLY_PAID".to_string()
         };
 
         let billing_data = EncryptedBillingData {
             items: validated_items.clone(),
             notes: args.notes.clone(),
+            amount_paid_paise,
         };
         let billing_bytes = serde_json::to_vec(&billing_data)?;
         let (enc_billing, nonce_billing) = encrypt_payload(&dek.key, &billing_bytes)?;
@@ -6070,6 +6096,13 @@ impl DbOperations {
             let plain = decrypt_payload(&dek.key, &enc_data, &nonce)
                 .map_err(|e| DatabaseOpError::DecryptionFailed(format!("Invoice {id}: {e}")))?;
             let billing_data: EncryptedBillingData = serde_json::from_slice(&plain)?;
+            let amount_paid_paise = if billing_data.amount_paid_paise <= 0
+                && payment_status.eq_ignore_ascii_case("PAID")
+            {
+                total.max(0)
+            } else {
+                billing_data.amount_paid_paise.min(total.max(0))
+            };
 
             invoices.push(InvoiceRecord {
                 id,
@@ -6081,6 +6114,7 @@ impl DbOperations {
                 invoice_date: inv_date,
                 status,
                 payment_status,
+                amount_paid_paise,
                 items: billing_data.items,
                 subtotal_paise: subtotal,
                 discount_paise: discount,
@@ -6133,6 +6167,13 @@ impl DbOperations {
                 let plain = decrypt_payload(&dek.key, &enc_data, &nonce)
                     .map_err(|e| DatabaseOpError::DecryptionFailed(format!("Invoice {id}: {e}")))?;
                 let billing_data: EncryptedBillingData = serde_json::from_slice(&plain)?;
+                let amount_paid_paise = if billing_data.amount_paid_paise <= 0
+                    && payment_status.eq_ignore_ascii_case("PAID")
+                {
+                    total.max(0)
+                } else {
+                    billing_data.amount_paid_paise.min(total.max(0))
+                };
 
                 Ok(Some(InvoiceRecord {
                     id,
@@ -6144,6 +6185,7 @@ impl DbOperations {
                     invoice_date: inv_date,
                     status,
                     payment_status,
+                    amount_paid_paise,
                     items: billing_data.items,
                     subtotal_paise: subtotal,
                     discount_paise: discount,
@@ -6160,6 +6202,59 @@ impl DbOperations {
             }
             None => Ok(None),
         }
+    }
+
+    /// Records payment independently from finalized invoice line items.
+    pub fn update_invoice_payment(
+        conn: &mut Connection,
+        dek: &DatabaseEncryptionKey,
+        args: UpdateInvoicePaymentArgs,
+    ) -> Result<InvoiceRecord, DatabaseOpError> {
+        if args.amount_paid_paise < 0 {
+            return Err(DatabaseOpError::ConflictResolution(
+                "Amount paid cannot be negative".to_string(),
+            ));
+        }
+
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let row: Option<(String, i64, Vec<u8>, Vec<u8>, i32)> = tx
+            .query_row(
+                "SELECT status, total_paise, encrypted_billing_data, nonce, local_version FROM local_invoices_v2 WHERE clinic_id = ?1 AND id = ?2",
+                params![args.clinic_id, args.invoice_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            )
+            .optional()?;
+        let (status, total_paise, encrypted, nonce, local_version) = row
+            .ok_or_else(|| DatabaseOpError::ConflictResolution("Invoice not found in clinic".to_string()))?;
+        if status == "CANCELLED" {
+            return Err(DatabaseOpError::ConflictResolution(
+                "Cannot update payment on a cancelled invoice".to_string(),
+            ));
+        }
+
+        let amount_paid_paise = args.amount_paid_paise.min(total_paise.max(0));
+        let mut billing_data: EncryptedBillingData = serde_json::from_slice(
+            &decrypt_payload(&dek.key, &encrypted, &nonce)
+                .map_err(|e| DatabaseOpError::DecryptionFailed(format!("Invoice {}: {e}", args.invoice_id)))?,
+        )?;
+        billing_data.amount_paid_paise = amount_paid_paise;
+        let payment_status = if amount_paid_paise <= 0 || total_paise <= 0 {
+            "UNPAID"
+        } else if amount_paid_paise >= total_paise {
+            "PAID"
+        } else {
+            "PARTIALLY_PAID"
+        };
+        let bytes = serde_json::to_vec(&billing_data)?;
+        let (encrypted_billing_data, next_nonce) = encrypt_payload(&dek.key, &bytes)?;
+        tx.execute(
+            "UPDATE local_invoices_v2 SET payment_status = ?1, encrypted_billing_data = ?2, nonce = ?3, local_version = ?4, sync_status = 'LOCAL_ONLY', updated_at = CURRENT_TIMESTAMP WHERE clinic_id = ?5 AND id = ?6",
+            params![payment_status, encrypted_billing_data, next_nonce, local_version + 1, args.clinic_id, args.invoice_id],
+        )?;
+        tx.commit()?;
+
+        Self::get_invoice_by_id(conn, dek, &args.clinic_id, &args.invoice_id)?
+            .ok_or_else(|| DatabaseOpError::ConflictResolution("Failed to reload invoice after payment update".to_string()))
     }
 
     /// Transitions an invoice draft to FINALIZED and enqueues sync mutation.
@@ -10604,18 +10699,21 @@ mod tests {
             invoice_date: "2026-10-28".to_string(),
             status: Some("DRAFT".to_string()),
             payment_status: Some("UNPAID".to_string()),
+            amount_paid_paise: None,
             items: vec![
                 InvoiceItem {
                     description: "Consultation".to_string(),
                     quantity: 2,
                     unit_price_paise: 80000,
                     total_paise: 0,
+                category: Some("All Other Charges".to_string()),
                 },
                 InvoiceItem {
                     description: "Injection Procedure".to_string(),
                     quantity: 1,
                     unit_price_paise: 25000,
                     total_paise: 0,
+                category: Some("All Other Charges".to_string()),
                 },
             ],
             discount_paise: Some(10000),
@@ -10678,11 +10776,13 @@ mod tests {
             invoice_date: "2026-10-28".to_string(),
             status: Some("DRAFT".to_string()),
             payment_status: Some("UNPAID".to_string()),
+            amount_paid_paise: None,
             items: vec![InvoiceItem {
                 description: "Basic Checkup".to_string(),
                 quantity: 1,
                 unit_price_paise: 50000,
                 total_paise: 0,
+            category: Some("All Other Charges".to_string()),
             }],
             discount_paise: Some(80000), // Exceeds 50000
             tax_rate_percent: Some(0.0),
@@ -10707,11 +10807,13 @@ mod tests {
             invoice_date: "2026-10-28".to_string(),
             status: Some("DRAFT".to_string()),
             payment_status: Some("UNPAID".to_string()),
+            amount_paid_paise: None,
             items: vec![InvoiceItem {
                 description: "Bad item".to_string(),
                 quantity: 1,
                 unit_price_paise: -100,
                 total_paise: 0,
+            category: Some("All Other Charges".to_string()),
             }],
             discount_paise: None,
             tax_rate_percent: None,
@@ -10736,11 +10838,13 @@ mod tests {
             invoice_date: "2026-10-28".to_string(),
             status: Some("DRAFT".to_string()),
             payment_status: Some("UNPAID".to_string()),
+            amount_paid_paise: None,
             items: vec![InvoiceItem {
                 description: "Procedure".to_string(),
                 quantity: 1,
                 unit_price_paise: 100000,
                 total_paise: 0,
+            category: Some("All Other Charges".to_string()),
             }],
             discount_paise: None,
             tax_rate_percent: None,
@@ -10778,11 +10882,13 @@ mod tests {
             invoice_date: "2026-10-28".to_string(),
             status: Some("DRAFT".to_string()),
             payment_status: Some("UNPAID".to_string()),
+            amount_paid_paise: None,
             items: vec![InvoiceItem {
                 description: "Service A".to_string(),
                 quantity: 1,
                 unit_price_paise: 50000,
                 total_paise: 0,
+            category: Some("All Other Charges".to_string()),
             }],
             discount_paise: None,
             tax_rate_percent: None,
@@ -10826,11 +10932,13 @@ mod tests {
             invoice_date: "2026-11-17".to_string(),
             status: Some("DRAFT".to_string()),
             payment_status: Some("Paid".to_string()),
+            amount_paid_paise: None,
             items: vec![InvoiceItem {
                 description: "Consultation".to_string(),
                 quantity: 1,
                 unit_price_paise: 50000,
                 total_paise: 50000,
+            category: Some("All Other Charges".to_string()),
             }],
             discount_paise: None,
             tax_rate_percent: None,
@@ -10869,11 +10977,13 @@ mod tests {
             invoice_date: "2026-11-17".to_string(),
             status: Some("DRAFT".to_string()),
             payment_status: Some("PAID".to_string()),
+            amount_paid_paise: None,
             items: vec![InvoiceItem {
                 description: "Lab test".to_string(),
                 quantity: 1,
                 unit_price_paise: 30000,
                 total_paise: 30000,
+            category: Some("All Other Charges".to_string()),
             }],
             discount_paise: None,
             tax_rate_percent: None,
@@ -10942,11 +11052,13 @@ mod tests {
             invoice_date: "2026-10-28".to_string(),
             status: Some("DRAFT".to_string()),
             payment_status: Some("UNPAID".to_string()),
+            amount_paid_paise: None,
             items: vec![InvoiceItem {
                 description: "Test Consultation".to_string(),
                 quantity: 1,
                 unit_price_paise: 80000,
                 total_paise: 80000,
+            category: Some("All Other Charges".to_string()),
             }],
             discount_paise: Some(0),
             tax_rate_percent: Some(18.0),
@@ -10999,11 +11111,13 @@ mod tests {
             invoice_date: "2026-10-28".to_string(),
             status: Some("DRAFT".to_string()),
             payment_status: Some("UNPAID".to_string()),
+            amount_paid_paise: None,
             items: vec![InvoiceItem {
                 description: "Test Consultation 2".to_string(),
                 quantity: 1,
                 unit_price_paise: 50000,
                 total_paise: 50000,
+            category: Some("All Other Charges".to_string()),
             }],
             discount_paise: None,
             tax_rate_percent: None,
@@ -11056,11 +11170,13 @@ mod tests {
             invoice_date: "2026-10-28".to_string(),
             status: Some("DRAFT".to_string()),
             payment_status: Some("UNPAID".to_string()),
+            amount_paid_paise: None,
             items: vec![InvoiceItem {
                 description: "Test Service 3".to_string(),
                 quantity: 1,
                 unit_price_paise: 20000,
                 total_paise: 20000,
+            category: Some("All Other Charges".to_string()),
             }],
             discount_paise: None,
             tax_rate_percent: None,
@@ -11146,11 +11262,13 @@ mod tests {
             invoice_date: "2026-10-28".to_string(),
             status: Some("DRAFT".to_string()),
             payment_status: Some("UNPAID".to_string()),
+            amount_paid_paise: None,
             items: vec![InvoiceItem {
                 description: "Local Draft Item".to_string(),
                 quantity: 1,
                 unit_price_paise: 50000,
                 total_paise: 50000,
+            category: Some("All Other Charges".to_string()),
             }],
             discount_paise: None,
             tax_rate_percent: None,
@@ -13671,11 +13789,13 @@ mod tests {
                 invoice_date: "2026-11-27".to_string(),
                 status: Some("FINALIZED".to_string()),
                 payment_status: Some("PAID".to_string()),
+                amount_paid_paise: None,
                 items: vec![InvoiceItem {
                     description: "Consultation".to_string(),
                     quantity: 1,
                     unit_price_paise: 50000,
                     total_paise: 50000,
+                category: Some("All Other Charges".to_string()),
                 }],
                 discount_paise: Some(0),
                 tax_rate_percent: Some(0.0),
@@ -13974,6 +14094,7 @@ mod tests {
                 room: "102".to_string(),
                 bed: "B-2".to_string(),
                 clinical_notes: None,
+                additional_doctors: Vec::new(),
             },
         )
         .unwrap();
@@ -13996,6 +14117,7 @@ mod tests {
                 room: "103".to_string(),
                 bed: "B-3".to_string(),
                 clinical_notes: None,
+                additional_doctors: Vec::new(),
             },
         )
         .unwrap();
@@ -15144,6 +15266,7 @@ mod tests {
                 room: "204".to_string(),
                 bed: "B-12".to_string(),
                 clinical_notes: None,
+                additional_doctors: Vec::new(),
             },
         )
         .unwrap_err();
@@ -15172,6 +15295,7 @@ mod tests {
                 room: "204".to_string(),
                 bed: "B-12".to_string(),
                 clinical_notes: Some("Monitor 4-hourly temp".to_string()),
+                additional_doctors: Vec::new(),
             },
         )
         .unwrap();
@@ -15222,6 +15346,7 @@ mod tests {
                 room: "1".to_string(),
                 bed: "1".to_string(),
                 clinical_notes: None,
+                additional_doctors: Vec::new(),
             },
         )
         .unwrap_err();
@@ -15264,6 +15389,7 @@ mod tests {
                 room: "".to_string(),
                 bed: "B-2".to_string(),
                 clinical_notes: None,
+                additional_doctors: Vec::new(),
             },
         )
         .unwrap_err();
@@ -15298,6 +15424,7 @@ mod tests {
                     diastolic: "78".to_string(),
                     heart_rate: "74".to_string(),
                     spo2: "99".to_string(),
+                    bsl: "".to_string(),
                     temperature: "98.2".to_string(),
                     height: "170".to_string(),
                     weight: "68".to_string(),
@@ -15410,6 +15537,7 @@ mod tests {
                     diastolic: "80".to_string(),
                     heart_rate: "76".to_string(),
                     spo2: "99".to_string(),
+                    bsl: "".to_string(),
                     temperature: "98.4".to_string(),
                     height: "170".to_string(),
                     weight: "69".to_string(),
@@ -15512,6 +15640,7 @@ mod tests {
                 room: "301".to_string(),
                 bed: "P-1".to_string(),
                 clinical_notes: None,
+                additional_doctors: Vec::new(),
             },
         )
         .unwrap();
@@ -15578,6 +15707,7 @@ mod tests {
                             room: "101".to_string(),
                             bed: format!("B-{}", idx + 1),
                             clinical_notes: None,
+                            additional_doctors: Vec::new(),
                         },
                     )
                     .unwrap()

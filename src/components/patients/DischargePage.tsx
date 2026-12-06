@@ -307,6 +307,7 @@ export function DischargePage({
     diastolic: ownedInitialDischarge?.vitals?.diastolic || "",
     heartRate: ownedInitialDischarge?.vitals?.heart_rate || "",
     spo2: ownedInitialDischarge?.vitals?.spo2 || "",
+    bsl: ownedInitialDischarge?.vitals?.bsl || "",
     temperature: ownedInitialDischarge?.vitals?.temperature || "",
     height: ownedInitialDischarge?.vitals?.height || "",
     weight: ownedInitialDischarge?.vitals?.weight || "",
@@ -536,6 +537,7 @@ export function DischargePage({
         diastolic: rec.vitals.diastolic || "",
         heartRate: rec.vitals.heart_rate || "",
         spo2: rec.vitals.spo2 || "",
+        bsl: rec.vitals.bsl || "",
         temperature: rec.vitals.temperature || "",
         height: rec.vitals.height || "",
         weight: rec.vitals.weight || "",
@@ -941,6 +943,7 @@ export function DischargePage({
         diastolic: vitals.diastolic.trim(),
         heart_rate: vitals.heartRate.trim(),
         spo2: vitals.spo2.trim(),
+        bsl: (vitals.bsl || "").trim(),
         temperature: vitals.temperature.trim(),
         height: vitals.height.trim(),
         weight: vitals.weight.trim(),
@@ -1355,6 +1358,15 @@ export function DischargePage({
                   value={vitals.spo2}
                   onChange={(value) =>
                     setVitals((v) => ({ ...v, spo2: value }))
+                  }
+                />
+                <CompactField
+                  label="BSL"
+                  suffix="mg/dL"
+                  placeholder="90"
+                  value={vitals.bsl || ""}
+                  onChange={(value) =>
+                    setVitals((v) => ({ ...v, bsl: value }))
                   }
                 />
                 <CompactField

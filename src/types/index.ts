@@ -123,6 +123,7 @@ export type Vitals = {
   diastolic: string
   heartRate: string
   spo2: string
+  bsl?: string
   temperature: string
   height: string
   weight: string
@@ -402,7 +403,8 @@ export type BillData = {
   invoiceNumber: string
   date: string
   status: "DRAFT" | "FINALIZED" | "CANCELLED"
-  paymentStatus: "Unpaid" | "Paid"
+  paymentStatus: "Unpaid" | "Partially paid" | "Paid"
+  amountPaid?: number
   discount: number
   taxRatePercent: number
   notes?: string

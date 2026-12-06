@@ -243,6 +243,7 @@ export interface LocalIpdVitals {
   diastolic: string
   heart_rate: string
   spo2: string
+  bsl?: string
   temperature: string
   height: string
   weight: string
@@ -566,6 +567,7 @@ export interface LocalPrescriptionRecord {
   server_version: number
   local_version: number
   created_at: string
+  updated_at?: string | null
 }
 
 export interface SyncOutboxSummary {
@@ -1733,6 +1735,7 @@ export interface SaveInvoiceArgs {
   invoice_date: string
   status?: string | null
   payment_status?: string | null
+  amount_paid_paise?: number | null
   items: LocalInvoiceItem[]
   discount_paise?: number | null
   tax_rate_percent?: number | null
@@ -1753,6 +1756,7 @@ export interface LocalInvoiceRecord {
   invoice_date: string
   status: "DRAFT" | "FINALIZED" | "CANCELLED" | string
   payment_status: "UNPAID" | "PAID" | string
+  amount_paid_paise: number
   subtotal_paise: number
   discount_paise: number
   tax_rate_percent: number
@@ -1814,6 +1818,7 @@ export async function saveLocalInvoice(
           ? it.line_total_paise
           : qty * unitPaise
     return {
+      category: it.category,
       description: desc,
       quantity: qty,
       unit_price_paise: unitPaise,
@@ -1832,13 +1837,212 @@ export async function saveLocalInvoice(
     invoice_date: args.invoice_date || new Date().toISOString().split("T")[0],
     status: args.status || null,
     payment_status: args.payment_status || null,
+    amount_paid_paise: args.amount_paid_paise ?? null,
     items: normalizedItems,
     discount_paise: args.discount_paise ?? null,
     tax_rate_percent: args.tax_rate_percent ?? null,
     notes: args.notes || null,
   }
 
-  return invokeTauri<string>("save_local_invoice", { args: payload })
+  if (isTauriDesktop() && args.clinic_id !== "web-clinic") {
+    return invokeTauri<string>("save_local_invoice", { args: payload })
+  }
+  if (args.clinic_id !== "web-clinic") return null
+
+  const records = readBrowserInvoices(args.clinic_id)
+  const existing = records.find((invoice) => invoice.id === args.id)
+  if (existing?.status === "FINALIZED" || existing?.status === "CANCELLED") {
+    throw new Error(`Cannot edit invoice in ${existing.status} status.`)
+  }
+  const id = args.id || createBrowserInvoiceId()
+  const subtotalPaise = normalizedItems.reduce(
+    (sum, item) => sum + item.total_paise,
+    0,
+  )
+  const discountPaise = Math.min(
+    subtotalPaise,
+    Math.max(0, Math.round(Number(args.discount_paise) || 0)),
+  )
+  const taxRatePercent = Math.min(
+    100,
+    Math.max(0, Number(args.tax_rate_percent) || 0),
+  )
+  const taxPaise = Math.round(
+    ((subtotalPaise - discountPaise) * taxRatePercent) / 100,
+  )
+  const totalPaise = subtotalPaise - discountPaise + taxPaise
+  const requestedPaidPaise =
+    args.amount_paid_paise ??
+    ((args.payment_status || "").toUpperCase() === "PAID" ? totalPaise : 0)
+  const amountPaidPaise = Math.min(
+    totalPaise,
+    Math.max(0, Math.round(Number(requestedPaidPaise) || 0)),
+  )
+  const now = new Date().toISOString()
+  const invoiceNumber = existing?.invoice_number || allocateBrowserInvoiceNumber(
+    records,
+    args.invoice_number,
+  )
+  const record: LocalInvoiceRecord = {
+    id,
+    server_id: existing?.server_id ?? null,
+    clinic_id: args.clinic_id,
+    patient_id: args.patient_id,
+    consultation_id: args.consultation_id || null,
+    invoice_number: invoiceNumber,
+    invoice_date: args.invoice_date || new Date().toISOString().slice(0, 10),
+    status: args.status || "DRAFT",
+    payment_status: getInvoicePaymentStatus(amountPaidPaise, totalPaise),
+    amount_paid_paise: amountPaidPaise,
+    subtotal_paise: subtotalPaise,
+    discount_paise: discountPaise,
+    tax_rate_percent: taxRatePercent,
+    tax_paise: taxPaise,
+    total_paise: totalPaise,
+    items: normalizedItems,
+    notes: args.notes || null,
+    payment_notes: null,
+    sync_status: "PENDING",
+    server_version: existing?.server_version ?? 0,
+    local_version: (existing?.local_version ?? 0) + 1,
+    created_at: existing?.created_at || now,
+    updated_at: now,
+  }
+  writeBrowserInvoices(args.clinic_id, [
+    record,
+    ...records.filter((invoice) => invoice.id !== id),
+  ])
+  dispatchInvoiceUpdated(args.clinic_id, record)
+  return id
+}
+
+function browserInvoiceStorageKey(clinicId: string) {
+  return `cliniqo_local_invoices_${clinicId || "default"}`
+}
+
+function readBrowserInvoices(clinicId: string): LocalInvoiceRecord[] {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return []
+    const value = window.localStorage.getItem(browserInvoiceStorageKey(clinicId))
+    const parsed = value ? JSON.parse(value) : []
+    if (!Array.isArray(parsed)) return []
+    const records = (parsed.map((invoice: Partial<LocalInvoiceRecord>) => ({
+          ...invoice,
+          amount_paid_paise:
+            Number(invoice.amount_paid_paise) ||
+            (String(invoice.payment_status || "").toUpperCase() === "PAID"
+              ? Math.max(0, Number(invoice.total_paise) || 0)
+              : 0),
+          items: Array.isArray(invoice.items) ? invoice.items : [],
+        })) as LocalInvoiceRecord[])
+    const { records: uniqueRecords, changed } = repairDuplicateBrowserInvoiceNumbers(records)
+    if (changed) writeBrowserInvoices(clinicId, uniqueRecords)
+    return uniqueRecords
+  } catch {
+    return []
+  }
+}
+
+function repairDuplicateBrowserInvoiceNumbers(records: LocalInvoiceRecord[]) {
+  const used = new Set<string>()
+  const maxSequenceByYear = new Map<string, number>()
+  for (const record of records) {
+    const match = String(record.invoice_number || "").match(/^INV-(\d{4})-(\d+)$/i)
+    if (!match) continue
+    maxSequenceByYear.set(
+      match[1],
+      Math.max(maxSequenceByYear.get(match[1]) || 0, Number(match[2]) || 0),
+    )
+  }
+
+  const ordered = records
+    .map((record, index) => ({ record, index }))
+    .sort((a, b) => {
+      const aTime = Date.parse(a.record.created_at || "") || 0
+      const bTime = Date.parse(b.record.created_at || "") || 0
+      return aTime - bTime || a.index - b.index
+    })
+  const repaired = [...records]
+  let changed = false
+
+  for (const { record, index } of ordered) {
+    let invoiceNumber = String(record.invoice_number || "").trim()
+    if (!invoiceNumber || used.has(invoiceNumber)) {
+      const year =
+        invoiceNumber.match(/^INV-(\d{4})-/i)?.[1] ||
+        record.invoice_date?.slice(0, 4) ||
+        new Date().getFullYear().toString()
+      let nextSequence = (maxSequenceByYear.get(year) || 0) + 1
+      invoiceNumber = `INV-${year}-${String(nextSequence).padStart(4, "0")}`
+      while (used.has(invoiceNumber)) {
+        nextSequence += 1
+        invoiceNumber = `INV-${year}-${String(nextSequence).padStart(4, "0")}`
+      }
+      maxSequenceByYear.set(year, nextSequence)
+      repaired[index] = { ...record, invoice_number: invoiceNumber }
+      changed = true
+    }
+    used.add(invoiceNumber)
+  }
+
+  return { records: repaired, changed }
+}
+
+function allocateBrowserInvoiceNumber(
+  records: LocalInvoiceRecord[],
+  requestedNumber: string,
+) {
+  const candidate = (requestedNumber || "").trim()
+  const candidateInUse = records.some(
+    (invoice) => invoice.invoice_number === candidate,
+  )
+  const invalid =
+    !candidate ||
+    candidate === "INV-PREVIEW" ||
+    candidate.startsWith("INV-SAMPLE") ||
+    candidate.length > 25
+  if (!invalid && !candidateInUse) return candidate
+
+  const year = new Date().getFullYear().toString()
+  const highestSequence = records.reduce((highest, invoice) => {
+    const match = invoice.invoice_number.match(new RegExp(`^INV-${year}-(\\d+)$`, "i"))
+    return match ? Math.max(highest, Number(match[1]) || 0) : highest
+  }, 0)
+  return `INV-${year}-${String(highestSequence + 1).padStart(4, "0")}`
+}
+
+function writeBrowserInvoices(clinicId: string, invoices: LocalInvoiceRecord[]) {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      window.localStorage.setItem(
+        browserInvoiceStorageKey(clinicId),
+        JSON.stringify(invoices),
+      )
+    }
+  } catch {}
+}
+
+function createBrowserInvoiceId() {
+  return typeof globalThis.crypto?.randomUUID === "function"
+    ? globalThis.crypto.randomUUID()
+    : `invoice_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`
+}
+
+function getInvoicePaymentStatus(amountPaidPaise: number, totalPaise: number) {
+  if (amountPaidPaise <= 0 || totalPaise <= 0) return "UNPAID"
+  return amountPaidPaise >= totalPaise ? "PAID" : "PARTIALLY_PAID"
+}
+
+function dispatchInvoiceUpdated(clinicId: string, invoice: LocalInvoiceRecord) {
+  try {
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("cliniqo:invoice-updated", {
+          detail: { clinicId, invoice },
+        }),
+      )
+    }
+  } catch {}
 }
 
 export async function getNextInvoiceNumber(clinicId: string): Promise<string> {
@@ -1853,38 +2057,106 @@ export async function getNextInvoiceNumber(clinicId: string): Promise<string> {
     }
   }
   const currentYear = new Date().getFullYear()
-  return `INV-${currentYear}-0001`
+  const highestSequence = readBrowserInvoices(clinicId).reduce((highest, item) => {
+    const match = item.invoice_number.match(
+      new RegExp(`^INV-${currentYear}-(\\d+)$`, "i"),
+    )
+    return match ? Math.max(highest, Number(match[1]) || 0) : highest
+  }, 0)
+  return `INV-${currentYear}-${String(highestSequence + 1).padStart(4, "0")}`
 }
 
 export async function getLocalInvoices(
   clinicId: string,
   patientId?: string | null,
 ): Promise<LocalInvoiceRecord[]> {
-  const result = await invokeTauri<LocalInvoiceRecord[]>("get_local_invoices", {
-    clinicId,
-    patientId: patientId ?? null,
-  })
-  return result ?? []
+  if (isTauriDesktop() && clinicId !== "web-clinic") {
+    const result = await invokeTauri<LocalInvoiceRecord[]>("get_local_invoices", {
+      clinicId,
+      patientId: patientId ?? null,
+    })
+    return result ?? []
+  }
+  return readBrowserInvoices(clinicId).filter(
+    (invoice) => !patientId || invoice.patient_id === patientId,
+  )
 }
 
 export async function getLocalInvoiceById(
   clinicId: string,
   invoiceId: string,
 ): Promise<LocalInvoiceRecord | null> {
-  return invokeTauri<LocalInvoiceRecord | null>("get_local_invoice_by_id", {
-    clinicId,
-    invoiceId,
-  })
+  if (isTauriDesktop() && clinicId !== "web-clinic") {
+    return invokeTauri<LocalInvoiceRecord | null>("get_local_invoice_by_id", {
+      clinicId,
+      invoiceId,
+    })
+  }
+  return readBrowserInvoices(clinicId).find((invoice) => invoice.id === invoiceId) || null
 }
 
 export async function finalizeLocalInvoice(
   clinicId: string,
   invoiceId: string,
 ): Promise<LocalInvoiceRecord | null> {
-  return invokeTauri<LocalInvoiceRecord>("finalize_local_invoice", {
+  if (isTauriDesktop() && clinicId !== "web-clinic") {
+    return invokeTauri<LocalInvoiceRecord>("finalize_local_invoice", {
+      clinicId,
+      invoiceId,
+    })
+  }
+  const records = readBrowserInvoices(clinicId)
+  const current = records.find((invoice) => invoice.id === invoiceId)
+  if (!current) return null
+  if (current.status === "CANCELLED") {
+    throw new Error("Cannot finalize a cancelled invoice.")
+  }
+  const finalized = {
+    ...current,
+    status: "FINALIZED",
+    local_version: current.local_version + 1,
+    updated_at: new Date().toISOString(),
+  }
+  writeBrowserInvoices(
     clinicId,
-    invoiceId,
-  })
+    records.map((invoice) => (invoice.id === invoiceId ? finalized : invoice)),
+  )
+  dispatchInvoiceUpdated(clinicId, finalized)
+  return finalized
+}
+
+export async function updateLocalInvoicePayment(
+  clinicId: string,
+  invoiceId: string,
+  amountPaidPaise: number,
+): Promise<LocalInvoiceRecord | null> {
+  const clampedAmount = Math.max(0, Math.round(Number(amountPaidPaise) || 0))
+  if (isTauriDesktop() && clinicId !== "web-clinic") {
+    const updated = await invokeTauri<LocalInvoiceRecord>(
+      "update_local_invoice_payment",
+      { clinicId, invoiceId, amountPaidPaise: clampedAmount },
+    )
+    if (updated) dispatchInvoiceUpdated(clinicId, updated)
+    return updated ?? null
+  }
+
+  const records = readBrowserInvoices(clinicId)
+  const current = records.find((invoice) => invoice.id === invoiceId)
+  if (!current || current.status === "CANCELLED") return null
+  const amountPaid = Math.min(current.total_paise, clampedAmount)
+  const updated = {
+    ...current,
+    amount_paid_paise: amountPaid,
+    payment_status: getInvoicePaymentStatus(amountPaid, current.total_paise),
+    local_version: current.local_version + 1,
+    updated_at: new Date().toISOString(),
+  }
+  writeBrowserInvoices(
+    clinicId,
+    records.map((invoice) => (invoice.id === invoiceId ? updated : invoice)),
+  )
+  dispatchInvoiceUpdated(clinicId, updated)
+  return updated
 }
 
 export async function saveLocalFormularyItem(

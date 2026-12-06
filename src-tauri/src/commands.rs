@@ -17,7 +17,7 @@ use crate::db::schema::{
     PatientsPageResult, PrescriptionRecord, RegisterIpdPatientArgs, RegisterIpdPatientResult,
     SaveAdviceInstructionArgs, SaveCatalogueCacheItemArgs, SaveClinicalMedicineArgs,
     SaveFormularyArgs, SaveInvoiceArgs, SyncConflictRecord, SyncOutboxSummary, SyncStateRecord,
-    UpdateIpdAdmissionArgs,
+    UpdateIpdAdmissionArgs, UpdateInvoicePaymentArgs,
 };
 use crate::sync::{SyncStatusInfo, SyncWorkerHandle};
 
@@ -2836,6 +2836,37 @@ pub async fn finalize_local_invoice(
         let dek = db.get_dek();
         DbOperations::finalize_invoice(&mut conn, dek, &clinic_id, &doctor_id, &invoice_id)
             .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Blocking task join error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn update_local_invoice_payment(
+    state: State<'_, AppState>,
+    clinic_id: String,
+    invoice_id: String,
+    amount_paid_paise: i64,
+) -> Result<InvoiceRecord, String> {
+    let _session = state
+        .session_mgr
+        .validate_session(Some(&clinic_id))
+        .map_err(|e| e.to_string())?;
+
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        let mut conn = db.get_connection();
+        let dek = db.get_dek();
+        DbOperations::update_invoice_payment(
+            &mut conn,
+            dek,
+            UpdateInvoicePaymentArgs {
+                clinic_id,
+                invoice_id,
+                amount_paid_paise,
+            },
+        )
+        .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("Blocking task join error: {e}"))?

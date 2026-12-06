@@ -1188,6 +1188,8 @@ pub struct IpdVitals {
     #[serde(default)]
     pub spo2: String,
     #[serde(default)]
+    pub bsl: String,
+    #[serde(default)]
     pub temperature: String,
     #[serde(default)]
     pub height: String,
@@ -1745,6 +1747,8 @@ pub struct InvoiceItem {
 pub struct EncryptedBillingData {
     pub items: Vec<InvoiceItem>,
     pub notes: Option<String>,
+    #[serde(default)]
+    pub amount_paid_paise: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1758,6 +1762,7 @@ pub struct InvoiceRecord {
     pub invoice_date: String,
     pub status: String,
     pub payment_status: String,
+    pub amount_paid_paise: i64,
     pub items: Vec<InvoiceItem>,
     pub subtotal_paise: i64,
     pub discount_paise: i64,
@@ -1782,10 +1787,18 @@ pub struct SaveInvoiceArgs {
     pub invoice_date: String,
     pub status: Option<String>,
     pub payment_status: Option<String>,
+    pub amount_paid_paise: Option<i64>,
     pub items: Vec<InvoiceItem>,
     pub discount_paise: Option<i64>,
     pub tax_rate_percent: Option<f64>,
     pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateInvoicePaymentArgs {
+    pub clinic_id: String,
+    pub invoice_id: String,
+    pub amount_paid_paise: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

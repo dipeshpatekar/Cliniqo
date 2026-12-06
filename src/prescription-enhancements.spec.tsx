@@ -345,13 +345,13 @@ describe("Prescription, Print & UI Enhancements (Issues 13–18)", () => {
       // Patient details and invoice metadata
       expect(html).toContain("VIKRAM MEHTA")
       expect(html).toContain("INV-2026-001")
-      expect(html).toContain("PATIENT NAME")
+      expect(html).toContain("Billed to")
 
       // Table headers and items
-      expect(html).toContain("PARTICULAR NAME")
-      expect(html).toContain("QTY")
-      expect(html).toContain("CHARGE")
-      expect(html).toContain("AMOUNT")
+      expect(html).toContain("Service")
+      expect(html).toContain("Qty")
+      expect(html).toContain("Rate")
+      expect(html).toContain("Amount")
       expect(html).toContain("Consultation Fee")
       expect(html).toContain("500.00")
 
@@ -440,8 +440,8 @@ describe("Prescription, Print & UI Enhancements (Issues 13–18)", () => {
       expect(billHtml).toContain("BILL / INVOICE")
       expect(billHtml).toContain("ANANYA IYER")
       expect(billHtml).toContain("123 HEALTHCARE BOULEVARD, MEDICAL DISTRICT")
-      expect(billHtml).toContain("PAID AMOUNT")
-      expect(billHtml).toContain("BALANCE AMOUNT")
+      expect(billHtml).toContain("AMOUNT PAID")
+      expect(billHtml).toContain("BALANCE DUE")
       expect(samplePatient.name).toBe("Ananya Iyer")
       expect(samplePatient.address).toBe("123 Healthcare Boulevard, Medical District")
 

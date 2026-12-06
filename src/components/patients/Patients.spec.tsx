@@ -896,7 +896,7 @@ describe("Patient Components & UX", () => {
         />,
       )
       const htmlInfant = rawHtmlInfant.replace(/<!-- -->/g, "")
-      expect(htmlInfant).toContain("2 MONTHS · FEMALE")
+      expect(htmlInfant).toContain("2 months · Female")
 
       const adultPatient: Patient = {
         id: "AAA-0002",
@@ -942,7 +942,7 @@ describe("Patient Components & UX", () => {
         />,
       )
       const htmlAdult = rawHtmlAdult.replace(/<!-- -->/g, "")
-      expect(htmlAdult).toContain("21 YRS · FEMALE")
+      expect(htmlAdult).toContain("21 yrs · Female")
     })
 
     it("deserializes ageMonths correctly from local record sensitive_notes and preserves backwards compatibility", () => {
@@ -1210,7 +1210,9 @@ describe("Patient Components & UX", () => {
           clinic_id: "clinic-1",
           patient_id: patient.id,
           consultation_id: "cons-hist-1",
+          doctor_id: "doc-2",
           prescription_number: "RX-2026-0099",
+          revision_number: 1,
           status: "FINALIZED",
           items_json: "[]",
           created_at: "2026-12-03T10:30:00Z",
@@ -1224,6 +1226,7 @@ describe("Patient Components & UX", () => {
           server_id: null,
           clinic_id: "clinic-1",
           patient_id: patient.id,
+          doctor_id: "doc-2",
           consultation_date: "2026-12-03T10:30:00",
           chief_complaint: "Fever",
           diagnosis: "Viral",
@@ -1234,7 +1237,6 @@ describe("Patient Components & UX", () => {
             attendingDoctorQualification: "MS Ortho",
             attendingDoctorRegistration: "MMC-67890",
           }),
-          created_at: "2026-12-03T10:30:00Z",
           updated_at: "2026-12-03T10:30:00Z",
           sync_status: "SYNCED",
           server_version: 1,

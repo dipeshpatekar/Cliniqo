@@ -268,18 +268,16 @@ export function IpdAdmissionModal({
 
       <form onSubmit={handleSubmit} className="ipd-modal-form">
         <div className="form-grid two">
-          {!isEditing && (
-            <Field label="Admission Date & Time" required>
-              <DateTimeField
-                dateAriaLabel="Admission Date"
-                timeAriaLabel="Admission Time"
-                required
-                value={admissionDate}
-                onChange={(val) => setAdmissionDate(val)}
-                disabled={blockedByActive}
-              />
-            </Field>
-          )}
+          <Field label="Admission Date & Time" required>
+            <DateTimeField
+              dateAriaLabel="Admission Date"
+              timeAriaLabel="Admission Time"
+              required
+              value={admissionDate}
+              onChange={(val) => setAdmissionDate(val)}
+              disabled={blockedByActive || isEditing}
+            />
+          </Field>
 
           <Field label="Department" required>
             <TextInput
@@ -291,7 +289,38 @@ export function IpdAdmissionModal({
             />
           </Field>
 
-          <Field label="Attending Doctor(s)" required>
+          <div className="full ipd-location-row">
+            <Field label="Room">
+              <TextInput
+                value={room}
+                onChange={(e) => setRoom(e.target.value)}
+                placeholder="Room number"
+                disabled={blockedByActive}
+              />
+            </Field>
+
+            <Field label="Bed" required>
+              <TextInput
+                required
+                value={bed}
+                onChange={(e) => setBed(e.target.value)}
+                placeholder="Bed number"
+                disabled={blockedByActive}
+              />
+            </Field>
+
+            <Field label="Ward" required>
+              <TextInput
+                required
+                value={ward}
+                onChange={(e) => setWard(e.target.value)}
+                placeholder="General Ward, ICU, Private..."
+                disabled={blockedByActive}
+              />
+            </Field>
+          </div>
+
+          <Field label="Attending Doctor(s)" required className="full">
             <IpdDoctorsSelector
               primaryDoctorName={attendingDoctorName}
               desktopSession={desktopSession}
@@ -309,35 +338,6 @@ export function IpdAdmissionModal({
               }}
               additionalDoctors={additionalDoctors}
               onAdditionalDoctorsChange={setAdditionalDoctors}
-            />
-          </Field>
-
-          <Field label="Ward" required>
-            <TextInput
-              required
-              value={ward}
-              onChange={(e) => setWard(e.target.value)}
-              placeholder="General Ward, ICU, Private..."
-              disabled={blockedByActive}
-            />
-          </Field>
-
-          <Field label="Room">
-            <TextInput
-              value={room}
-              onChange={(e) => setRoom(e.target.value)}
-              placeholder="Room number"
-              disabled={blockedByActive}
-            />
-          </Field>
-
-          <Field label="Bed" required>
-            <TextInput
-              required
-              value={bed}
-              onChange={(e) => setBed(e.target.value)}
-              placeholder="Bed number"
-              disabled={blockedByActive}
             />
           </Field>
 

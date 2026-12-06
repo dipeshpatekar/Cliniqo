@@ -1912,6 +1912,13 @@ export function Consultation({
                 onChange={(value) => onVitalsChange("spo2", value)}
               />
               <CompactField
+                label="BSL"
+                suffix="mg/dL"
+                placeholder="90"
+                value={vitals.bsl || ""}
+                onChange={(value) => onVitalsChange("bsl", value)}
+              />
+              <CompactField
                 label="Temperature"
                 suffix="°F"
                 placeholder="98.6"

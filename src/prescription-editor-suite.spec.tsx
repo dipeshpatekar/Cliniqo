@@ -374,7 +374,7 @@ describe("CLINIQUO — Prescription Editor, Clinical Library & UI Enhancements (
       expect(html).toContain('<span class="rx-patient-name rx-patient-name-val">KRISHNA</span>')
       // Demographics are separated into .rx-patient-demographics with original formatting at base font-size
       expect(html).toContain('class="rx-patient-demographics rx-patient-age-gender"')
-      expect(html).toContain("21 YRS · FEMALE")
+      expect(html).toContain("21 yrs · Female")
       // Patient ID remains unchanged
       expect(html).toContain("<strong>AAA-0007</strong>")
     })

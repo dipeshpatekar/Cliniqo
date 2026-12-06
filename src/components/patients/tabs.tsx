@@ -793,38 +793,38 @@ export function IpdAdmissionsTab({
 
                 {((isActive && (onEditAdmission || onOpenDischargeModal)) ||
                   (adm.status === "DISCHARGED" && onViewDischargeSummary)) && (
-                  <div className="ipd-admission-card-actions">
-                    {isActive && onEditAdmission && (
-                      <Button
-                        size="sm"
-                        variant="admission"
-                        onClick={() => onEditAdmission(adm)}
-                      >
-                        Update Admission
-                      </Button>
-                    )}
-                    {isActive && onOpenDischargeModal && (
-                      <Button
-                        size="sm"
-                        variant="success"
-                        icon={CheckCircle2}
-                        onClick={() => onOpenDischargeModal(adm)}
-                      >
-                        Discharge
-                      </Button>
-                    )}
-                    {adm.status === "DISCHARGED" && onViewDischargeSummary && (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        icon={FileText}
-                        onClick={() => onViewDischargeSummary(adm)}
-                      >
-                        View / Print Discharge
-                      </Button>
-                    )}
-                  </div>
-                )}
+                    <div className="ipd-admission-card-actions">
+                      {isActive && onEditAdmission && (
+                        <Button
+                          size="sm"
+                          variant="admission"
+                          onClick={() => onEditAdmission(adm)}
+                        >
+                          Update Admission
+                        </Button>
+                      )}
+                      {isActive && onOpenDischargeModal && (
+                        <Button
+                          size="sm"
+                          variant="success"
+                          icon={CheckCircle2}
+                          onClick={() => onOpenDischargeModal(adm)}
+                        >
+                          Discharge
+                        </Button>
+                      )}
+                      {adm.status === "DISCHARGED" && onViewDischargeSummary && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          icon={FileText}
+                          onClick={() => onViewDischargeSummary(adm)}
+                        >
+                          View / Print Discharge
+                        </Button>
+                      )}
+                    </div>
+                  )}
               </article>
             )
           })}

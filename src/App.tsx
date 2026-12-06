@@ -204,6 +204,7 @@ const SAMPLE_PREVIEW_VITALS: Vitals = {
   diastolic: "80",
   heartRate: "72",
   spo2: "99",
+  bsl: "",
   temperature: "98.4",
   height: "165",
   weight: "62",
@@ -339,7 +340,6 @@ const SAMPLE_PREVIEW_DISCHARGE_RECORD: LocalIpdDischargeRecord = {
   procedures: [],
   discharge_medicines: [
     {
-      id: 201,
       name: "Cefuroxime",
       formulation: "Tablet",
       strength: "500mg",
@@ -351,7 +351,6 @@ const SAMPLE_PREVIEW_DISCHARGE_RECORD: LocalIpdDischargeRecord = {
       directions: "Take after meals",
     },
     {
-      id: 202,
       name: "Montelukast + Levocetirizine",
       formulation: "Tablet",
       strength: "10mg / 5mg",
@@ -363,7 +362,6 @@ const SAMPLE_PREVIEW_DISCHARGE_RECORD: LocalIpdDischargeRecord = {
       directions: "Take at bedtime",
     },
     {
-      id: 203,
       name: "Ambroxol",
       formulation: "Syrup",
       strength: "30mg/5ml",
@@ -623,6 +621,7 @@ export default function App({
     diastolic: "",
     heartRate: "",
     spo2: "",
+    bsl: "",
     temperature: "",
     height: "",
     weight: "",
@@ -633,6 +632,19 @@ export default function App({
   const [darkMode, setDarkMode] = useState(
     () => window.localStorage.getItem("cliniqo-theme") === "dark",
   )
+  const themeTransitionTimeoutRef = useRef<number | null>(null)
+  const changeDarkMode = (enabled: boolean) => {
+    const root = document.documentElement
+    root.classList.add("theme-transitioning")
+    if (themeTransitionTimeoutRef.current !== null) {
+      window.clearTimeout(themeTransitionTimeoutRef.current)
+    }
+    setDarkMode(enabled)
+    themeTransitionTimeoutRef.current = window.setTimeout(() => {
+      root.classList.remove("theme-transitioning")
+      themeTransitionTimeoutRef.current = null
+    }, 320)
+  }
   const [clinicalLibrary, setClinicalLibrary] =
     useState<ClinicalLibrary>(loadClinicalLibrary)
   const initialRxPrefs = loadPrescriptionLayoutPreferences()
@@ -1712,6 +1724,7 @@ export default function App({
       diastolic: "",
       heartRate: "",
       spo2: "",
+      bsl: "",
       temperature: "",
       height: "",
       weight: "",
@@ -1770,6 +1783,7 @@ export default function App({
       diastolic: "",
       heartRate: "",
       spo2: "",
+      bsl: "",
       temperature: "",
       height: "",
       weight: "",
@@ -1984,6 +1998,7 @@ export default function App({
         diastolic: "",
         heartRate: "",
         spo2: "",
+        bsl: "",
         temperature: "",
         height: "",
         weight: "",
@@ -2012,6 +2027,7 @@ export default function App({
       diastolic: "",
       heartRate: "",
       spo2: "",
+      bsl: "",
       temperature: "",
       height: "",
       weight: "",
@@ -2169,6 +2185,7 @@ export default function App({
     medicinesOrData: Medicine[] | PrescriptionRevisionData,
     reasonForRevision?: string,
   ) => {
+    const activeDesktopSession = desktopSessionRef.current || desktopSession
     const targetRecord =
       viewingHistoricalPrescription?.record ||
       activeConsultationPrescriptionRecord
@@ -2185,7 +2202,7 @@ export default function App({
         `Ownership mismatch: Prescription '${targetRecord.id}' belongs to a different patient.`,
       )
     }
-    if (!isTauriDesktop() || !desktopSession?.clinic_id) {
+    if (!isTauriDesktop() || !activeDesktopSession?.clinic_id) {
       throw new Error(
         "Active clinic session is required to revise prescriptions.",
       )
@@ -2288,7 +2305,7 @@ export default function App({
             currentLib,
             "Medicines",
             m.name.trim(),
-            desktopSession.clinic_id,
+            activeDesktopSession.clinic_id,
           )
         }
         if (m.formulation?.trim()) {
@@ -2296,7 +2313,7 @@ export default function App({
             currentLib,
             "Formulations",
             m.formulation.trim(),
-            desktopSession.clinic_id,
+            activeDesktopSession.clinic_id,
           )
         }
         if (m.strength?.trim()) {
@@ -2304,7 +2321,7 @@ export default function App({
             currentLib,
             "Strengths",
             m.strength.trim(),
-            desktopSession.clinic_id,
+            activeDesktopSession.clinic_id,
           )
         }
         if (m.dose?.trim()) {
@@ -2312,7 +2329,7 @@ export default function App({
             currentLib,
             "Doses",
             m.dose.trim(),
-            desktopSession.clinic_id,
+            activeDesktopSession.clinic_id,
           )
         }
         if (m.frequency?.trim()) {
@@ -2320,7 +2337,7 @@ export default function App({
             currentLib,
             "Frequencies",
             m.frequency.trim(),
-            desktopSession.clinic_id,
+            activeDesktopSession.clinic_id,
           )
         }
         if (m.duration?.trim()) {
@@ -2328,7 +2345,7 @@ export default function App({
             currentLib,
             "Durations",
             m.duration.trim(),
-            desktopSession.clinic_id,
+            activeDesktopSession.clinic_id,
           )
         }
         if (m.food?.trim()) {
@@ -2336,7 +2353,7 @@ export default function App({
             currentLib,
             "FoodInstructions",
             m.food.trim(),
-            desktopSession.clinic_id,
+            activeDesktopSession.clinic_id,
           )
         }
       }
@@ -2347,7 +2364,7 @@ export default function App({
         if (m.name?.trim() && m.formulation?.trim()) {
           try {
             await saveLocalFormularyItem({
-              clinic_id: desktopSession.clinic_id,
+              clinic_id: activeDesktopSession.clinic_id,
               name: m.name.trim(),
               formulation: m.formulation.trim(),
               strength: m.strength?.trim() || null,
@@ -2383,7 +2400,7 @@ export default function App({
     }
     const newRecord = await executePrescriptionRevision({
       currentRecord: targetRecord,
-      clinicId: desktopSession.clinic_id,
+      clinicId: activeDesktopSession.clinic_id,
       patientId: targetRecord.patient_id || selectedPatient.id,
       expectedPatientId: targetRecord.patient_id,
       expectedPatientIds: [
@@ -2713,14 +2730,19 @@ export default function App({
       setBillData({
         id: existingInvoice.id,
         invoiceNumber: existingInvoice.invoice_number,
-        date: existingInvoice.created_at
-          ? existingInvoice.created_at.slice(0, 10)
-          : new Date().toISOString().slice(0, 10),
+        date:
+          existingInvoice.invoice_date ||
+          (existingInvoice.created_at
+            ? existingInvoice.created_at.slice(0, 10)
+            : new Date().toISOString().slice(0, 10)),
         status: existingInvoice.status as "DRAFT" | "FINALIZED" | "CANCELLED",
         paymentStatus:
           (existingInvoice.payment_status || "").toUpperCase() === "PAID"
             ? "Paid"
-            : "Unpaid",
+            : (existingInvoice.payment_status || "").toUpperCase() === "PARTIALLY_PAID"
+              ? "Partially paid"
+              : "Unpaid",
+        amountPaid: (existingInvoice.amount_paid_paise || 0) / 100,
         discount:
           Math.round(
             ((Number(existingInvoice.discount_paise) || 0) / 100) * 100,
@@ -2756,7 +2778,7 @@ export default function App({
     const activeClinicId =
       desktopSession?.clinic_id ||
       (desktopSession as any)?.clinicId ||
-      "clinic_local"
+      "web-clinic"
     try {
       const nextNum = await getNextInvoiceNumber(activeClinicId)
       if (nextNum && nextNum.trim().length > 0) {
@@ -3115,6 +3137,7 @@ export default function App({
             diastolic: "",
             heartRate: "",
             spo2: "",
+            bsl: "",
             temperature: "",
             height: "",
             weight: "",
@@ -4129,7 +4152,7 @@ export default function App({
         go={go}
         logout={logout}
         darkMode={darkMode}
-        onDarkModeChange={setDarkMode}
+        onDarkModeChange={changeDarkMode}
         clinicalLibrary={clinicalLibrary}
         onAddLibraryItem={addLibraryItem}
         onRemoveLibraryItem={removeLibraryItem}

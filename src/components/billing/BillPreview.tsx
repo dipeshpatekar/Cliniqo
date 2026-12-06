@@ -13,7 +13,6 @@ import {
 import {
   BILL_CHARGE_CATEGORIES,
   formatDateDDMMYYYY,
-  formatPatientAgeGender,
   getPublicPatientId,
   type Page,
   type Patient,
@@ -25,7 +24,10 @@ import {
   normalizeBillItemCategory,
   numberToIndianWords,
 } from "../../utils/billing"
-import { formatDocumentPatientText } from "../../utils/documentFormat"
+import {
+  formatAvailablePatientAgeGender,
+  formatDocumentPatientText,
+} from "../../utils/documentFormat"
 import { cn } from "../../utils/cn"
 import { Button, IconButton, Modal } from "../common"
 import { AppHeader } from "../layout"
@@ -131,10 +133,13 @@ export function BillPreview({
     taxRupees,
     totalRupees,
     sectionTotals,
-  } = computeCategorizedBillTotals(bill.items, bill.discount, bill.taxRatePercent)
+  } = computeCategorizedBillTotals(
+    bill.items,
+    bill.discount,
+    bill.taxRatePercent,
+  )
 
   const validBillItems = bill.items.filter((item) => item.description.trim())
-  let runningSr = 0
   const categorizedSections = BILL_CHARGE_CATEGORIES.map((category) => ({
     category,
     items: validBillItems.filter(
@@ -143,9 +148,22 @@ export function BillPreview({
     subtotalRupees: sectionTotals[category]?.subtotalRupees ?? 0,
   })).filter((sec) => sec.items.length > 0)
 
-  const formattedDate = bill.date ? formatDateDDMMYYYY(bill.date) : "—"
+  const formattedDate = bill.date
+    ? formatDateDDMMYYYY(bill.date).replace(/^—$/, "")
+    : ""
+  const patientDemographics = formatAvailablePatientAgeGender(
+    patient.age,
+    patient.gender,
+    "yrs",
+    patient.ageMonths,
+  )
 
   const isFinalized = bill.status === "FINALIZED"
+  const amountPaid = Math.min(
+    totalRupees,
+    Math.max(0, Number(bill.amountPaid ?? (bill.paymentStatus === "Paid" ? totalRupees : 0)) || 0),
+  )
+  const balanceDue = Math.max(0, totalRupees - amountPaid)
   const doctorName =
     patient.attendingDoctorName?.trim() ||
     doctorProfile?.full_name ||
@@ -167,7 +185,9 @@ export function BillPreview({
   return (
     <>
       <AppHeader
-        title={returnPage === "settings" ? "Bill layout preview" : "Bill preview"}
+        title={
+          returnPage === "settings" ? "Bill layout preview" : "Bill preview"
+        }
         subtitle={
           returnPage === "settings"
             ? "Sample preview · Layout changes apply to all future bills"
@@ -245,122 +265,111 @@ export function BillPreview({
             clinicProfile={clinicProfile}
             doctorProfile={doctorProfile}
             desktopSession={desktopSession}
-            doctorNameOverride={patient.attendingDoctorName}
-            doctorQualificationOverride={patient.attendingDoctorQualification}
-            doctorRegistrationOverride={patient.attendingDoctorRegistration}
           />
-
           <div className="doc-title-bar">
             <h2>BILL / INVOICE</h2>
           </div>
-
-          <section className="rx-patient doc-meta-grid">
-            <div className="doc-meta-col">
-              <div className="doc-meta-row">
-                <span>PATIENT NAME</span>
-                <span className="doc-meta-colon">:</span>
-                <strong className="bill-patient-name">
-                  <span className="rx-patient-name-val">
-                    {formatDocumentPatientText(patient.name) || "—"}
+          <section className="rx-patient bill-patient-row">
+            <div className="bill-patient-main">
+              <span>Billed to</span>
+              <strong className="bill-patient-name">
+                <span className="rx-patient-name-val">
+                  {formatDocumentPatientText(patient.name)}
+                </span>
+                {patientDemographics && (
+                  <span className="bill-patient-demographics">
+                    {" "}({patientDemographics})
                   </span>
-                </strong>
-              </div>
-              <div className="doc-meta-row">
-                <span>AGE / SEX</span>
-                <span className="doc-meta-colon">:</span>
-                <strong>
-                  {formatDocumentPatientText(
-                    formatPatientAgeGender(
-                      patient.age,
-                      patient.gender,
-                      "yrs",
-                      patient.ageMonths,
-                    ),
-                  ) || "—"}
-                </strong>
-              </div>
-              <div className="doc-meta-row">
-                <span>ADDRESS</span>
-                <span className="doc-meta-colon">:</span>
-                <strong>
-                  {formatDocumentPatientText(patient.address) || "—"}
-                </strong>
-              </div>
-              <div className="doc-meta-row">
-                <span>PHONE</span>
-                <span className="doc-meta-colon">:</span>
-                <strong>{patient.phone?.trim() || "—"}</strong>
-              </div>
+                )}
+              </strong>
             </div>
-            <div className="doc-meta-col">
-              <div className="doc-meta-row">
-                <span>PATIENT ID</span>
-                <span className="doc-meta-colon">:</span>
-                <strong>{getPublicPatientId(patient)}</strong>
-              </div>
-              <div className="doc-meta-row bill-number">
-                <span>BILL NO.</span>
-                <span className="doc-meta-colon">:</span>
-                <strong>{bill.invoiceNumber}</strong>
-              </div>
-              <div className="doc-meta-row">
-                <span>BILL DATE</span>
-                <span className="doc-meta-colon">:</span>
+            <div>
+              {getPublicPatientId(patient) && (
+                <>
+                  <span>Patient ID</span>
+                  <strong>{getPublicPatientId(patient)}</strong>
+                </>
+              )}
+            </div>
+            {formattedDate && (
+              <div>
+                <span>Invoice date</span>
                 <strong>{formattedDate}</strong>
               </div>
-              <div className="doc-meta-row">
-                <span>INCHARGE DR.</span>
-                <span className="doc-meta-colon">:</span>
-                <strong>{formatDocumentPatientText(doctorName)}</strong>
-              </div>
-              <div className="doc-meta-row">
-                <span>PAYMENT STATUS</span>
-                <span className="doc-meta-colon">:</span>
-                <strong>{formatDocumentPatientText(bill.paymentStatus)}</strong>
-              </div>
+            )}
+            <div>
+              <span>Invoice no.</span>
+              <strong>{bill.invoiceNumber}</strong>
             </div>
+            {patient.phone?.trim() && (
+              <div className="bill-patient-contact-row">
+                <div className="bill-patient-contact-field">
+                  <span>Phone No.</span>
+                  <small>{patient.phone.trim()}</small>
+                </div>
+              </div>
+            )}
+            {formatDocumentPatientText(patient.address) && (
+              <div className="bill-patient-contact-row">
+                <div className="bill-patient-contact-field">
+                  <span>Address</span>
+                  <small>{formatDocumentPatientText(patient.address)}</small>
+                </div>
+              </div>
+            )}
           </section>
 
           <section className="bill-document">
             <table>
+              <colgroup>
+                <col className="bill-service-column" />
+                <col className="bill-quantity-column" />
+                <col className="bill-rate-column" />
+                <col className="bill-amount-column" />
+              </colgroup>
               <thead>
                 <tr>
-                  <th style={{ width: "42px" }}>SR.</th>
-                  <th>PARTICULAR NAME</th>
-                  <th style={{ width: "70px" }}>QTY</th>
-                  <th style={{ width: "110px" }}>CHARGE</th>
-                  <th style={{ width: "120px" }}>AMOUNT</th>
+                  <th>Service</th>
+                  <th>Qty</th>
+                  <th>Rate</th>
+                  <th>Amount</th>
                 </tr>
               </thead>
               <tbody>
                 {categorizedSections.map((section) => (
                   <Fragment key={section.category}>
                     <tr className="bill-category-row">
-                      <td colSpan={5}>
-                        <strong>{section.category.toUpperCase()}</strong>
-                      </td>
+                      <td colSpan={4}>{section.category}</td>
                     </tr>
-                    {section.items.map((item) => {
-                      runningSr += 1
+                    {section.items.map((item, itemIndex) => {
+                      const isLastInSection = itemIndex === section.items.length - 1
                       return (
-                        <tr key={item.id}>
-                          <td>{runningSr})</td>
-                          <td>{item.description}</td>
-                          <td>{item.quantity}</td>
+                        <tr
+                          key={item.id}
+                          className={
+                            isLastInSection
+                              ? "bill-document-item-row bill-document-item-row-last"
+                              : "bill-document-item-row"
+                          }
+                        >
                           <td>
-                            ₹
+                            {item.description}
+                          </td>
+                          <td>{String(item.quantity ?? 1).padStart(2, "0")}</td>
+                          <td>
                             {(item.rate ?? 0).toLocaleString("en-IN", {
                               minimumFractionDigits: 2,
                             })}
                           </td>
                           <td>
-                            ₹
-                            {((item.quantity ?? 1) * (item.rate ?? 0)).toLocaleString(
-                              "en-IN",
-                              {
-                                minimumFractionDigits: 2,
-                              },
-                            )}
+                            {(
+                              (item.quantity ?? 1) * (item.rate ?? 0)
+                            ).toLocaleString("en-IN", {
+                              minimumFractionDigits: Number.isInteger(
+                                (item.quantity ?? 1) * (item.rate ?? 0),
+                              ) ? 0 : 2,
+                              maximumFractionDigits: 2,
+                            })}
                           </td>
                         </tr>
                       )
@@ -370,15 +379,10 @@ export function BillPreview({
               </tbody>
             </table>
             <div className="bill-summary-grid">
-              <div className="bill-in-words">
-                <span>IN WORDS :</span>{" "}
-                <strong>{numberToIndianWords(totalRupees)}</strong>
-              </div>
               <div className="bill-document-totals">
                 <div>
                   <span>SUBTOTAL</span>
                   <strong>
-                    ₹
                     {subtotalRupees.toLocaleString("en-IN", {
                       minimumFractionDigits: 2,
                     })}
@@ -388,7 +392,7 @@ export function BillPreview({
                   <div>
                     <span>DISCOUNT</span>
                     <strong>
-                      − ₹
+                      −
                       {discountRupees.toLocaleString("en-IN", {
                         minimumFractionDigits: 2,
                       })}
@@ -399,40 +403,37 @@ export function BillPreview({
                   <div>
                     <span>GST ({taxRatePercent}%)</span>
                     <strong>
-                      + ₹
+                      +
                       {taxRupees.toLocaleString("en-IN", {
                         minimumFractionDigits: 2,
                       })}
                     </strong>
                   </div>
                 )}
+                <div>
+                  <span>PAYMENT STATUS</span>
+                  <strong>{formatDocumentPatientText(bill.paymentStatus)}</strong>
+                </div>
                 <div className="grand-total">
                   <span>TOTAL AMOUNT</span>
                   <strong>
-                    ₹
                     {totalRupees.toLocaleString("en-IN", {
                       minimumFractionDigits: 2,
                     })}
                   </strong>
                 </div>
                 <div>
-                  <span>PAID AMOUNT</span>
-                  <strong>
-                    ₹
-                    {(bill.paymentStatus === "Paid" ? totalRupees : 0).toLocaleString("en-IN", {
-                      minimumFractionDigits: 2,
-                    })}
-                  </strong>
+                  <span>AMOUNT PAID</span>
+                  <strong>− {amountPaid.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</strong>
                 </div>
-                <div>
-                  <span>BALANCE AMOUNT</span>
-                  <strong>
-                    ₹
-                    {(bill.paymentStatus === "Paid" ? 0 : totalRupees).toLocaleString("en-IN", {
-                      minimumFractionDigits: 2,
-                    })}
-                  </strong>
+                <div className="grand-total">
+                  <span>BALANCE DUE</span>
+                  <strong>{balanceDue.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</strong>
                 </div>
+              </div>
+              <div className="bill-in-words">
+                <span>Amount in words: </span>
+                <strong>{numberToIndianWords(totalRupees)}</strong>
               </div>
             </div>
           </section>
@@ -474,8 +475,8 @@ export function BillPreview({
                 <div>
                   <small>Patient</small>
                   <strong className="bill-patient-name">
-                <span className="rx-patient-name-val">{patient.name}</span>
-              </strong>
+                    <span className="rx-patient-name-val">{patient.name}</span>
+                  </strong>
                   <span>{patient.phone}</span>
                 </div>
               </div>

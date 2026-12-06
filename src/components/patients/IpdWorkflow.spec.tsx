@@ -1846,12 +1846,14 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
         onEditDischarge={vi.fn()}
       />,
     ).replace(/<!-- -->/g, "")
-    expect(dischargeHtml).toContain("INCHARGE DR.")
-    expect(dischargeHtml).toContain("DR. ARVIND JOSHI")
-    expect(dischargeHtml).toContain("INCHARGE DR. 2")
-    expect(dischargeHtml).toContain("DR. NEHA KULKARNI (MD ANAESTHESIA)")
-    expect(dischargeHtml).toContain("CONSULTANT 3")
-    expect(dischargeHtml).toContain("DR. VIKRAM PATEL (MD MEDICINE)")
+    const dischargeHeaderHtml = dischargeHtml.split('class="dsc-patient-info"')[0]
+    expect(dischargeHeaderHtml).not.toContain("INCHARGE DR.")
+    expect(dischargeHeaderHtml).not.toContain("DR. ARVIND JOSHI")
+    expect(dischargeHeaderHtml).not.toContain("DR. NEHA KULKARNI")
+    expect(dischargeHeaderHtml).not.toContain("DR. VIKRAM PATEL")
+    expect(dischargeHtml).toContain("Dr. Arvind Joshi")
+    expect(dischargeHtml).not.toContain("Dr. Neha Kulkarni")
+    expect(dischargeHtml).not.toContain("Dr. Vikram Patel")
   })
 
   it("renders Discharge Card banner on page 1 only by default, and repeats on subsequent pages when enabled in settings", () => {

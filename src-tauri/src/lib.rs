@@ -193,6 +193,7 @@ pub fn run() {
             commands::get_local_invoices,
             commands::get_local_invoice_by_id,
             commands::finalize_local_invoice,
+            commands::update_local_invoice_payment,
             commands::save_local_formulary_item,
             commands::get_local_formulary,
             commands::delete_local_formulary_item,

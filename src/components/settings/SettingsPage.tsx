@@ -26,7 +26,12 @@ import type {
   PatientFormFieldPreferences,
 } from "../../types"
 import { defaultPatientFormFieldPreferences } from "../../types"
-import { Button, IconButton, SavedBookmarkIcon } from "../common"
+import {
+  Button,
+  ConfirmDialog,
+  IconButton,
+  SavedBookmarkIcon,
+} from "../common"
 import { AppHeader } from "../layout"
 import { SettingsProfile } from "./SettingsProfile"
 import { PrescriptionSettings } from "./PrescriptionSettings"
@@ -114,6 +119,8 @@ export function SettingsPage({
 }: SettingsPageProps) {
   const [tab, setTab] = useState(initialTab)
   const [saved, setSaved] = useState(false)
+  const [showLogoutConfirm, setShowLogoutConfirm] = useState(false)
+  const requestLogout = () => setShowLogoutConfirm(true)
   const saveClinicProfileHandlerRef = useRef<(() => Promise<boolean>) | null>(
     null,
   )
@@ -160,7 +167,7 @@ export function SettingsPage({
               <ChevronRight size={15} />
             </button>
           ))}
-          <button className="logout-setting" onClick={logout}>
+          <button className="logout-setting" onClick={requestLogout}>
             <LogOut size={17} />
             Log out
           </button>
@@ -249,7 +256,10 @@ export function SettingsPage({
           )}
           {tab === "WhatsApp" && <WhatsAppSettings />}
           {tab === "Security" && (
-            <SecuritySettings logout={logout} desktopSession={desktopSession} />
+            <SecuritySettings
+              logout={requestLogout}
+              desktopSession={desktopSession}
+            />
           )}
           {tab === "Sync & data" && (
             <SyncSettings onOpenConflictModal={onOpenConflictModal} />
@@ -298,6 +308,20 @@ export function SettingsPage({
           )}
         </main>
       </div>
+
+      <ConfirmDialog
+        isOpen={showLogoutConfirm}
+        title="Log out?"
+        description="Are you sure you want to log out? You will return to the sign-in screen."
+        confirmText="Log out"
+        cancelText="Stay signed in"
+        isDangerous
+        onConfirm={() => {
+          setShowLogoutConfirm(false)
+          logout()
+        }}
+        onCancel={() => setShowLogoutConfirm(false)}
+      />
     </>
   )
 }

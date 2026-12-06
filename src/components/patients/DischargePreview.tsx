@@ -1,4 +1,11 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react"
 import {
   AlertCircle,
   ArrowLeft,
@@ -20,14 +27,16 @@ import {
   formatDateDDMMYYYY,
   formatDateTimeDDMMYYYY,
   formatMedicineDose,
-  formatPatientAgeGender,
   getPublicPatientId,
   type Page,
   type Patient,
 } from "../../types"
 import { cn } from "../../utils/cn"
 import { getGenuineAllergies } from "../../utils/allergy"
-import { formatDocumentPatientText } from "../../utils/documentFormat"
+import {
+  formatAvailablePatientAgeGender,
+  formatDocumentPatientText,
+} from "../../utils/documentFormat"
 import { Button, IconButton, SavedBookmarkIcon } from "../common"
 import { PrescriptionLetterhead } from "../consultation/PrescriptionLetterhead"
 import { PrescriptionMedicinesTable } from "../consultation/PrescriptionMedicinesTable"
@@ -38,6 +47,20 @@ import {
   resolveRegisteredDoctorProfile,
   type DischargeClinicConfig,
 } from "./ipdHelpers"
+
+function hasDischargeDisplayValue(value: unknown): boolean {
+  if (typeof value === "number") return Number.isFinite(value)
+  if (typeof value !== "string") return false
+  const trimmed = value.trim()
+  return Boolean(trimmed) && !/^(?:—|-|n\/a)$/i.test(trimmed)
+}
+
+function firstDischargeDisplayValue(...values: unknown[]): string {
+  const value = values.find(hasDischargeDisplayValue)
+  return typeof value === "string" || typeof value === "number"
+    ? String(value).trim()
+    : ""
+}
 
 export function performDischargePrintOnly(e?: { preventDefault?: () => void }) {
   e?.preventDefault?.()
@@ -143,7 +166,9 @@ function formatMedicineLine(m: IpdDischargeMedicine): string {
   ]
     .filter(Boolean)
     .join(" ")
-  const notes = [m.food?.trim(), m.directions?.trim()].filter(Boolean).join(" · ")
+  const notes = [m.food?.trim(), m.directions?.trim()]
+    .filter(Boolean)
+    .join(" · ")
   return notes ? `${head} — ${notes}` : head
 }
 
@@ -167,8 +192,8 @@ function renderSplitSectionBlock(
 
 function paginateClinicalBlocks(
   blocks: ClinicalSectionBlock[],
-  firstPageCapacity = 650,
-  subsequentPageCapacity = 790,
+  firstPageCapacity = 540,
+  subsequentPageCapacity = 700,
 ): ClinicalSectionBlock[][] {
   if (blocks.length === 0) return [[]]
   const pages: ClinicalSectionBlock[][] = []
@@ -198,7 +223,7 @@ function paginateClinicalBlocks(
     while (remainingItems.length > 0) {
       const activeCapacity = getActiveCapacity()
       const showHeading = chunkIndex === 0 ? block.heading : undefined
-      const headingWt = showHeading ? block.headingWeight ?? 28 : 8
+      const headingWt = showHeading ? (block.headingWeight ?? 28) : 8
       const minNeeded = headingWt + remainingItems[0].weight
       const available = activeCapacity - used
 
@@ -218,7 +243,10 @@ function paginateClinicalBlocks(
 
       while (remainingItems.length > 0) {
         const nextItem = remainingItems[0]
-        if (fitted.length > 0 && chunkWeight + nextItem.weight > effectiveLimit) {
+        if (
+          fitted.length > 0 &&
+          chunkWeight + nextItem.weight > effectiveLimit
+        ) {
           break
         }
         fitted.push(remainingItems.shift()!)
@@ -335,7 +363,7 @@ export function DischargePreview({
             setDoctorProfile((curr) =>
               curr
                 ? { ...curr, full_name: curr.full_name || resolved.name }
-                : ({
+                : {
                     doctor_id: desktopSession?.doctor_id || "",
                     full_name: resolved.name,
                     email: desktopSession?.doctor_email || "",
@@ -343,7 +371,7 @@ export function DischargePreview({
                     qualification: resolved.qualification,
                     registration_number: resolved.registrationNumber,
                     gender: "Male",
-                  } as DoctorProfile),
+                  } as DoctorProfile,
             )
           }
         })
@@ -437,12 +465,36 @@ export function DischargePreview({
       ? signatureImage
       : signatureImage?.src || null
   const genuineAllergies = getGenuineAllergies(patient.allergies)
-  const ageGenderText = formatPatientAgeGender(
-    patient.age,
-    patient.gender,
-    "yrs",
-    patient.ageMonths,
-  )
+  const ageMonths =
+    typeof patient.ageMonths === "number" &&
+    Number.isFinite(patient.ageMonths) &&
+    patient.ageMonths > 0
+      ? patient.ageMonths
+      : undefined
+  const hasPatientAge =
+    (typeof patient.age === "number" &&
+      Number.isFinite(patient.age) &&
+      patient.age >= 0) ||
+    ageMonths !== undefined
+  const patientAgeText = hasPatientAge
+    ? patient.age === 0 && ageMonths === undefined
+      ? "0 yrs"
+      : formatAvailablePatientAgeGender(patient.age, null, "yrs", ageMonths)
+    : ""
+  const patientGenderText = hasDischargeDisplayValue(patient.gender)
+    ? String(patient.gender).trim()
+    : ""
+  const ageGenderText = [patientAgeText, patientGenderText]
+    .filter(Boolean)
+    .join(" · ")
+  const patientNameText = firstDischargeDisplayValue(patient.name)
+  const patientBioLabel = [
+    patientNameText ? "PATIENT NAME" : "",
+    patientAgeText ? "AGE" : "",
+    patientGenderText ? "GENDER" : "",
+  ]
+    .filter(Boolean)
+    .join(" · ")
   const paperSpacingStyle = {
     paddingTop: topSpacingMm ? `calc(40px + ${topSpacingMm}mm)` : undefined,
     ["--rx-top-spacing" as any]: `${topSpacingMm || 0}mm`,
@@ -450,78 +502,36 @@ export function DischargePreview({
 
   const consultantName = isSamplePreview
     ? "Sample Consultant"
-    : ownedRecord?.consultant_name ||
-      ownedRecord?.attending_doctor_name ||
-      admission.attending_doctor_name ||
-      doctorProfile?.co_doctor_name ||
-      doctorProfile?.full_name ||
-      desktopSession?.doctor_name ||
-      ""
+    : firstDischargeDisplayValue(
+        ownedRecord?.consultant_name,
+        ownedRecord?.attending_doctor_name,
+        admission.attending_doctor_name,
+      )
 
   const rmoDesignation = "RMO"
   const resolvedRmoName = isSamplePreview
     ? "Doctor"
-    : ownedRecord?.rmo_name?.trim() ||
-      doctorProfile?.full_name?.trim() ||
-      desktopSession?.doctor_name?.trim() ||
-      ""
-
-  const legacySecondaryDoctor = isSamplePreview
-    ? ""
-    : (
-        (ownedRecord as any)?.incharge_doctor_2?.trim() ||
-        (ownedRecord as any)?.secondary_doctor_name?.trim() ||
-        (admission as any)?.incharge_doctor_2?.trim() ||
-        (admission as any)?.secondary_doctor_name?.trim() ||
-        ""
+    : firstDischargeDisplayValue(
+        ownedRecord?.rmo_name,
+        doctorProfile?.full_name,
+        desktopSession?.doctor_name,
       )
-  const additionalAssignedDoctors = isSamplePreview
-    ? []
-    : (() => {
-        const rawList =
-          ownedRecord?.additional_doctors &&
-          ownedRecord.additional_doctors.length > 0
-            ? ownedRecord.additional_doctors
-            : admission.additional_doctors || []
-        const seen = new Set<string>(
-          consultantName.trim() ? [consultantName.trim().toLowerCase()] : [],
-        )
-        const result: Array<{ name: string; qualification?: string | null }> = []
-        for (const doc of rawList) {
-          const trimmed = (doc?.name || "").trim()
-          if (!trimmed) continue
-          const key = trimmed.toLowerCase()
-          if (seen.has(key)) continue
-          seen.add(key)
-          result.push({
-            name: trimmed,
-            qualification: doc.qualification || null,
-          })
-        }
-        if (
-          legacySecondaryDoctor &&
-          !seen.has(legacySecondaryDoctor.toLowerCase())
-        ) {
-          result.push({ name: legacySecondaryDoctor, qualification: null })
-        }
-        return result
-      })()
 
-  const natureOfDischarge =
-    ownedRecord?.nature_of_discharge?.trim() ||
-    ownedRecord?.condition_at_discharge?.trim() ||
-    (isDraftPreview || !ownedRecord ? "Under Treatment (Draft)" : "Discharged")
+  const natureOfDischarge = firstDischargeDisplayValue(
+    ownedRecord?.nature_of_discharge,
+    ownedRecord?.condition_at_discharge,
+  )
 
   const vitals = ownedRecord?.vitals
-  const radInvestigations = (ownedRecord?.radiological_investigations || []).filter(
-    (e) => e.name.trim(),
-  )
-  const pathInvestigations = (ownedRecord?.pathological_investigations || []).filter(
-    (e) => e.name.trim() || e.findings.trim(),
-  )
-  const treatmentGivenMeds = (ownedRecord?.treatment_given_medicines || []).filter(
-    (m) => m.name && m.name.trim().length > 0,
-  )
+  const radInvestigations = (
+    ownedRecord?.radiological_investigations || []
+  ).filter((e) => e.name.trim())
+  const pathInvestigations = (
+    ownedRecord?.pathological_investigations || []
+  ).filter((e) => e.name.trim() || e.findings.trim())
+  const treatmentGivenMeds = (
+    ownedRecord?.treatment_given_medicines || []
+  ).filter((m) => m.name && m.name.trim().length > 0)
   const dischargeAdviceMeds = (ownedRecord?.discharge_medicines || []).filter(
     (m) => m.name && m.name.trim().length > 0,
   )
@@ -564,18 +574,20 @@ export function DischargePreview({
     // 1. Diagnosis (Primary Diagnosis only)
     const primaryDiag =
       ownedRecord?.final_diagnosis?.trim() || admission.diagnosis?.trim() || ""
-    blocks.push({
-      key: "diagnosis",
-      weight: 30 + estimateTextHeight(primaryDiag || "—"),
-      node: (
-        <section className="dsc-section-block" key="diagnosis">
-          <h3 className="dsc-section-heading">Diagnosis :</h3>
-          <div className="dsc-section-content">
-            <p className="dsc-primary-line">{primaryDiag || "—"}</p>
-          </div>
-        </section>
-      ),
-    })
+    if (primaryDiag) {
+      blocks.push({
+        key: "diagnosis",
+        weight: 30 + estimateTextHeight(primaryDiag),
+        node: (
+          <section className="dsc-section-block" key="diagnosis">
+            <h3 className="dsc-section-heading">Diagnosis :</h3>
+            <div className="dsc-section-content">
+              <p className="dsc-primary-line">{primaryDiag}</p>
+            </div>
+          </section>
+        ),
+      })
+    }
 
     // 2. Chief Complaints on Admission
     const complaintsText =
@@ -611,6 +623,7 @@ export function DischargePreview({
       (vitals?.systolic && vitals?.diastolic) ||
         vitals?.heart_rate ||
         vitals?.spo2 ||
+        vitals?.bsl ||
         vitals?.temperature ||
         vitals?.height ||
         vitals?.weight,
@@ -626,11 +639,11 @@ export function DischargePreview({
             <div className="dsc-section-content">
               {hasVitals && (
                 <div className="dsc-kv-list">
-                  {(vitals?.systolic || vitals?.diastolic) && (
+                  {vitals?.systolic && vitals?.diastolic && (
                     <div className="dsc-kv-row">
                       <span>BP</span>
                       <span>:</span>
-                      <strong>{`${vitals?.systolic || "—"}/${vitals?.diastolic || "—"} mmHg`}</strong>
+                      <strong>{`${vitals.systolic}/${vitals.diastolic} mmHg`}</strong>
                     </div>
                   )}
                   {vitals?.heart_rate && (
@@ -645,6 +658,13 @@ export function DischargePreview({
                       <span>SpO₂</span>
                       <span>:</span>
                       <strong>{vitals.spo2}%</strong>
+                    </div>
+                  )}
+                  {vitals?.bsl && (
+                    <div className="dsc-kv-row">
+                      <span>BSL</span>
+                      <span>:</span>
+                      <strong>{vitals.bsl} mg/dL</strong>
                     </div>
                   )}
                   {vitals?.temperature && (
@@ -696,7 +716,9 @@ export function DischargePreview({
         : null,
     ].filter((r): r is { label: string; val: string } => Boolean(r))
     const fallbackSys =
-      sysKvRows.length === 0 ? ownedRecord?.systemic_examination?.trim() || "" : ""
+      sysKvRows.length === 0
+        ? ownedRecord?.systemic_examination?.trim() || ""
+        : ""
     if (sysKvRows.length > 0 || fallbackSys) {
       const sysItems: ClinicalSubItem[] =
         sysKvRows.length > 0
@@ -722,7 +744,9 @@ export function DischargePreview({
             <h3 className="dsc-section-heading">Systemic Examination :</h3>
             <div className="dsc-section-content">
               {sysKvRows.length > 0 ? (
-                <div className="dsc-kv-list">{sysItems.map((it) => it.node)}</div>
+                <div className="dsc-kv-list">
+                  {sysItems.map((it) => it.node)}
+                </div>
               ) : (
                 <p style={{ whiteSpace: "pre-wrap" }}>{fallbackSys}</p>
               )}
@@ -733,11 +757,12 @@ export function DischargePreview({
     }
 
     // 5. Radiological Investigations (Date & Name only)
-    if (radInvestigations.length > 0) {
-      const radItems: ClinicalSubItem[] = radInvestigations.map((inv, idx) => {
-        const dateStr = inv.date
-          ? formatDateDDMMYYYY(inv.date) || inv.date
-          : ""
+    if (radInvestigations.some((inv) => inv.name?.trim() || inv.date?.trim())) {
+      const printableRadiology = radInvestigations.filter((inv) =>
+        Boolean(inv.name?.trim() || inv.date?.trim()),
+      )
+      const radItems: ClinicalSubItem[] = printableRadiology.map((inv, idx) => {
+        const dateStr = inv.date ? formatDateDDMMYYYY(inv.date) || inv.date : ""
         const text = [dateStr, inv.name].filter(Boolean).join(" - ")
         return {
           weight: estimateTextHeight(text) + 5,
@@ -773,17 +798,23 @@ export function DischargePreview({
     const legacyInv = ownedRecord?.investigations?.trim() || ""
     if (pathInvestigations.length > 0 || legacyInv) {
       const pathItems: ClinicalSubItem[] = []
-      if (pathInvestigations.length > 0) {
-        const colsPerRow = Math.min(5, pathInvestigations.length)
+      const printableInvestigations = pathInvestigations.filter((inv) =>
+        Boolean(inv.name?.trim() || inv.findings?.trim()),
+      )
+      if (printableInvestigations.length > 0) {
+        const colsPerRow = Math.min(5, printableInvestigations.length)
         const colWidthPct = `${(100 / colsPerRow).toFixed(4)}%`
-        const chunks: typeof pathInvestigations[] = []
-        for (let i = 0; i < pathInvestigations.length; i += colsPerRow) {
-          chunks.push(pathInvestigations.slice(i, i + colsPerRow))
+        const chunks: typeof printableInvestigations[] = []
+        for (let i = 0; i < printableInvestigations.length; i += colsPerRow) {
+          chunks.push(printableInvestigations.slice(i, i + colsPerRow))
         }
         const totalEstWeight = chunks.reduce((sum, chunk) => {
           const maxEntryLen = chunk.reduce(
             (m, inv) =>
-              Math.max(m, `${inv.name || ""} ${inv.findings || ""}`.trim().length),
+              Math.max(
+                m,
+                `${inv.name || ""} ${inv.findings || ""}`.trim().length,
+              ),
             0,
           )
           const estLines = Math.max(1, Math.ceil(maxEntryLen / 16))
@@ -810,16 +841,22 @@ export function DischargePreview({
                       {chunk.map((inv, colIdx) => {
                         const dateStr = inv.date
                           ? formatDateDDMMYYYY(inv.date) || inv.date
-                          : "—"
-                        return (
+                          : ""
+                        return dateStr ? (
                           <th key={`d-${chunkIdx}-${colIdx}`}>{dateStr}</th>
+                        ) : (
+                          <th
+                            key={`d-${chunkIdx}-${colIdx}`}
+                            className="dsc-path-date-empty"
+                            aria-hidden="true"
+                          />
                         )
                       })}
                     </tr>
                     <tr className="dsc-path-val-row">
                       {chunk.map((inv, colIdx) => (
                         <td key={`v-${chunkIdx}-${colIdx}`}>
-                          <strong>{inv.name || "—"}</strong>
+                          {inv.name?.trim() && <strong>{inv.name}</strong>}
                           {inv.findings ? (
                             <div className="dsc-path-findings">
                               {inv.findings}
@@ -926,7 +963,9 @@ export function DischargePreview({
       }
       if (condAtDischarge) {
         courseItems.push({
-          weight: estimateTextHeight(`Condition at Discharge: ${condAtDischarge}`) + 3,
+          weight:
+            estimateTextHeight(`Condition at Discharge: ${condAtDischarge}`) +
+            3,
           node: (
             <p key="course-cond">
               <strong>Condition at Discharge:</strong> {condAtDischarge}
@@ -987,17 +1026,13 @@ export function DischargePreview({
     const fDate = ownedRecord?.follow_up_date?.trim() || ""
     const fRec = ownedRecord?.follow_up_recommendations?.trim() || ""
     const dAdvice = ownedRecord?.discharge_instructions?.trim() || ""
-    if (
-      dischargeMedsText ||
-      diet ||
-      activity ||
-      fDate ||
-      fRec ||
-      dAdvice
-    ) {
+    if (dischargeMedsText || diet || activity || fDate || fRec || dAdvice) {
       const adviceItems: ClinicalSubItem[] = []
       if (dischargeMedsText) {
-        if (!ownedRecord?.discharge_medicines_text?.trim() && dischargeAdviceMeds.length > 0) {
+        if (
+          !ownedRecord?.discharge_medicines_text?.trim() &&
+          dischargeAdviceMeds.length > 0
+        ) {
           adviceItems.push({
             weight: 42 + dischargeAdviceMeds.length * 26,
             node: (
@@ -1009,6 +1044,7 @@ export function DischargePreview({
                   medicines={dischargeAdviceMeds}
                   showRxSymbol={false}
                   compact={true}
+                  showRoute={false}
                 />
               </div>
             ),
@@ -1114,23 +1150,19 @@ export function DischargePreview({
     emergencyMsg,
   ])
 
-  const headerHeightDeltaPx = !bannerVisible
-    ? -80
-    : bannerImage
-      ? 72
-      : 0
+  const headerHeightDeltaPx = !bannerVisible ? -80 : bannerImage ? 72 : 0
   const topSpacingPx = topSpacingMm > 0 ? Math.round(topSpacingMm * 3.78) : 0
   const subsequentHeaderDeltaPx = showBannerOnSubsequentPages
     ? headerHeightDeltaPx
     : -100
   const subsequentTopSpacingPx = showBannerOnSubsequentPages ? topSpacingPx : 0
   const firstPageCapacity = Math.max(
-    360,
-    650 - headerHeightDeltaPx - topSpacingPx,
+    320,
+    540 - headerHeightDeltaPx - topSpacingPx,
   )
   const subsequentPageCapacity = Math.max(
-    460,
-    790 - subsequentHeaderDeltaPx - subsequentTopSpacingPx,
+    400,
+    700 - subsequentHeaderDeltaPx - subsequentTopSpacingPx,
   )
 
   const paginatedPages = useMemo(
@@ -1144,11 +1176,38 @@ export function DischargePreview({
   )
 
   const publicPatientId = getPublicPatientId(patient)
-  const effectiveUhid = ownedRecord?.uhid || admission.uhid
-  const patientIdAndUhid = [publicPatientId, effectiveUhid]
-    .filter((v) => Boolean(v && v !== "—"))
-    .join(" · ")
-
+  const patientIdDisplay = firstDischargeDisplayValue(
+    patient.displayId,
+    patient.patientCode,
+    publicPatientId,
+  )
+  const patientPhoneText = firstDischargeDisplayValue(patient.phone)
+  const patientAddressText = firstDischargeDisplayValue(patient.address)
+  const ipdNumber = firstDischargeDisplayValue(
+    admission.admission_number,
+    ownedRecord?.admission_number,
+  )
+  const uhidDisplay = firstDischargeDisplayValue(
+    ownedRecord?.uhid,
+    admission.uhid,
+  )
+  const admissionDateValue = firstDischargeDisplayValue(
+    ownedRecord?.admission_date,
+    admission.admission_date,
+  )
+  const admissionDateText = admissionDateValue
+    ? firstDischargeDisplayValue(
+        formatDateTimeDDMMYYYY(admissionDateValue).replace(/^—$/, ""),
+      )
+    : ""
+  const dischargeDateValue = firstDischargeDisplayValue(
+    ownedRecord?.discharge_date,
+  )
+  const dischargeDateText = dischargeDateValue
+    ? firstDischargeDisplayValue(
+        formatDateTimeDDMMYYYY(dischargeDateValue).replace(/^—$/, ""),
+      )
+    : ""
   const renderPageHeaderAndPatientBox = (pageNum: number) => {
     const showHeaderBanner = pageNum === 1 || showBannerOnSubsequentPages
     return (
@@ -1163,7 +1222,7 @@ export function DischargePreview({
             clinicProfile={clinicProfile}
             doctorProfile={isSamplePreview ? null : doctorProfile}
             desktopSession={isSamplePreview ? null : desktopSession}
-            doctorNameOverride={isSamplePreview ? "Doctor" : resolvedRmoName || consultantName}
+            doctorNameOverride={isSamplePreview ? "Doctor" : resolvedRmoName}
             doctorQualificationOverride={
               isSamplePreview ? "Registered Medical Practitioner" : undefined
             }
@@ -1173,129 +1232,120 @@ export function DischargePreview({
           />
         )}
 
-      {/* Document Title & Structured Two-Column Patient Information (Page 1 only) */}
-      {pageNum === 1 ? (
-        <>
-          <div className="doc-title-bar">
-            <h2>DISCHARGE SUMMARY</h2>
-          </div>
-
+        {/* Populated patient and admission fields flow through the three-column grid. */}
+        {pageNum === 1 ? (
           <section className="dsc-patient-info">
-            <div className="doc-meta-col">
-              <div className="doc-meta-row">
-                <span>IPD NO.</span>
-                <span className="doc-meta-colon">:</span>
-                <strong>{admission.admission_number || "—"}</strong>
-              </div>
-              <div className="doc-meta-row">
-                <span>PATIENT NAME</span>
-                <span className="doc-meta-colon">:</span>
-                <strong className="rx-patient-info-val">
-                  <span className="rx-patient-name rx-patient-name-val">
-                    {formatDocumentPatientText(patient.name) || "—"}
-                  </span>
-                </strong>
-              </div>
-              <div className="doc-meta-row">
-                <span>AGE / SEX</span>
-                <span className="doc-meta-colon">:</span>
-                <strong>{formatDocumentPatientText(ageGenderText) || "—"}</strong>
-              </div>
-              <div className="doc-meta-row">
-                <span>ADDRESS</span>
-                <span className="doc-meta-colon">:</span>
-                <strong>
-                  {formatDocumentPatientText(patient.address) || "—"}
-                </strong>
-              </div>
-              <div className="doc-meta-row">
-                <span>PHONE</span>
-                <span className="doc-meta-colon">:</span>
-                <strong>{patient.phone?.trim() || "—"}</strong>
-              </div>
-              <div className="doc-meta-row">
-                <span>ADMISSION DATE</span>
-                <span className="doc-meta-colon">:</span>
-                <strong>
-                  {formatDateTimeDDMMYYYY(
-                    ownedRecord?.admission_date || admission.admission_date,
-                  ) || "—"}
-                </strong>
-              </div>
-            </div>
-            <div className="doc-meta-col">
-              <div className="doc-meta-row">
-                <span>DATE &amp; TIME</span>
-                <span className="doc-meta-colon">:</span>
-                <strong>
-                  {ownedRecord?.discharge_date
-                    ? formatDateTimeDDMMYYYY(ownedRecord.discharge_date)
-                    : formatDateTimeDDMMYYYY(
-                        ownedRecord?.updated_at ||
-                          ownedRecord?.created_at ||
-                          admission.admission_date,
-                      ) || "—"}
-                </strong>
-              </div>
-              <div className="doc-meta-row">
-                <span>PATIENT ID</span>
-                <span className="doc-meta-colon">:</span>
-                <strong>{publicPatientId || "—"}</strong>
-              </div>
-              <div className="doc-meta-row">
-                <span>UHID</span>
-                <span className="doc-meta-colon">:</span>
-                <strong>{effectiveUhid || "—"}</strong>
-              </div>
-              <div className="doc-meta-row">
-                <span>INCHARGE DR.</span>
-                <span className="doc-meta-colon">:</span>
-                <strong>
-                  {formatDocumentPatientText(
-                    isSamplePreview
-                      ? "Sample Consultant"
-                      : consultantName
-                        ? formatDoctorDisplayName(consultantName)
-                        : "—",
+            {(ipdNumber ||
+              patientIdDisplay ||
+              hasDischargeDisplayValue(natureOfDischarge)) && (
+              <div className="dsc-patient-info-row">
+                <div className="dsc-meta-row">
+                  {ipdNumber && (
+                    <>
+                      <span>IPD NO.</span>
+                      <strong>{formatDocumentPatientText(ipdNumber)}</strong>
+                    </>
                   )}
-                </strong>
-              </div>
-              {additionalAssignedDoctors.map((doc, idx) => (
-                <div className="doc-meta-row" key={`${doc.name}-${idx}`}>
-                  <span>{idx === 0 ? "INCHARGE DR. 2" : `CONSULTANT ${idx + 2}`}</span>
-                  <span className="doc-meta-colon">:</span>
-                  <strong>
-                    {formatDocumentPatientText(
-                      doc.qualification
-                        ? `${formatDoctorDisplayName(doc.name)} (${doc.qualification})`
-                        : formatDoctorDisplayName(doc.name),
-                    )}
-                  </strong>
                 </div>
-              ))}
-              <div className="doc-meta-row">
-                <span>DISCHARGE DATE</span>
-                <span className="doc-meta-colon">:</span>
-                <strong>
-                  {ownedRecord?.discharge_date
-                    ? formatDateTimeDDMMYYYY(ownedRecord.discharge_date)
-                    : "—"}
-                </strong>
+                <div className="dsc-meta-row">
+                  {patientIdDisplay && (
+                    <>
+                      <span>PATIENT ID</span>
+                      <strong>
+                        {formatDocumentPatientText(patientIdDisplay)}
+                      </strong>
+                    </>
+                  )}
+                </div>
+                <div className="dsc-meta-row">
+                  {hasDischargeDisplayValue(natureOfDischarge) && (
+                    <>
+                      <span>DISCHARGE TYPE</span>
+                      <strong>
+                        {formatDocumentPatientText(natureOfDischarge)}
+                      </strong>
+                    </>
+                  )}
+                </div>
               </div>
-              <div className="doc-meta-row">
-                <span>DISCHARGE TYPE</span>
-                <span className="doc-meta-colon">:</span>
-                <strong>{formatDocumentPatientText(natureOfDischarge)}</strong>
+            )}
+            {(patientNameText || uhidDisplay) && (
+              <div className="dsc-patient-info-row">
+                <div className="dsc-meta-row">
+                  {(patientNameText || ageGenderText) && (
+                    <>
+                      <span>{patientBioLabel}</span>
+                      <strong className="dsc-meta-patient-name">
+                        {patientNameText
+                          ? formatDocumentPatientText(patientNameText)
+                          : ""}
+                        {patientNameText && ageGenderText
+                          ? ` (${formatDocumentPatientText(ageGenderText)})`
+                          : !patientNameText
+                            ? formatDocumentPatientText(ageGenderText)
+                            : ""}
+                      </strong>
+                    </>
+                  )}
+                </div>
+                <div className="dsc-meta-row">
+                  {uhidDisplay && (
+                    <>
+                      <span>UHID</span>
+                      <strong>{formatDocumentPatientText(uhidDisplay)}</strong>
+                    </>
+                  )}
+                </div>
+                <div />
               </div>
-            </div>
+            )}
+            {(patientPhoneText || admissionDateText) && (
+              <div className="dsc-patient-info-row">
+                <div className="dsc-meta-row">
+                  {patientPhoneText && (
+                    <>
+                      <span>PHONE</span>
+                      <strong>{patientPhoneText}</strong>
+                    </>
+                  )}
+                </div>
+                <div className="dsc-meta-row">
+                  {admissionDateText && (
+                    <>
+                      <span>ADMISSION DATE</span>
+                      <strong>{admissionDateText}</strong>
+                    </>
+                  )}
+                </div>
+                <div />
+              </div>
+            )}
+            {(patientAddressText || dischargeDateText) && (
+              <div className="dsc-patient-info-row">
+                <div className="dsc-meta-row">
+                  {patientAddressText && (
+                    <>
+                      <span>ADDRESS</span>
+                      <strong>
+                        {formatDocumentPatientText(patientAddressText)}
+                      </strong>
+                    </>
+                  )}
+                </div>
+                <div className="dsc-meta-row">
+                  {dischargeDateText && (
+                    <>
+                      <span>DISCHARGE DATE</span>
+                      <strong>{dischargeDateText}</strong>
+                    </>
+                  )}
+                </div>
+                <div />
+              </div>
+            )}
           </section>
-        </>
-      ) : (
-        <div className="dsc-continuation-note">
-          Continuation of Page 1
-        </div>
-      )}
-    </>
+        ) : null}
+      </>
     )
   }
 
@@ -1379,7 +1429,9 @@ export function DischargePreview({
                             ? formatDoctorDisplayName(resolvedRmoName)
                             : "Doctor"}
                         </strong>
-                        <small className="dsc-sig-designation">{rmoDesignation}</small>
+                        <small className="dsc-sig-designation">
+                          {rmoDesignation}
+                        </small>
                       </div>
                     </div>
                   ))}
@@ -1498,8 +1550,8 @@ export function DischargePreview({
               <>Discharge summary saved</>
             ) : isDraftPreview ? (
               <>
-                Previewing unsaved draft. The patient has not been discharged yet
-                — return to the editor to finalize & generate.
+                Previewing unsaved draft. The patient has not been discharged
+                yet — return to the editor to finalize & generate.
               </>
             ) : ownedRecord ? (
               <>

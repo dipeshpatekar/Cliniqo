@@ -1733,6 +1733,7 @@ function EntityFieldView({
             </span>
             <span>Pulse: {vitals.heartRate || "--"} bpm</span>
             <span>SpO2: {vitals.spo2 || "--"}%</span>
+            <span>BSL: {vitals.bsl ? `${vitals.bsl} mg/dL` : "--"}</span>
             <span>Temp: {vitals.temperature || "--"}°F</span>
           </div>
         </div>

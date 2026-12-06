@@ -115,6 +115,7 @@ export function PatientProfile({
   const [prescriptions, setPrescriptions] = useState<LocalPrescriptionRecord[]>(
     initialPrescriptions || [],
   )
+  const [invoiceCount, setInvoiceCount] = useState(0)
   const [ipdAdmissions, setIpdAdmissions] = useState<LocalIpdAdmissionRecord[]>(
     [],
   )
@@ -128,6 +129,27 @@ export function PatientProfile({
   const [fadingSaveBanner, setFadingSaveBanner] = useState(false)
   const [showMoreActions, setShowMoreActions] = useState(false)
   const moreActionsRef = useRef<HTMLDivElement>(null)
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({})
+  const [indicatorStyle, setIndicatorStyle] = useState({
+    left: 0,
+    width: 0,
+    ready: false,
+  })
+
+  useEffect(() => {
+    const updateIndicator = () => {
+      const el = tabRefs.current[tab]
+      if (!el) return
+      setIndicatorStyle({
+        left: el.offsetLeft,
+        width: el.offsetWidth,
+        ready: true,
+      })
+    }
+    updateIndicator()
+    window.addEventListener("resize", updateIndicator)
+    return () => window.removeEventListener("resize", updateIndicator)
+  }, [tab, ipdAdmissions.length, consultations.length, prescriptions.length])
 
   useEffect(() => {
     if (!showMoreActions) return
@@ -618,6 +640,9 @@ export function PatientProfile({
           ].map((item) => (
             <button
               key={item}
+              ref={(el) => {
+                tabRefs.current[item] = el
+              }}
               role="tab"
               aria-selected={tab === item}
               className={tab === item ? "active" : ""}
@@ -631,8 +656,18 @@ export function PatientProfile({
                 <span>{consultations.length}</span>
               )}
               {item === "Prescriptions" && <span>{prescriptions.length}</span>}
+              {item === "Invoices" && <span>{invoiceCount}</span>}
             </button>
           ))}
+          <span
+            className="tabs-active-indicator"
+            aria-hidden="true"
+            style={{
+              transform: `translateX(${indicatorStyle.left}px)`,
+              width: `${indicatorStyle.width}px`,
+              opacity: indicatorStyle.ready ? 1 : 0,
+            }}
+          />
         </div>
 
         {tab === "Overview" && (
@@ -714,13 +749,14 @@ export function PatientProfile({
             onViewPrescription={onViewPrescription}
           />
         )}
-        {tab === "Invoices" && (
+        <div style={{ display: tab === "Invoices" ? undefined : "none" }}>
           <InvoicesTab
             patient={patient}
             desktopSession={desktopSession}
             onStartBill={onStartBill}
+            onCountChange={setInvoiceCount}
           />
-        )}
+        </div>
       </div>
 
       <ConfirmDialog

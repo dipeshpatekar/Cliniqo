@@ -1132,26 +1132,8 @@ export function PatientForm({
 
           {!editing && careType === "IPD" && (
             <FormSection icon={BedDouble} title="IPD Admission Details">
-              <div className="form-grid four ipd-admission-grid">
-                <Field
-                  label="Admission Date & Time"
-                  required
-                  error={
-                    submitted && !admissionDate.trim()
-                      ? "Admission date & time is required"
-                      : undefined
-                  }
-                >
-                  <DateTimeField
-                    name="admissionDate"
-                    dateAriaLabel="Admission Date"
-                    timeAriaLabel="Admission Time"
-                    required
-                    value={admissionDate}
-                    onChange={(val) => setAdmissionDate(val)}
-                  />
-                </Field>
-
+              <div className="patient-form-split">
+                <div className="form-grid four ipd-admission-grid">
                 <Field
                   label="Department"
                   required
@@ -1290,6 +1272,27 @@ export function PatientForm({
                     placeholder="Monitoring instructions, initial inpatient plan, or nursing notes"
                   />
                 </Field>
+                </div>
+                <div className="patient-form-datetime-col">
+                  <Field
+                    label="Admission Date & Time"
+                    required
+                    error={
+                      submitted && !admissionDate.trim()
+                        ? "Admission date & time is required"
+                        : undefined
+                    }
+                  >
+                    <DateTimeField
+                      name="admissionDate"
+                      dateAriaLabel="Admission Date"
+                      timeAriaLabel="Admission Time"
+                      required
+                      value={admissionDate}
+                      onChange={(val) => setAdmissionDate(val)}
+                    />
+                  </Field>
+                </div>
               </div>
             </FormSection>
           )}

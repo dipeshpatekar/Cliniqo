@@ -108,6 +108,7 @@ export function PrescriptionEditModal({
     diastolic: initialVitals?.diastolic || "",
     heartRate: initialVitals?.heartRate || "",
     spo2: initialVitals?.spo2 || "",
+    bsl: initialVitals?.bsl || "",
     temperature: initialVitals?.temperature || "",
     height: initialVitals?.height || "",
     weight: initialVitals?.weight || "",
@@ -880,7 +881,7 @@ export function PrescriptionEditModal({
                   Patient Vitals
                 </h3>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-7 gap-3">
                 <Field label="BP (Systolic)">
                   <TextInput
                     placeholder="120"
@@ -907,6 +908,13 @@ export function PrescriptionEditModal({
                     placeholder="98"
                     value={vitals.spo2}
                     onChange={(e) => updateVital("spo2", e.target.value)}
+                  />
+                </Field>
+                <Field label="BSL (mg/dL)">
+                  <TextInput
+                    placeholder="90"
+                    value={vitals.bsl || ""}
+                    onChange={(e) => updateVital("bsl", e.target.value)}
                   />
                 </Field>
                 <Field label="Temp (°F)">
@@ -1366,7 +1374,8 @@ export function PrescriptionEditModal({
                     ? `${vitals.systolic}/${vitals.diastolic} mmHg`
                     : "—"}{" "}
                   · HR: {vitals.heartRate ? `${vitals.heartRate} bpm` : "—"} ·
-                  SpO₂: {vitals.spo2 ? `${vitals.spo2}%` : "—"}
+                  SpO₂: {vitals.spo2 ? `${vitals.spo2}%` : "—"} ·
+                  BSL: {vitals.bsl ? `${vitals.bsl} mg/dL` : "—"}
                 </p>
                 <p>
                   Follow-up: {formatDateDDMMYYYY(followUpDate) || "N/A"} · ADV:{" "}

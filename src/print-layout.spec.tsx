@@ -8,12 +8,14 @@ import { pathToFileURL } from "node:url"
 import { execFileSync, execSync } from "node:child_process"
 import { PrescriptionPreview } from "./components/consultation/PrescriptionPreview"
 import { BillPreview } from "./components/billing/BillPreview"
+import { DischargePreview } from "./components/patients/DischargePreview"
 import type { Patient, ConsultationData, Medicine, BillData } from "./types"
 import type { DesktopSessionContext } from "./desktop/desktop-bridge"
+import { formatAvailablePatientAgeGender } from "./utils/documentFormat"
 
 function isChromeUsable(executable: string): boolean {
   try {
-    execFileSync(executable, ["--version"], { stdio: "ignore", timeout: 3000 })
+    execFileSync(executable, ["--version"], { stdio: "ignore", timeout: 10000 })
     return true
   } catch {
     return false
@@ -135,6 +137,7 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
   })
 
   afterAll(() => {
+    if (process.env.KEEP_PRINT_ARTIFACTS === "1") return
     try {
       if (fs.existsSync(scratchDir)) {
         fs.rmSync(scratchDir, { recursive: true, force: true })
@@ -206,7 +209,10 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
     ]
 
     try {
-      execFileSync(chromeExecutable, args, { stdio: "ignore", timeout: 8000 })
+      execFileSync(chromeExecutable, args, {
+        stdio: "ignore",
+        timeout: Number(process.env.CLINIQO_PRINT_TEST_TIMEOUT_MS) || 8000,
+      })
     } catch (err) {
       console.warn(
         `[print-layout] Warning: Chrome headless print failed for ${filename}:`,
@@ -249,6 +255,7 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
     age: 34,
     gender: "Female",
     phone: "+91 98765 43210",
+    address: "12 Lake View Road, Mumbai 400001",
     lastVisit: "Today",
     allergies: [],
     conditions: [],
@@ -258,10 +265,11 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
     systolic: "120",
     diastolic: "80",
     heartRate: "72",
-    spo2: "99",
-    temperature: "98.6",
+    spo2: "98",
+    bsl: "90",
+    temperature: "98",
     height: "165",
-    weight: "58",
+    weight: "60",
   }
 
   const makeMedicine = (
@@ -314,15 +322,38 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
     )
 
     expect(html).toContain("rx-banner-slot")
-    expect(html).toContain("rx-empty")
+    expect(html).not.toContain("rx-empty")
     expect(html).toContain("Doctor’s signature")
     expect(html).toContain("09/11/2026, 10:00 AM")
-    expect(html).toContain("BLOOD PRESSURE")
+    expect(html).toContain("<span>BP</span>")
+    expect(html).not.toContain("BLOOD PRESSURE")
     expect(html).toContain("HEART RATE")
-    expect(html).toContain("SPO₂")
+    expect(html).toContain("SpO₂")
+    expect(html).toContain("120/80 mmHg")
+    expect(html).toContain("72 bpm")
+    expect(html).toContain("98%")
+    expect(html).toContain("90 mg/dL")
+    expect(html).toContain("98 °F")
+    expect(html).toContain("165 cm")
+    expect(html).toContain("60 kg")
     expect(html).toContain("TEMPERATURE")
     expect(html).toContain("HEIGHT")
     expect(html).toContain("WEIGHT")
+
+    const vitalLabels = [
+      ...html.matchAll(
+        /<span[^>]*>(BP|HEART RATE|SpO₂|BSL|TEMPERATURE|HEIGHT|WEIGHT)<\/span>/g,
+      ),
+    ].map(([, label]) => label)
+    expect(vitalLabels).toEqual([
+      "BP",
+      "HEART RATE",
+      "SpO₂",
+      "BSL",
+      "TEMPERATURE",
+      "HEIGHT",
+      "WEIGHT",
+    ])
 
     const res = generatePdf(html, "scenario_1_short_prescription_no_meds")
     if (!res) return
@@ -533,6 +564,7 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
           showClinicEmail: true,
           showSignature: true,
           showPaymentNote: true,
+          topSpacingMm: 0,
         }}
         returnPage="bill-form"
         desktopSession={dummySession}
@@ -592,6 +624,7 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
           showClinicEmail: true,
           showSignature: true,
           showPaymentNote: true,
+          topSpacingMm: 0,
         }}
         returnPage="bill-form"
         desktopSession={dummySession}
@@ -648,6 +681,7 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
           showClinicEmail: true,
           showSignature: true,
           showPaymentNote: true,
+          topSpacingMm: 0,
         }}
         returnPage="bill-form"
         desktopSession={dummySession}
@@ -658,5 +692,415 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
     if (!res) return
     // Should be exactly 2 pages with no orphan footer on page 3
     expect(res.pages).toBe(2)
+  })
+
+  it("Scenario 9: Multi-page discharge retains dated investigations and medication rows", () => {
+    const patient = {
+      ...dummyPatient,
+      name: "Ananya Priyanka Iyer-Mahajan",
+      address:
+        "B-402, Neelkanth Residency, Dadar West, Mumbai, Maharashtra 400028, near the central medical district",
+    }
+    const admission = {
+      id: "IPD-001",
+      clinic_id: "clinic-test-1",
+      patient_id: patient.id,
+      admission_number: "202600001",
+      admission_date: "2026-11-28T10:15",
+      uhid: "HMS2026000001",
+      status: "DISCHARGED",
+      diagnosis: "Community-Acquired Pneumonia",
+      admission_reason: "High-grade fever and productive cough",
+      attending_doctor_name: "Dr. Asha Consultant",
+    }
+    const dischargeRecord = {
+      id: "DSC-001",
+      clinic_id: "clinic-test-1",
+      patient_id: patient.id,
+      admission_id: admission.id,
+      admission_date: admission.admission_date,
+      discharge_date: "2026-11-30T16:30",
+      admission_number: admission.admission_number,
+      consultant_name: "Dr. Asha Consultant",
+      rmo_name: "Dr. Dipesh Patekar",
+      nature_of_discharge: "Discharged",
+      final_diagnosis: "Community-Acquired Pneumonia",
+      chief_complaints: ["Fever for four days", "Productive cough"],
+      general_examination_findings: "Stable and afebrile at discharge.",
+      vitals: { systolic: "120", diastolic: "78", heart_rate: "78", spo2: "98" },
+      pathological_investigations: Array.from({ length: 8 }, (_, index) => ({
+        date: `2026-11-${String(28 + Math.floor(index / 3)).padStart(2, "0")}`,
+        name: ["CBC with Differential", "C-Reactive Protein", "Serum Electrolytes"][index % 3],
+        findings: `Result ${index + 1}: within expected range; follow-up recorded.`,
+      })),
+      radiological_investigations: [
+        { date: "2026-11-28", name: "Chest X-Ray PA View", findings: "Right lower lobe opacity." },
+        { date: "2026-11-29", name: "USG Thorax", findings: "No pleural effusion." },
+      ],
+      treatment_given_medicines: [],
+      discharge_medicines: ["Cefuroxime", "Montelukast + Levocetirizine", "Ambroxol", "Paracetamol"].map((name, index) => ({
+        id: index + 1,
+        name,
+        formulation: "Tablet",
+        strength: "500 mg",
+        dose: "1 tablet",
+        route: "Oral",
+        frequency: "1-0-1",
+        duration: "5 days",
+        food: "After food",
+      })),
+      treatment_plan_medical: "IV antibiotics followed by oral therapy and supportive care.",
+      treatment_plan_other: "Hydration, chest physiotherapy and oxygen monitoring.",
+      course_of_hospital: Array.from({ length: 14 }, (_, index) =>
+        `Hospital course day ${index + 1}: vital signs monitored, treatment response reviewed, and clinical progress documented.`,
+      ).join("\n"),
+      diet_instructions: "Soft nutritious diet with adequate oral hydration.",
+      activity_restrictions: "Avoid strenuous activity for five days.",
+      follow_up_date: "2026-12-07",
+      follow_up_recommendations: "Review in General Medicine OPD.",
+      discharge_instructions: "Complete the prescribed antibiotic course.",
+      created_at: "2026-11-30T16:30:00.000Z",
+      updated_at: "2026-11-30T16:30:00.000Z",
+    }
+    const html = renderToString(
+      <DischargePreview
+        go={() => {}}
+        patient={patient}
+        admission={admission as any}
+        dischargeRecord={dischargeRecord as any}
+        clinicId="clinic-test-1"
+        desktopSession={dummySession}
+        bannerImage={null}
+        signatureImage={null}
+        isSamplePreview={false}
+        onEditDischarge={() => {}}
+      />,
+    )
+    expect(html).toContain("Result 8")
+    expect(html).toContain("Montelukast + Levocetirizine")
+    expect(html).toContain("Community-Acquired Pneumonia")
+    const infoStart = html.indexOf('<section class="dsc-patient-info">')
+    const infoEnd = html.indexOf("</section>", infoStart) + "</section>".length
+    const patientInfoHtml = html.slice(infoStart, infoEnd)
+    const patientInfoLabels = [
+      ...patientInfoHtml.matchAll(/<span>([^<]+)<\/span>/g),
+    ].map(([, label]) => label)
+    expect(patientInfoLabels).toEqual([
+      "IPD NO.",
+      "PATIENT ID",
+      "DISCHARGE TYPE",
+      "PATIENT NAME · AGE · GENDER",
+      "UHID",
+      "PHONE",
+      "ADMISSION DATE",
+      "ADDRESS",
+      "DISCHARGE DATE",
+    ])
+    expect(patientInfoHtml).toContain("HMS2026000001")
+    expect(patientInfoHtml).not.toContain("DR. ASHA CONSULTANT")
+    expect(patientInfoHtml).not.toContain("RMO")
+    expect(patientInfoHtml).not.toContain("DR. DIPESH PATEKAR")
+    expect(patientInfoHtml).not.toContain("CONSULTANT 2")
+    expect(patientInfoHtml).toContain("30/11/2026, 04:30 PM")
+    expect(patientInfoHtml.match(/class="dsc-meta-row"/g)).toHaveLength(9)
+    expect(patientInfoHtml).not.toContain("dsc-meta-empty-cell")
+    expect(html).toContain("Dr. Dipesh Patekar")
+    expect(html).toContain('<small class="dsc-sig-designation">RMO</small>')
+
+    const renderPatientInfo = (
+      patientOverrides: Record<string, unknown> = {},
+      admissionOverrides: Record<string, unknown> = {},
+      dischargeOverrides: Record<string, unknown> = {},
+      doctorName = dummySession.doctor_name,
+    ) => {
+      const rendered = renderToString(
+        <DischargePreview
+          go={() => {}}
+          patient={{ ...patient, ...patientOverrides } as any}
+          admission={{ ...admission, ...admissionOverrides } as any}
+          dischargeRecord={{ ...dischargeRecord, ...dischargeOverrides } as any}
+          clinicId="clinic-test-1"
+          desktopSession={{ ...dummySession, doctor_name: doctorName }}
+          bannerImage={null}
+          signatureImage={null}
+          isSamplePreview={false}
+          onEditDischarge={() => {}}
+        />,
+      )
+      const start = rendered.indexOf('<section class="dsc-patient-info">')
+      const end = rendered.indexOf("</section>", start) + "</section>".length
+      return { html: rendered, patientInfo: rendered.slice(start, end) }
+    }
+
+    const phoneAndAddressMissing = renderPatientInfo(
+      { phone: "—", address: "N/A" },
+      {},
+      { rmo_name: "—" },
+    )
+    expect(phoneAndAddressMissing.patientInfo).not.toContain("PHONE")
+    expect(phoneAndAddressMissing.patientInfo).not.toContain("ADDRESS")
+
+    const phoneOnly = renderPatientInfo(
+      { address: " N/A " },
+      {},
+      { rmo_name: "—" },
+    )
+    expect(phoneOnly.patientInfo).toContain("PHONE")
+    expect(phoneOnly.patientInfo).not.toContain("ADDRESS")
+
+    const addressOnly = renderPatientInfo(
+      { phone: "   " },
+      {},
+      { rmo_name: "—" },
+    )
+    expect(addressOnly.patientInfo).toContain("ADDRESS")
+    expect(addressOnly.patientInfo).not.toContain("PHONE")
+
+    const consultantWithoutRmo = renderPatientInfo(
+      {},
+      {},
+      { consultant_name: "Dr. Assigned Consultant", rmo_name: "N/A" },
+      "—",
+    )
+    expect(consultantWithoutRmo.patientInfo).not.toContain("CONSULTANT")
+    expect(consultantWithoutRmo.patientInfo).not.toContain("DR. ASSIGNED CONSULTANT")
+    expect(consultantWithoutRmo.html).toContain("Dr. Assigned Consultant")
+    expect(consultantWithoutRmo.patientInfo).not.toContain("RMO")
+
+    const consultantWithRmo = renderPatientInfo(
+      {},
+      {},
+      { consultant_name: "Dr. Assigned Consultant", rmo_name: "Dr. Owner" },
+    )
+    expect(consultantWithRmo.patientInfo).not.toContain("CONSULTANT")
+    expect(consultantWithRmo.patientInfo).not.toContain("RMO")
+    expect(consultantWithRmo.html).toContain("Dr. Owner")
+
+    const missingOptionalFields = renderPatientInfo(
+      {
+        id: "012345678901234567890123",
+        displayId: "—",
+        patientCode: "N/A",
+        name: "—",
+        age: undefined,
+        gender: "-",
+        phone: "N/A",
+        address: "   ",
+      },
+      {
+        admission_number: "—",
+        admission_date: "N/A",
+        uhid: "-",
+        attending_doctor_name: "N/A",
+      },
+      {
+        admission_number: "—",
+        admission_date: "—",
+        discharge_date: "N/A",
+        uhid: "N/A",
+        consultant_name: "—",
+        attending_doctor_name: "N/A",
+        nature_of_discharge: "N/A",
+        condition_at_discharge: "—",
+        rmo_name: "—",
+      },
+      "N/A",
+    )
+    expect(missingOptionalFields.patientInfo).not.toMatch(
+      /IPD NO\.|PATIENT ID|DISCHARGE TYPE|PATIENT NAME|AGE|GENDER|UHID|CONSULTANT|PHONE|ADMISSION DATE|ADDRESS|DISCHARGE DATE|RMO|N\/A|—/,
+    )
+
+    const zeroAge = renderPatientInfo({ age: 0, gender: "-" })
+    expect(zeroAge.patientInfo).toContain("AGE")
+    expect(zeroAge.patientInfo).toContain("0 YRS")
+
+    const sameDoctorHtml = renderToString(
+      <DischargePreview
+        go={() => {}}
+        patient={patient}
+        admission={admission as any}
+        dischargeRecord={{ ...dischargeRecord, rmo_name: "Dr. Asha Consultant" } as any}
+        clinicId="clinic-test-1"
+        desktopSession={dummySession}
+        bannerImage={null}
+        signatureImage={null}
+        isSamplePreview={false}
+        onEditDischarge={() => {}}
+      />,
+    )
+    const sameDoctorInfoStart = sameDoctorHtml.indexOf('<section class="dsc-patient-info">')
+    const sameDoctorInfoEnd = sameDoctorHtml.indexOf("</section>", sameDoctorInfoStart) + "</section>".length
+    const sameDoctorInfoHtml = sameDoctorHtml.slice(sameDoctorInfoStart, sameDoctorInfoEnd)
+    expect(sameDoctorInfoHtml).not.toContain("DR. ASHA CONSULTANT")
+
+    const res = generatePdf(html, "scenario_9_discharge_multipage")
+    if (!res) return
+    expect(res.pages).toBe(3)
+  })
+
+  it("Scenario 10: Optional patient fields stay hidden and the prescription uses the clinic owner", () => {
+    expect(formatAvailablePatientAgeGender(34, "")).toBe("34 yrs")
+    expect(formatAvailablePatientAgeGender(undefined, "Female")).toBe("Female")
+    expect(formatAvailablePatientAgeGender()).toBe("")
+    const minimalPatient = { ...dummyPatient, name: "Mira Rao", age: undefined, gender: "", address: "", phone: "" } as any
+    const ownerSession = { ...dummySession, doctor_name: "Dr. Registered Owner", doctor_email: "" }
+    const html = renderToString(
+      <PrescriptionPreview
+        go={() => {}}
+        patient={{ ...minimalPatient, attendingDoctorName: "Attending Consultant" }}
+        vitals={{} as any}
+        data={{
+          date: "2026-11-09",
+          time: "",
+          chiefComplaint: "",
+          symptomDuration: "",
+          diagnosis: "",
+          medicines: [],
+          followUpDate: "",
+          followUpInstructions: "",
+          attendingDoctorName: "Attending Consultant",
+        }}
+        bannerVisible={true}
+        bannerImage={null}
+        signatureImage={null}
+        showClinicLogo={true}
+        showClinicEmail={true}
+        showAllergyWarning={true}
+        returnPage="consultation"
+        desktopSession={ownerSession}
+      />,
+    )
+    const paper = html.slice(html.indexOf('id="printable-prescription"'), html.indexOf("</article>"))
+    expect(paper).toContain("Dr. Registered Owner")
+    expect(paper).not.toContain("Attending Consultant")
+    expect(paper).not.toContain("ADDRESS")
+    expect(paper).not.toContain("PHONE")
+    expect(paper).not.toContain("—")
+    expect(paper).not.toContain("N/A")
+    const res = generatePdf(html, "scenario_10_prescription_optional_fields")
+    if (!res) return
+    expect(res.pages).toBe(1)
+  })
+
+  it("Scenario 11: Invoice print omits status and notes with minimal patient details", () => {
+    const bill: BillData = {
+      id: "BILL-004",
+      invoiceNumber: "INV-2026-0004",
+      date: "2026-11-09",
+      status: "FINALIZED",
+      paymentStatus: "Paid",
+      discount: 0,
+      taxRatePercent: 0,
+      notes: "Payment status: Paid. Internal note only.",
+      items: [{ id: 1, description: "Consultation", quantity: 1, rate: 800 }],
+    }
+    const minimalPatient = { ...dummyPatient, age: undefined, gender: "", address: "", phone: "" } as any
+    const html = renderToString(
+      <BillPreview
+        bill={bill}
+        patient={minimalPatient}
+        bannerImage={null}
+        signatureImage={null}
+        go={() => {}}
+        layout={{ showBanner: true, showClinicLogo: true, showClinicEmail: true, showSignature: true, showPaymentNote: true, topSpacingMm: 0 }}
+        returnPage="bill-form"
+        desktopSession={dummySession}
+      />,
+    )
+    const paper = html.slice(html.indexOf('id="printable-bill"'), html.indexOf("</article>"))
+    expect(paper).not.toContain("Finalized")
+    expect(paper).not.toContain("Paid")
+    expect(paper).not.toContain("Payment Status")
+    expect(paper).not.toContain("Internal note only")
+    expect(paper).not.toContain("—")
+    const res = generatePdf(html, "scenario_11_bill_optional_fields")
+    if (!res) return
+    expect(res.pages).toBe(1)
+  })
+
+  it("Scenario 12: Patient bio spacing and incharge doctor value typography match metadata", () => {
+    const bioPatient = {
+      ...dummyPatient,
+      name: "Shraddha Sarsekar",
+      age: 21,
+      gender: "Female",
+      attendingDoctorName: "Nilima Kanade With A Longer Name",
+    }
+    const prescriptionHtml = renderToString(
+      <PrescriptionPreview
+        go={() => {}}
+        patient={bioPatient}
+        vitals={baseVitals}
+        data={{
+          date: "2026-11-09",
+          time: "10:00",
+          chiefComplaint: "Review",
+          symptomDuration: "",
+          diagnosis: "",
+          medicines: [],
+          followUpDate: "",
+          followUpInstructions: "",
+          attendingDoctorName: bioPatient.attendingDoctorName,
+          prescriptionNumber: "RX-2026-0001",
+        }}
+        bannerVisible={true}
+        bannerImage={null}
+        signatureImage={null}
+        showClinicLogo={true}
+        showClinicEmail={true}
+        showAllergyWarning={true}
+        returnPage="consultation"
+        desktopSession={dummySession}
+      />,
+    )
+    const prescriptionPaper = prescriptionHtml.slice(
+      prescriptionHtml.indexOf('id="printable-prescription"'),
+      prescriptionHtml.indexOf("</article>"),
+    )
+    expect(
+      prescriptionPaper.replace(/<!-- -->/g, "").replace(/<[^>]*>/g, ""),
+    ).toContain("SHRADDHA SARSEKAR (21 yrs · Female)")
+    expect(prescriptionPaper).toContain(
+      "<small class=\"rx-patient-sub-label\">INCHARGE DR.</small><strong>NILIMA KANADE WITH A LONGER NAME</strong>",
+    )
+    expect(prescriptionPaper).toContain("RX-2026-0001")
+
+    const bill: BillData = {
+      id: "BILL-BIO",
+      invoiceNumber: "INV-2026-BIO",
+      date: "2026-11-09",
+      status: "FINALIZED",
+      paymentStatus: "Unpaid",
+      discount: 0,
+      taxRatePercent: 0,
+      items: [{ id: 1, description: "Consultation", quantity: 1, rate: 800 }],
+    }
+    const billHtml = renderToString(
+      <BillPreview
+        bill={bill}
+        patient={bioPatient}
+        bannerImage={null}
+        signatureImage={null}
+        go={() => {}}
+        layout={{
+          showBanner: true,
+          showClinicLogo: true,
+          showClinicEmail: true,
+          showSignature: true,
+          showPaymentNote: true,
+          topSpacingMm: 0,
+        }}
+        returnPage="bill-form"
+        desktopSession={dummySession}
+      />,
+    )
+    const billPaper = billHtml.slice(
+      billHtml.indexOf('id="printable-bill"'),
+      billHtml.indexOf("</article>"),
+    )
+    expect(billPaper.replace(/<!-- -->/g, "").replace(/<[^>]*>/g, "")).toContain(
+      "SHRADDHA SARSEKAR (21 yrs · Female)",
+    )
+
   })
 })

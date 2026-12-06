@@ -3,10 +3,8 @@ import React from "react"
 import fs from "node:fs"
 import path from "node:path"
 import { renderToString } from "react-dom/server"
-import {
-  PrescriptionPreview,
-  performPrescriptionPrintOnly,
-} from "./components/consultation/PrescriptionPreview"
+import { PrescriptionPreview } from "./components/consultation/PrescriptionPreview"
+import { performPrescriptionPrintOnly } from "./components/consultation/prescriptionPrint"
 import { Consultation } from "./components/consultation/Consultation"
 import * as desktopBridge from "./desktop/desktop-bridge"
 import {

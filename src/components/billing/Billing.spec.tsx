@@ -133,24 +133,24 @@ describe("Billing Components & UX", () => {
   })
 
   describe("Invoice Data Contract & Version Alignment (Issues 21-24 & Release Prep)", () => {
-    it("ensures version 1.0.9 is synchronized across config files", async () => {
+    it("ensures version 1.1.0 is synchronized across config files", async () => {
       const fs = await import("node:fs")
       const path = await import("node:path")
 
       // package.json
       const pkgPath = path.resolve(process.cwd(), "package.json")
       const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"))
-      expect(pkg.version).toBe("1.0.9")
+      expect(pkg.version).toBe("1.1.0")
 
       // src-tauri/Cargo.toml
       const cargoPath = path.resolve(process.cwd(), "src-tauri/Cargo.toml")
       const cargoContent = fs.readFileSync(cargoPath, "utf-8")
-      expect(cargoContent).toMatch(/version\s*=\s*"1\.0\.9"/)
+      expect(cargoContent).toMatch(/version\s*=\s*"1\.1\.0"/)
 
       // src-tauri/tauri.conf.json
       const tauriPath = path.resolve(process.cwd(), "src-tauri/tauri.conf.json")
       const tauriConf = JSON.parse(fs.readFileSync(tauriPath, "utf-8"))
-      expect(tauriConf.version).toBe("1.0.9")
+      expect(tauriConf.version).toBe("1.1.0")
     })
 
     it("ensures onFinalized in App.tsx updates return page without duplicate navigation", () => {
@@ -401,13 +401,13 @@ describe("Billing Components & UX", () => {
         />,
       ).replace(/<!-- -->/g, "")
 
-      expect(html).toContain("ACCOMMODATION CHARGES")
+      expect(html).toContain("Accommodation Charges")
       expect(html).not.toContain("ACCOMMODATION CHARGES SUBTOTAL")
-      expect(html).toContain("PROFESSIONAL CHARGES")
+      expect(html).toContain("Professional Charges")
       expect(html).not.toContain("PROFESSIONAL CHARGES SUBTOTAL")
-      expect(html).toContain("MEDICAL CHARGES")
+      expect(html).toContain("Medical Charges")
       expect(html).not.toContain("MEDICAL CHARGES SUBTOTAL")
-      expect(html).not.toContain("ALL OTHER CHARGES")
+      expect(html).not.toContain("All Other Charges")
       expect(html).toContain("SUBTOTAL")
       expect(html).toContain("TOTAL AMOUNT")
       expect(html).not.toContain("bill-remarks")

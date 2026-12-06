@@ -15,7 +15,6 @@ import {
 import {
   formatDateDDMMYYYY,
   formatMedicineDose,
-  formatPatientAgeGender,
   formatPrescriptionDateWithTime,
   getPublicPatientId,
   type Page,
@@ -27,7 +26,10 @@ import {
 } from "../../types"
 import { cn } from "../../utils/cn"
 import { getGenuineAllergies } from "../../utils/allergy"
-import { formatDocumentPatientText } from "../../utils/documentFormat"
+import {
+  formatAvailablePatientAgeGender,
+  formatDocumentPatientText,
+} from "../../utils/documentFormat"
 import { Button, IconButton, Modal, SavedBookmarkIcon } from "../common"
 import { AppHeader } from "../layout"
 import {
@@ -41,17 +43,9 @@ import {
 import { PrescriptionEditModal } from "./PrescriptionEditModal"
 import { PrescriptionLetterhead } from "./PrescriptionLetterhead"
 import { PrescriptionMedicinesTable } from "./PrescriptionMedicinesTable"
+import { performPrescriptionPrintOnly } from "./prescriptionPrint"
 
 export const BookmarkSuccessIcon = SavedBookmarkIcon
-
-export function performPrescriptionPrintOnly(e?: {
-  preventDefault?: () => void
-}) {
-  e?.preventDefault?.()
-  if (typeof window !== "undefined") {
-    window.print()
-  }
-}
 
 export interface PrescriptionPreviewProps {
   go: (page: Page) => void
@@ -375,99 +369,99 @@ export function PrescriptionPreview({
             clinicProfile={clinicProfile}
             doctorProfile={doctorProfile}
             desktopSession={desktopSession}
-            doctorNameOverride={
-              data.attendingDoctorName?.trim() || patient.attendingDoctorName
-            }
-            doctorQualificationOverride={
-              data.attendingDoctorQualification?.trim() ||
-              patient.attendingDoctorQualification
-            }
-            doctorRegistrationOverride={
-              data.attendingDoctorRegistration?.trim() ||
-              patient.attendingDoctorRegistration
-            }
           />
 
-          <div className="doc-title-bar">
-            <h2>PRESCRIPTION</h2>
-          </div>
-
-          {/* Structured Two-Column Patient & Document Metadata */}
-          <section className="rx-patient doc-meta-grid">
-            <div className="doc-meta-col">
-              <div className="doc-meta-row">
-                <span>PATIENT NAME</span>
-                <span className="doc-meta-colon">:</span>
-                <strong className="rx-patient-info-val">
-                  <span className="rx-patient-name rx-patient-name-val">
-                    {formatDocumentPatientText(patient.name) || "—"}
-                  </span>
-                </strong>
-              </div>
-              <div className="doc-meta-row">
-                <span>AGE / SEX</span>
-                <span className="doc-meta-colon">:</span>
-                <strong className="rx-patient-demographics rx-patient-age-gender">
-                  {formatDocumentPatientText(
-                    formatPatientAgeGender(
+          {/* Patient and prescription metadata matching the reference layout. */}
+          <section className="rx-patient">
+            <div>
+              <span>
+                {formatAvailablePatientAgeGender(
+                  patient.age,
+                  patient.gender,
+                  "yrs",
+                  patient.ageMonths,
+                )
+                  ? "PATIENT NAME · AGE · GENDER"
+                  : "PATIENT NAME"}
+              </span>
+              <strong className="rx-patient-info-val">
+                <span className="rx-patient-name rx-patient-name-val">
+                  {formatDocumentPatientText(patient.name)}
+                </span>
+                {formatAvailablePatientAgeGender(
+                  patient.age,
+                  patient.gender,
+                  "yrs",
+                  patient.ageMonths,
+                ) && (
+                  <span className="rx-patient-demographics rx-patient-age-gender">
+                    {" "}
+                    (
+                    {formatAvailablePatientAgeGender(
                       patient.age,
                       patient.gender,
                       "yrs",
                       patient.ageMonths,
-                    ),
-                  ) || "—"}
-                </strong>
-              </div>
-              <div className="doc-meta-row">
-                <span>ADDRESS</span>
-                <span className="doc-meta-colon">:</span>
-                <strong>
-                  {formatDocumentPatientText(patient.address) || "—"}
-                </strong>
-              </div>
-              <div className="doc-meta-row">
-                <span>PHONE</span>
-                <span className="doc-meta-colon">:</span>
-                <strong>{patient.phone?.trim() || "—"}</strong>
-              </div>
+                    )}
+                    )
+                  </span>
+                )}
+              </strong>
+              {formatDocumentPatientText(patient.address) && (
+                <>
+                  <small className="rx-patient-sub-label">ADDRESS</small>
+                  <small>{formatDocumentPatientText(patient.address)}</small>
+                </>
+              )}
             </div>
-            <div className="doc-meta-col">
-              <div className="doc-meta-row">
-                <span>PATIENT ID</span>
-                <span className="doc-meta-colon">:</span>
-                <strong>{getPublicPatientId(patient)}</strong>
-              </div>
-              <div className="doc-meta-row">
-                <span>RX NO.</span>
-                <span className="doc-meta-colon">:</span>
-                <strong>
-                  {prescriptionRecord
-                    ? prescriptionRecord.revision_number > 1
-                      ? `${prescriptionRecord.prescription_number} (Rev ${prescriptionRecord.revision_number})`
-                      : prescriptionRecord.prescription_number
-                    : data.prescriptionNumber || "RX-PREVIEW"}
-                </strong>
-              </div>
-              <div className="doc-meta-row">
-                <span>DATE</span>
-                <span className="doc-meta-colon">:</span>
-                <strong>
-                  {formatPrescriptionDateWithTime(data.date, data.time)}
-                </strong>
-              </div>
-              <div className="doc-meta-row">
-                <span>INCHARGE DR.</span>
-                <span className="doc-meta-colon">:</span>
-                <strong>
-                  {formatDocumentPatientText(
-                    data.attendingDoctorName?.trim() ||
-                      patient.attendingDoctorName?.trim() ||
-                      doctorProfile?.full_name ||
-                      desktopSession?.doctor_name ||
-                      "Doctor",
-                  )}
-                </strong>
-              </div>
+            <div>
+              {getPublicPatientId(patient) && (
+                <>
+                  <span>PATIENT ID</span>
+                  <strong>{getPublicPatientId(patient)}</strong>
+                </>
+              )}
+              {patient.phone?.trim() && (
+                <>
+                  <small className="rx-patient-sub-label">PHONE</small>
+                  <small>{patient.phone.trim()}</small>
+                </>
+              )}
+            </div>
+            <div>
+              <span>RX NO.</span>
+              <strong>
+                {prescriptionRecord
+                  ? prescriptionRecord.revision_number > 1
+                    ? `${prescriptionRecord.prescription_number} (Rev ${prescriptionRecord.revision_number})`
+                    : prescriptionRecord.prescription_number
+                  : data.prescriptionNumber || "RX-PREVIEW"}
+              </strong>
+            </div>
+            <div>
+              {(data.date || data.time) && (
+                <>
+                  <span>DATE</span>
+                  <strong>
+                    {formatPrescriptionDateWithTime(
+                      data.date,
+                      data.time,
+                    ).replace(/^—$/, "")}
+                  </strong>
+                </>
+              )}
+              {(data.attendingDoctorName?.trim() ||
+                patient.attendingDoctorName?.trim()) && (
+                <>
+                  <small className="rx-patient-sub-label">INCHARGE DR.</small>
+                  <strong>
+                    {formatDocumentPatientText(
+                      data.attendingDoctorName?.trim() ||
+                        patient.attendingDoctorName?.trim(),
+                    )}
+                  </strong>
+                </>
+              )}
             </div>
           </section>
 
@@ -476,43 +470,54 @@ export function PrescriptionPreview({
             (vitals.systolic && vitals.diastolic) ||
               vitals.heartRate ||
               vitals.spo2 ||
+              vitals.bsl ||
               vitals.temperature ||
               vitals.height ||
               vitals.weight,
           ) && (
             <section className="rx-vitals">
-              <div>
-                <span>BLOOD PRESSURE</span>
-                <strong>
-                  {vitals.systolic && vitals.diastolic
-                    ? `${vitals.systolic}/${vitals.diastolic} mmHg`
-                    : "—"}
-                </strong>
-              </div>
-              <div>
-                <span>HEART RATE</span>
-                <strong>
-                  {vitals.heartRate ? `${vitals.heartRate} bpm` : "—"}
-                </strong>
-              </div>
-              <div>
-                <span>SPO₂</span>
-                <strong>{vitals.spo2 ? `${vitals.spo2}%` : "—"}</strong>
-              </div>
-              <div>
-                <span>TEMPERATURE</span>
-                <strong>
-                  {vitals.temperature ? `${vitals.temperature} °F` : "—"}
-                </strong>
-              </div>
-              <div>
-                <span>HEIGHT</span>
-                <strong>{vitals.height ? `${vitals.height} cm` : "—"}</strong>
-              </div>
-              <div>
-                <span>WEIGHT</span>
-                <strong>{vitals.weight ? `${vitals.weight} kg` : "—"}</strong>
-              </div>
+              {vitals.systolic && vitals.diastolic && (
+                <div>
+                  <span>BP</span>
+                  <strong>{`${vitals.systolic}/${vitals.diastolic} mmHg`}</strong>
+                </div>
+              )}
+              {vitals.heartRate && (
+                <div>
+                  <span>HEART RATE</span>
+                  <strong>{`${vitals.heartRate} bpm`}</strong>
+                </div>
+              )}
+              {vitals.spo2 && (
+                <div>
+                  <span className="rx-vital-spo2-label">SpO₂</span>
+                  <strong>{`${vitals.spo2}%`}</strong>
+                </div>
+              )}
+              {vitals.bsl && (
+                <div>
+                  <span>BSL</span>
+                  <strong>{`${vitals.bsl} mg/dL`}</strong>
+                </div>
+              )}
+              {vitals.temperature && (
+                <div>
+                  <span>TEMPERATURE</span>
+                  <strong>{`${vitals.temperature} °F`}</strong>
+                </div>
+              )}
+              {vitals.height && (
+                <div>
+                  <span>HEIGHT</span>
+                  <strong>{`${vitals.height} cm`}</strong>
+                </div>
+              )}
+              {vitals.weight && (
+                <div>
+                  <span>WEIGHT</span>
+                  <strong>{`${vitals.weight} kg`}</strong>
+                </div>
+              )}
             </section>
           )}
 
@@ -569,6 +574,8 @@ export function PrescriptionPreview({
             medicines={data.medicines}
             showRxSymbol={true}
             itemsError={itemsError}
+            showSerialNumber={false}
+            showRoute={false}
           />
 
           {/* Footer: Allergy & Follow-up (left) | Doctor's signature & Page (right) */}
@@ -601,14 +608,22 @@ export function PrescriptionPreview({
               {(data.followUpDate || data.followUpInstructions) && (
                 <div className="rx-follow-up">
                   <strong className="rx-follow-up-label">follow up : </strong>
-                  <span className="rx-follow-up-val">
-                    {formatDateDDMMYYYY(data.followUpDate) || "N/A"}
-                  </span>
-                  <span className="rx-follow-up-sep"> · </span>
-                  <strong className="rx-adv-label">adv : </strong>
-                  <span className="rx-adv-val">
-                    {data.followUpInstructions || "N/A"}
-                  </span>
+                  {data.followUpDate && (
+                    <span className="rx-follow-up-val">
+                      {formatDateDDMMYYYY(data.followUpDate)}
+                    </span>
+                  )}
+                  {data.followUpDate && data.followUpInstructions && (
+                    <span className="rx-follow-up-sep"> · </span>
+                  )}
+                  {data.followUpInstructions && (
+                    <>
+                      <strong className="rx-adv-label">adv : </strong>
+                      <span className="rx-adv-val">
+                        {data.followUpInstructions}
+                      </span>
+                    </>
+                  )}
                 </div>
               )}
             </div>

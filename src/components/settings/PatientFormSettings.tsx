@@ -11,8 +11,8 @@ const FIELDS: {
   label: string
 }[] = [
   { key: "showDob", label: "Date of Birth" },
-  { key: "showPhone", label: "Mobile Number" },
-  { key: "showAlternatePhone", label: "Alternate Mobile Number" },
+  { key: "showPhone", label: "Phone" },
+  { key: "showAlternatePhone", label: "Alternate Phone" },
   { key: "showAddress", label: "Address" },
 ]
 

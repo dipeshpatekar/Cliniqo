@@ -26,6 +26,7 @@ import type {
 } from "../../types"
 import {
   emptyMedicine,
+  createEmptyConsultationData,
   normalizeMedicineList,
   getDoseConfig,
   topicalFormulations,
@@ -57,6 +58,7 @@ import {
 } from "../../routing/prescriptionRouting"
 import {
   Button,
+  ConfirmDialog,
   IconButton,
   Field,
   TextInput,
@@ -121,6 +123,39 @@ export interface ConsultationProps {
   onAddCustomChiefComplaint?: (complaint: string) => void
   customDiagnoses?: string[]
   onAddCustomDiagnosis?: (diagnosis: string) => void
+  initialShowDiscardConfirm?: boolean
+}
+
+function computeConsultationSnapshot(
+  d: ConsultationData,
+  v: Vitals,
+  allergiesStr: string,
+  conditionsStr: string,
+): string {
+  return JSON.stringify({
+    chiefComplaint: d.chiefComplaint || "",
+    symptomDuration: d.symptomDuration || "",
+    diagnosis: d.diagnosis || "",
+    followUpDate: d.followUpDate || "",
+    followUpInstructions: d.followUpInstructions || "",
+    date: d.date || "",
+    time: d.time || "",
+    attendingDoctorName: d.attendingDoctorName || "",
+    attendingDoctorId: d.attendingDoctorId || "",
+    medicines: d.medicines || [],
+    allergies: allergiesStr.trim(),
+    conditions: conditionsStr.trim(),
+    vitals: {
+      systolic: v.systolic || "",
+      diastolic: v.diastolic || "",
+      heartRate: v.heartRate || "",
+      spo2: v.spo2 || "",
+      bsl: v.bsl || "",
+      temperature: v.temperature || "",
+      height: v.height || "",
+      weight: v.weight || "",
+    },
+  })
 }
 
 export function Consultation({
@@ -142,12 +177,21 @@ export function Consultation({
   onAddCustomChiefComplaint,
   customDiagnoses,
   onAddCustomDiagnosis,
+  initialShowDiscardConfirm = false,
 }: ConsultationProps) {
   const [saved, setSaved] = useState(false)
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false)
   const [isFinalizing, setIsFinalizing] = useState(false)
   const isFinalizingRef = useRef(false)
+  const [isSavingAndLeaving, setIsSavingAndLeaving] = useState(false)
+  const isSaveAndLeaveInFlightRef = useRef(false)
   const [finalizeError, setFinalizeError] = useState<string | null>(null)
+  const [showDiscardConfirm, setShowDiscardConfirm] = useState(
+    initialShowDiscardConfirm,
+  )
+  const showDiscardConfirmRef = useRef(initialShowDiscardConfirm)
+  const pendingTargetPageRef = useRef<Page | null>(null)
+  const allowNextNavigationRef = useRef(false)
   const [localFormulary, setLocalFormulary] =
     useState<LocalFormularyItemRecord[]>([])
   const [catalogueSuggestions, setCatalogueSuggestions] =
@@ -225,6 +269,21 @@ export function Consultation({
   const [conditionsInput, setConditionsInput] = useState(
     initialConditions.join(", "),
   )
+  const userModifiedRef = useRef(false)
+  const currentSnapshot = computeConsultationSnapshot(
+    data,
+    vitals,
+    allergiesInput,
+    conditionsInput,
+  )
+  const baselineSnapshotRef = useRef<string>(currentSnapshot)
+  const hasUnsavedChangesRef = useRef(false)
+
+  const markConsultationDirty = () => {
+    if (isFinalizingRef.current || finalizedSessionRef.current !== null) return
+    userModifiedRef.current = true
+    hasUnsavedChangesRef.current = true
+  }
 
   const allergyAnalysis = useMemo(
     () => analyzeAllergies(allergiesInput),
@@ -355,14 +414,14 @@ export function Consultation({
         .then((history) => {
           if (history.length > 0) {
             setConditionsInput(history.join(", "))
-            updateData({ conditions: history })
+            onDataChange({ ...data, conditions: history })
             onUpdatePatientMedicalInfo?.(
               data.allergies ?? [],
               history,
             )
           } else if (patient.conditions && patient.conditions.length > 0) {
             setConditionsInput(patient.conditions.join(", "))
-            updateData({ conditions: patient.conditions })
+            onDataChange({ ...data, conditions: patient.conditions })
           }
         })
         .catch(() => {})
@@ -374,11 +433,13 @@ export function Consultation({
     return () => clearTimeout(timer)
   }, [patient.id, draftStorageKey])
 
-  // Debounced auto-save (700 ms) with retry and sequence protection
-  const executeAutoSave = async () => {
-    if (isFinalizingRef.current || finalizedSessionRef.current !== null) return
+  // Draft save with retry, sequence protection, and deterministic boolean confirmation
+  const executeAutoSave = async (): Promise<boolean> => {
+    if (isFinalizingRef.current || finalizedSessionRef.current !== null) {
+      return false
+    }
     const targetPatientId = patient.id
-    if (!targetPatientId || targetPatientId === "PT-INIT") return
+    if (!targetPatientId || targetPatientId === "PT-INIT") return false
     const targetClinicId = desktopSession?.clinic_id
     const targetDraftKey = draftStorageKey
     const targetConsultationId = draftConsultationIdRef.current
@@ -386,13 +447,14 @@ export function Consultation({
     setAutoSaveStatus("saving")
 
     // 1. Always persist to localStorage first so input is immediately safe offline
+    let localSaved = false
     try {
       if (
         patientIdRef.current !== targetPatientId ||
         isFinalizingRef.current ||
         finalizedSessionRef.current !== null
       ) {
-        return
+        return false
       }
       const draftPayload = {
         patientId: targetPatientId,
@@ -403,6 +465,7 @@ export function Consultation({
         savedAt: new Date().toISOString(),
       }
       window.localStorage.setItem(targetDraftKey, JSON.stringify(draftPayload))
+      localSaved = true
     } catch (lsErr) {
       console.warn("[Cliniqo] Failed to write consultation draft to localStorage:", lsErr)
     }
@@ -414,7 +477,7 @@ export function Consultation({
         isFinalizingRef.current ||
         finalizedSessionRef.current !== null
       ) {
-        return
+        return false
       }
       const consultDatePart = data.date || new Date().toISOString().slice(0, 10)
       const consultTimePart = data.time || "00:00"
@@ -458,7 +521,7 @@ export function Consultation({
             isFinalizingRef.current ||
             finalizedSessionRef.current !== null
           ) {
-            return
+            return false
           }
 
           if (desktopSession?.expires_at) {
@@ -476,7 +539,7 @@ export function Consultation({
             isFinalizingRef.current ||
             finalizedSessionRef.current !== null
           ) {
-            return
+            return false
           }
 
           const savedId = await saveLocalConsultationDraft({
@@ -495,7 +558,7 @@ export function Consultation({
             isFinalizingRef.current ||
             finalizedSessionRef.current !== null
           ) {
-            return
+            return false
           }
 
           if (savedId && savedId !== targetConsultationId) {
@@ -527,42 +590,41 @@ export function Consultation({
         isFinalizingRef.current ||
         finalizedSessionRef.current !== null
       ) {
-        return
+        return false
       }
 
       if (saveSuccess) {
         setAutoSaveStatus("saved")
-      } else {
-        console.warn("[Cliniqo] Auto-save draft failed after retries:", lastSaveErr)
-        setAutoSaveStatus("error")
+        return true
       }
-    } else {
-      if (currentSeq === saveSeqRef.current) {
-        setAutoSaveStatus("saved")
-      }
+      console.warn("[Cliniqo] Auto-save draft failed after retries:", lastSaveErr)
+      setAutoSaveStatus("error")
+      return false
     }
+
+    if (localSaved && currentSeq === saveSeqRef.current) {
+      setAutoSaveStatus("saved")
+      return true
+    }
+    if (!localSaved) {
+      setAutoSaveStatus("error")
+    }
+    return localSaved
   }
 
   useEffect(() => {
     if (
-      !isInitialDraftLoadedRef.current ||
+      !userModifiedRef.current ||
       isFinalizingRef.current ||
       finalizedSessionRef.current !== null
     ) {
+      baselineSnapshotRef.current = currentSnapshot
+      hasUnsavedChangesRef.current = false
       return
     }
-    if (autoSaveTimerRef.current) {
-      clearTimeout(autoSaveTimerRef.current)
-    }
-    autoSaveTimerRef.current = setTimeout(() => {
-      executeAutoSave()
-    }, 700)
-    return () => {
-      if (autoSaveTimerRef.current) {
-        clearTimeout(autoSaveTimerRef.current)
-      }
-    }
-  }, [data, vitals])
+    hasUnsavedChangesRef.current =
+      currentSnapshot !== baselineSnapshotRef.current
+  }, [currentSnapshot])
 
   const handleBlurCapture = () => {
     if (
@@ -575,55 +637,54 @@ export function Consultation({
     if (autoSaveTimerRef.current) {
       clearTimeout(autoSaveTimerRef.current)
     }
-    executeAutoSave()
   }
 
   useEffect(() => {
     if (!registerNavigationInterceptor) return
     const unregister = registerNavigationInterceptor(async (nextPage) => {
       if (
+        allowNextNavigationRef.current ||
         isFinalizingRef.current ||
         finalizedSessionRef.current !== null ||
         nextPage === "preview"
       ) {
-        return
+        return true
+      }
+      if (!hasUnsavedChangesRef.current) {
+        return true
+      }
+      if (showDiscardConfirmRef.current) {
+        pendingTargetPageRef.current = nextPage
+        return false
       }
       if (autoSaveTimerRef.current) {
         clearTimeout(autoSaveTimerRef.current)
       }
-      await executeAutoSave()
+      pendingTargetPageRef.current = nextPage
+      showDiscardConfirmRef.current = true
+      setShowDiscardConfirm(true)
+      return false
     })
     return unregister
-  }, [
-    registerNavigationInterceptor,
-    data,
-    vitals,
-    patient.id,
-    desktopSession?.clinic_id,
-  ])
+  }, [registerNavigationInterceptor])
 
   useEffect(() => {
-    const handleVisibilityChange = () => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
       if (
-        document.visibilityState === "hidden" &&
         !isFinalizingRef.current &&
-        finalizedSessionRef.current === null
+        finalizedSessionRef.current === null &&
+        hasUnsavedChangesRef.current &&
+        !allowNextNavigationRef.current
       ) {
-        executeAutoSave()
+        e.preventDefault()
+        e.returnValue = ""
       }
     }
-    const handleBeforeUnload = () => {
-      if (!isFinalizingRef.current && finalizedSessionRef.current === null) {
-        executeAutoSave()
-      }
-    }
-    document.addEventListener("visibilitychange", handleVisibilityChange)
     window.addEventListener("beforeunload", handleBeforeUnload)
     return () => {
-      document.removeEventListener("visibilitychange", handleVisibilityChange)
       window.removeEventListener("beforeunload", handleBeforeUnload)
     }
-  }, [data, vitals, patient.id, desktopSession?.clinic_id])
+  }, [])
 
   const patientIdRef = useRef(patient.id)
   useEffect(() => {
@@ -956,8 +1017,10 @@ export function Consultation({
     return list
   }, [effectiveLibrary?.MedicineDefinitions, localFormulary])
 
-  const updateData = (updates: Partial<ConsultationData>) =>
+  const updateData = (updates: Partial<ConsultationData>) => {
+    markConsultationDirty()
     onDataChange({ ...data, ...updates })
+  }
 
   useEffect(() => {
     if (!data.followUpDate) {
@@ -1349,6 +1412,10 @@ export function Consultation({
           savedRxRecord,
           savedConsultationRecord,
         )
+        userModifiedRef.current = false
+        baselineSnapshotRef.current = currentSnapshot
+        hasUnsavedChangesRef.current = false
+        allowNextNavigationRef.current = true
         go("preview")
       } else {
         // Auto-save valid custom chief complaints to dropdown suggestions in web/preview
@@ -1492,6 +1559,10 @@ export function Consultation({
           mockRxRecord,
           mockConsultationRecord,
         )
+        userModifiedRef.current = false
+        baselineSnapshotRef.current = currentSnapshot
+        hasUnsavedChangesRef.current = false
+        allowNextNavigationRef.current = true
         go("preview")
       }
     } catch (err: unknown) {
@@ -1510,11 +1581,74 @@ export function Consultation({
     }
   }
 
-  const handleSaveDraft = async () => {
+  const handleSaveDraft = async (): Promise<boolean> => {
     setHasAttemptedSubmit(true)
-    await executeAutoSave()
+    const savedOk = await executeAutoSave()
+    if (!savedOk) {
+      return false
+    }
+    userModifiedRef.current = false
+    baselineSnapshotRef.current = computeConsultationSnapshot(
+      data,
+      vitals,
+      allergiesInput,
+      conditionsInput,
+    )
+    hasUnsavedChangesRef.current = false
     setSaved(true)
     window.setTimeout(() => setSaved(false), 1800)
+    return true
+  }
+
+  const handleSaveAndLeave = async () => {
+    if (
+      isSaveAndLeaveInFlightRef.current ||
+      isFinalizingRef.current ||
+      isFinalizing
+    ) {
+      return
+    }
+    isSaveAndLeaveInFlightRef.current = true
+    setIsSavingAndLeaving(true)
+    setFinalizeError(null)
+    const targetPage = pendingTargetPageRef.current || "patient-profile"
+
+    try {
+      setHasAttemptedSubmit(true)
+      const nonBlankMedicines = data.medicines.filter((m) => !isMedicineEmpty(m))
+      const invalidMedicine = nonBlankMedicines
+        .map((m, idx) => ({
+          name: m.name && m.name.trim() ? m.name.trim() : `Medicine #${idx + 1}`,
+          result: validateMedicineFormulation(m),
+        }))
+        .find((entry) => !entry.result.valid)
+
+      if (invalidMedicine) {
+        setFinalizeError(
+          `Cannot save and leave: ${invalidMedicine.name} — ${invalidMedicine.result.error || "Incomplete medication details"}`,
+        )
+        showDiscardConfirmRef.current = false
+        pendingTargetPageRef.current = null
+        setShowDiscardConfirm(false)
+        return
+      }
+
+      const savedOk = await handleSaveDraft()
+      showDiscardConfirmRef.current = false
+      pendingTargetPageRef.current = null
+      setShowDiscardConfirm(false)
+      if (!savedOk) {
+        setFinalizeError(
+          "Failed to save consultation draft. Please retry or discard changes.",
+        )
+        return
+      }
+      allowNextNavigationRef.current = true
+      go(targetPage)
+    } finally {
+      isSaveAndLeaveInFlightRef.current = false
+      setIsSavingAndLeaving(false)
+    }
   }
 
   const handleTriggerFinalize = async () => {
@@ -1738,7 +1872,12 @@ export function Consultation({
         </Button>
       </AppHeader>
 
-      <div className="consultation-shell" onBlurCapture={handleBlurCapture}>
+      <div
+        className="consultation-shell"
+        onInputCapture={markConsultationDirty}
+        onChangeCapture={markConsultationDirty}
+        onBlurCapture={handleBlurCapture}
+      >
         {finalizeError && (
           <div
             role="alert"
@@ -1822,7 +1961,7 @@ export function Consultation({
 
           <section className="form-section">
             <div className="form-grid two">
-              <Field label="Attending Doctor">
+              <Field label="Incharge Dr.">
                 <AttendingDoctorSelect
                   name="consultationAttendingDoctor"
                   value={
@@ -1852,7 +1991,7 @@ export function Consultation({
                         doc.registrationNumber || undefined,
                     })
                   }
-                  placeholder="Assigned attending doctor"
+                  placeholder="Assigned Incharge Dr."
                 />
               </Field>
             </div>
@@ -2492,6 +2631,40 @@ export function Consultation({
           </FormSection>
         </main>
       </div>
+
+      <ConfirmDialog
+        isOpen={showDiscardConfirm}
+        title="Unsaved Changes"
+        description="You have unsaved changes. Are you sure you want to leave this page? Any information not saved will be lost."
+        cancelText="Stay on Page"
+        secondaryActionText="Save & Leave"
+        secondaryActionLoading={isSavingAndLeaving}
+        onSecondaryAction={handleSaveAndLeave}
+        confirmText="Discard & Leave"
+        isDangerous
+        onConfirm={() => {
+          const targetPage = pendingTargetPageRef.current || "patient-profile"
+          showDiscardConfirmRef.current = false
+          pendingTargetPageRef.current = null
+          setShowDiscardConfirm(false)
+          userModifiedRef.current = false
+          hasUnsavedChangesRef.current = false
+          allowNextNavigationRef.current = true
+          if (autoSaveTimerRef.current) {
+            clearTimeout(autoSaveTimerRef.current)
+          }
+          try {
+            window.localStorage.removeItem(draftStorageKey)
+          } catch {}
+          onDataChange(createEmptyConsultationData())
+          go(targetPage)
+        }}
+        onCancel={() => {
+          showDiscardConfirmRef.current = false
+          pendingTargetPageRef.current = null
+          setShowDiscardConfirm(false)
+        }}
+      />
     </>
   )
 }

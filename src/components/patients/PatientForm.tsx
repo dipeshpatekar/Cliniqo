@@ -57,6 +57,7 @@ export function PatientForm({
   desktopSession,
   registerNavigationInterceptor,
   initialCareType = "OPD",
+  initialShowDiscardConfirm = false,
 }: {
   go: (page: Page) => void
   onSave: (
@@ -76,10 +77,18 @@ export function PatientForm({
     interceptor: ((next: Page) => Promise<boolean | void> | boolean | void) | null,
   ) => () => void
   initialCareType?: PatientCareType
+  initialShowDiscardConfirm?: boolean
 }) {
   const [submitted, setSubmitted] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
-  const [showDiscardConfirm, setShowDiscardConfirm] = useState(false)
+  const [isSavingAndLeaving, setIsSavingAndLeaving] = useState(false)
+  const [showDiscardConfirm, setShowDiscardConfirm] = useState(
+    initialShowDiscardConfirm,
+  )
+  const showDiscardConfirmRef = useRef(initialShowDiscardConfirm)
+  const pendingTargetPageRef = useRef<Page | null>(null)
+  const allowNextNavigationRef = useRef(false)
+  const isSaveAndLeaveInFlightRef = useRef(false)
   const [saveError, setSaveError] = useState<PatientSaveDiagnostic | null>(null)
   const [careType, setCareType] = useState<PatientCareType>(initialCareType)
   const careTypeRef = useRef<PatientCareType>(initialCareType)
@@ -123,6 +132,15 @@ export function PatientForm({
   const [name, setName] = useState(patient?.name || "")
   const [phone, setPhone] = useState(patient?.phone || "")
   const [dirty, setDirty] = useState(false)
+  const dirtyRef = useRef(false)
+  const markDirty = () => {
+    dirtyRef.current = true
+    setDirty(true)
+  }
+  const clearDirty = () => {
+    dirtyRef.current = false
+    setDirty(false)
+  }
   const [autoSaveStatus, setAutoSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle")
   const [remoteDuplicatePatient, setRemoteDuplicatePatient] = useState<Patient | undefined>(undefined)
   const duplicateLookupSeqRef = useRef(0)
@@ -221,8 +239,11 @@ export function PatientForm({
     return () => clearTimeout(timer)
   }, [patient, draftPatientKey, patients])
 
+  // Never auto-create or persist patient records to the database on blur or navigation.
+  // Only store optional crash-recovery draft locally in localStorage while on the form,
+  // and clear it cleanly on explicit Leave Page or successful submission.
   const executePatientAutoSave = async () => {
-    if (isSavingRef.current) return
+    if (isSavingRef.current || !dirtyRef.current) return
     const form = formRef.current
     if (!form) return
 
@@ -243,7 +264,10 @@ export function PatientForm({
         ? Math.min(11, Math.max(0, parseInt(String(data.get("ageMonths")), 10) || 0))
         : (patient?.ageMonths ?? 0)
 
-    // Also persist draft to localStorage for temporary crash recovery
+    if (!currentName && !currentPhone && !currentAddress) {
+      return
+    }
+
     try {
       const payload = {
         name: currentName,
@@ -259,95 +283,10 @@ export function PatientForm({
       }
       window.localStorage.setItem(draftPatientKey, JSON.stringify(payload))
     } catch { }
-
-    // For unconfirmed IPD registrations, keep crash-recovery draft local without creating a premature OPD record
-    if (!patient && careTypeRef.current === "IPD") {
-      return
-    }
-
-    // Only persist if at least some patient info is entered
-    if (!currentName && !currentPhone && !currentAddress) {
-      return
-    }
-
-    setAutoSaveStatus("saving")
-    try {
-      const normPhone = currentPhone.replace(/\D/g, "").slice(-10)
-      const matchingExistingPatient =
-        normPhone.length === 10
-          ? patients.find(
-            (record) =>
-              record.id !== patient?.id &&
-              (record.phone || "").replace(/\D/g, "").slice(-10) === normPhone,
-          )
-          : undefined
-
-      if (matchingExistingPatient && !createdPatientIdRef.current && !patient) {
-        createdPatientIdRef.current = matchingExistingPatient.id
-      }
-
-      const targetId =
-        patient?.id ||
-        createdPatientIdRef.current ||
-        matchingExistingPatient?.id ||
-        nextPatientId
-
-      const candidatePatient: Patient = {
-        id: targetId,
-        name: currentName || "Unnamed Patient",
-        initials:
-          (currentName || "UP")
-            .split(/\s+/)
-            .slice(0, 2)
-            .map((part) => part[0])
-            .join("")
-            .toUpperCase() || "PT",
-        age: currentAge,
-        ageMonths: currentAgeMonths,
-        gender: currentGender || "Other",
-        phone: currentPhone,
-        lastVisit:
-          patient?.lastVisit && patient.lastVisit !== "No visits yet"
-            ? patient.lastVisit
-            : currentRegisteredAt || new Date().toISOString(),
-        allergies: patient?.allergies || [],
-        conditions: patient?.conditions || [],
-        dateOfBirth: currentDateOfBirth,
-        alternatePhone: currentAlternatePhone,
-        address: currentAddress,
-        registeredAt:
-          currentRegisteredAt ||
-          patient?.registeredAt ||
-          new Date().toISOString(),
-      }
-
-      const result = await onSave(
-        candidatePatient,
-        false,
-        clientMutationIdRef.current,
-        false,
-      )
-
-      if (result && typeof result === "object" && "id" in result) {
-        createdPatientIdRef.current = (result as Patient).id
-      } else {
-        createdPatientIdRef.current = targetId
-      }
-      setAutoSaveStatus("saved")
-      setDirty(false)
-
-      // Once the patient is safely registered in SQLite / patientRecords, clear unpersisted form draft
-      try {
-        window.localStorage.removeItem(draftPatientKey)
-      } catch { }
-    } catch (err) {
-      console.warn("[Cliniqo] Patient auto-save failed:", err)
-      setAutoSaveStatus("error")
-    }
   }
 
   const triggerDebouncedAutoSave = () => {
-    setDirty(true)
+    markDirty()
     if (!isInitialDraftLoadedRef.current) return
     if (autoSaveTimerRef.current) {
       clearTimeout(autoSaveTimerRef.current)
@@ -362,7 +301,6 @@ export function PatientForm({
     if (autoSaveTimerRef.current) {
       clearTimeout(autoSaveTimerRef.current)
     }
-    executePatientAutoSave()
   }
 
   useEffect(() => {
@@ -433,52 +371,56 @@ export function PatientForm({
 
   const duplicatePatient = localDuplicatePatient || remoteDuplicatePatient
 
-  const executePatientAutoSaveRef = useRef(executePatientAutoSave)
-  executePatientAutoSaveRef.current = executePatientAutoSave
-
   useEffect(() => {
     if (!registerNavigationInterceptor) return
-    const unregister = registerNavigationInterceptor(async () => {
-      if (autoSaveTimerRef.current) {
-        clearTimeout(autoSaveTimerRef.current)
+    const unregister = registerNavigationInterceptor(async (nextPage) => {
+      if (allowNextNavigationRef.current || isSavingRef.current) {
+        return true
       }
-      await executePatientAutoSaveRef.current()
+      if (!dirtyRef.current) {
+        return true
+      }
+      if (showDiscardConfirmRef.current) {
+        pendingTargetPageRef.current = nextPage
+        return false
+      }
+      pendingTargetPageRef.current = nextPage
+      showDiscardConfirmRef.current = true
+      setShowDiscardConfirm(true)
+      return false
     })
     return unregister
   }, [registerNavigationInterceptor])
 
   useEffect(() => {
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === "hidden") {
-        executePatientAutoSaveRef.current()
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (
+        dirtyRef.current &&
+        !isSavingRef.current &&
+        !allowNextNavigationRef.current
+      ) {
+        e.preventDefault()
+        e.returnValue = ""
       }
     }
-    const handleBeforeUnload = () => {
-      executePatientAutoSaveRef.current()
-    }
-    document.addEventListener("visibilitychange", handleVisibilityChange)
     window.addEventListener("beforeunload", handleBeforeUnload)
     return () => {
-      document.removeEventListener("visibilitychange", handleVisibilityChange)
       window.removeEventListener("beforeunload", handleBeforeUnload)
     }
   }, [])
 
-  const leave = async () => {
-    if (autoSaveTimerRef.current) {
-      clearTimeout(autoSaveTimerRef.current)
-    }
-    if (dirty || name.trim() || phone.trim()) {
-      await executePatientAutoSave()
-    }
+  const leave = () => {
     go("patients")
   }
 
-  const performSave = async (startConsultation: boolean) => {
+  const performSave = async (
+    startConsultation: boolean,
+    navigateAfterSave = true,
+  ): Promise<boolean> => {
     lastStartConsultationRef.current = startConsultation
-    if (isSavingRef.current || isSaving) return
+    if (isSavingRef.current || isSaving) return false
     const form = formRef.current
-    if (!form) return
+    if (!form) return false
     setSubmitted(true)
 
     const isIpdNewRegistration = !patient && careType === "IPD"
@@ -510,7 +452,21 @@ export function PatientForm({
           retryable: false,
         })
       }
-      return form.reportValidity()
+      form.reportValidity()
+      return false
+    }
+
+    if (duplicatePatient) {
+      setSaveError({
+        category: "DATABASE_CONSTRAINT",
+        stage: "validation",
+        command: "save_local_patient",
+        sqlite_error_code: null,
+        message:
+          "A patient with this phone number already exists. Review the existing patient record or update the phone number.",
+        retryable: false,
+      })
+      return false
     }
 
     const ipdAdmissionPayload: IpdAdmissionInput | undefined =
@@ -535,99 +491,130 @@ export function PatientForm({
         }
         : undefined
 
-    if (!duplicatePatient) {
-      isSavingRef.current = true
-      setIsSaving(true)
-      setSaveError(null)
-      try {
-        const data = new FormData(form)
-        const submittedName = name.trim()
-        const registeredAtVal = String(data.get("registeredAt") || "")
+    isSavingRef.current = true
+    setIsSaving(true)
+    setSaveError(null)
+    try {
+      const data = new FormData(form)
+      const submittedName = name.trim()
+      const registeredAtVal = String(data.get("registeredAt") || "")
 
-        const targetId =
-          patient?.id || createdPatientIdRef.current || nextPatientId
+      const targetId =
+        patient?.id || createdPatientIdRef.current || nextPatientId
 
-        await onSave(
-          {
-            id: targetId,
-            name: submittedName,
-            initials: submittedName
-              .split(/\s+/)
-              .slice(0, 2)
-              .map((part) => part[0])
-              .join("")
-              .toUpperCase(),
-            age:
-              data.get("age") !== null
-                ? String(data.get("age")).trim() !== ""
-                  ? Math.max(0, parseInt(String(data.get("age")), 10) || 0)
-                  : 0
-                : (patient?.age ?? 0),
-            ageMonths:
-              data.get("ageMonths") !== null
-                ? String(data.get("ageMonths")).trim() !== ""
-                  ? Math.min(
-                    11,
-                    Math.max(
-                      0,
-                      parseInt(String(data.get("ageMonths")), 10) || 0,
-                    ),
-                  )
-                  : 0
-                : (patient?.ageMonths ?? 0),
-            gender: String(data.get("gender") || patient?.gender || "").trim(),
-            phone: phone.trim() ? phone.trim() : patient?.phone || "",
-            lastVisit:
-              patient?.lastVisit && patient.lastVisit !== "No visits yet"
-                ? patient.lastVisit
-                : registeredAtVal || patient?.registeredAt || new Date().toISOString(),
-            allergies: patient?.allergies || [],
-            conditions: patient?.conditions || [],
-            dateOfBirth: String(
-              data.get("dateOfBirth") || patient?.dateOfBirth || "",
-            ),
-            alternatePhone: String(
-              data.get("alternatePhone") || patient?.alternatePhone || "",
-            ),
-            address: String(data.get("address") || patient?.address || ""),
-            attendingDoctorId: attendingDoctorName.trim()
-              ? attendingDoctorId.trim() || desktopSession?.doctor_id || undefined
-              : undefined,
-            attendingDoctorName: attendingDoctorName.trim() || undefined,
-            attendingDoctorQualification:
-              attendingDoctorQualification.trim() || undefined,
-            attendingDoctorRegistration:
-              attendingDoctorRegistration.trim() || undefined,
-            registeredAt:
-              registeredAtVal ||
-              patient?.registeredAt ||
-              new Date().toISOString(),
-          },
-          startConsultation,
-          clientMutationIdRef.current,
-          true,
-          ipdAdmissionPayload,
-        )
-        setDirty(false)
-        try {
-          window.localStorage.removeItem(draftPatientKey)
-        } catch { }
-      } catch (err: any) {
-        const diag: PatientSaveDiagnostic = err?.diagnostic || {
-          category: "UNKNOWN_SAVE_FAILURE",
-          stage: "form_submission",
-          command: "save_local_patient",
-          sqlite_error_code: null,
-          message:
-            err?.message ||
-            "Failed to save patient. Consultation cannot be started.",
-          retryable: true,
-        }
-        setSaveError(diag)
-      } finally {
-        setIsSaving(false)
-        isSavingRef.current = false
+      if (navigateAfterSave) {
+        allowNextNavigationRef.current = true
+        clearDirty()
       }
+      const savedResult = await onSave(
+        {
+          id: targetId,
+          name: submittedName,
+          initials: submittedName
+            .split(/\s+/)
+            .slice(0, 2)
+            .map((part) => part[0])
+            .join("")
+            .toUpperCase(),
+          age:
+            data.get("age") !== null
+              ? String(data.get("age")).trim() !== ""
+                ? Math.max(0, parseInt(String(data.get("age")), 10) || 0)
+                : 0
+              : (patient?.age ?? 0),
+          ageMonths:
+            data.get("ageMonths") !== null
+              ? String(data.get("ageMonths")).trim() !== ""
+                ? Math.min(
+                  11,
+                  Math.max(
+                    0,
+                    parseInt(String(data.get("ageMonths")), 10) || 0,
+                  ),
+                )
+                : 0
+              : (patient?.ageMonths ?? 0),
+          gender: String(data.get("gender") || patient?.gender || "").trim(),
+          phone: phone.trim() ? phone.trim() : patient?.phone || "",
+          lastVisit:
+            patient?.lastVisit && patient.lastVisit !== "No visits yet"
+              ? patient.lastVisit
+              : registeredAtVal || patient?.registeredAt || new Date().toISOString(),
+          allergies: patient?.allergies || [],
+          conditions: patient?.conditions || [],
+          dateOfBirth: String(
+            data.get("dateOfBirth") || patient?.dateOfBirth || "",
+          ),
+          alternatePhone: String(
+            data.get("alternatePhone") || patient?.alternatePhone || "",
+          ),
+          address: String(data.get("address") || patient?.address || ""),
+          attendingDoctorId: attendingDoctorName.trim()
+            ? attendingDoctorId.trim() || desktopSession?.doctor_id || undefined
+            : undefined,
+          attendingDoctorName: attendingDoctorName.trim() || undefined,
+          attendingDoctorQualification:
+            attendingDoctorQualification.trim() || undefined,
+          attendingDoctorRegistration:
+            attendingDoctorRegistration.trim() || undefined,
+          registeredAt:
+            registeredAtVal ||
+            patient?.registeredAt ||
+            new Date().toISOString(),
+        },
+        startConsultation,
+        clientMutationIdRef.current,
+        navigateAfterSave,
+        ipdAdmissionPayload,
+      )
+      if (savedResult === null) {
+        throw new Error("Unable to persist patient record. Please try again.")
+      }
+      clearDirty()
+      try {
+        window.localStorage.removeItem(draftPatientKey)
+      } catch { }
+      return true
+    } catch (err: any) {
+      allowNextNavigationRef.current = false
+      markDirty()
+      const diag: PatientSaveDiagnostic = err?.diagnostic || {
+        category: "UNKNOWN_SAVE_FAILURE",
+        stage: "form_submission",
+        command: "save_local_patient",
+        sqlite_error_code: null,
+        message:
+          err?.message ||
+          "Failed to save patient. Consultation cannot be started.",
+        retryable: true,
+      }
+      setSaveError(diag)
+      return false
+    } finally {
+      setIsSaving(false)
+      isSavingRef.current = false
+    }
+  }
+
+  const handleSaveAndLeave = async () => {
+    if (isSaveAndLeaveInFlightRef.current || isSavingRef.current) return
+    isSaveAndLeaveInFlightRef.current = true
+    setIsSavingAndLeaving(true)
+    const targetPage = pendingTargetPageRef.current || "patients"
+    try {
+      const savedOk = await performSave(false, false)
+      showDiscardConfirmRef.current = false
+      pendingTargetPageRef.current = null
+      setShowDiscardConfirm(false)
+      if (!savedOk) {
+        return
+      }
+      allowNextNavigationRef.current = true
+      clearDirty()
+      go(targetPage)
+    } finally {
+      isSaveAndLeaveInFlightRef.current = false
+      setIsSavingAndLeaving(false)
     }
   }
 
@@ -875,7 +862,7 @@ export function PatientForm({
             <div className="duplicate-warning" role="alert">
               <AlertCircle size={20} />
               <div>
-                <strong>Existing patient with this mobile number</strong>
+                <strong>Existing patient with this phone number</strong>
                 <p>
                   {duplicatePatient.name} · {duplicatePatient.id} ·{" "}
                   {duplicatePatient.phone}
@@ -907,7 +894,10 @@ export function PatientForm({
                     ? "care-type-btn care-type-btn-active"
                     : "care-type-btn"
                 }
-                onClick={() => setCareType("OPD")}
+                onClick={() => {
+                  if (careType !== "OPD") markDirty()
+                  setCareType("OPD")
+                }}
               >
                 <Stethoscope size={16} />
                 <span>OPD</span>
@@ -921,7 +911,10 @@ export function PatientForm({
                     ? "care-type-btn care-type-btn-ipd-active"
                     : "care-type-btn"
                 }
-                onClick={() => setCareType("IPD")}
+                onClick={() => {
+                  if (careType !== "IPD") markDirty()
+                  setCareType("IPD")
+                }}
               >
                 <BedDouble size={16} />
                 <span>IPD</span>
@@ -1017,7 +1010,10 @@ export function PatientForm({
                     dateAriaLabel="Registration Date"
                     timeAriaLabel="Registration Time"
                     value={registeredAt}
-                    onChange={(val) => setRegisteredAt(val)}
+                    onChange={(val) => {
+                      markDirty()
+                      setRegisteredAt(val)
+                    }}
                   />
                 </Field>
 
@@ -1034,10 +1030,10 @@ export function PatientForm({
 
                 {showPhone && (
                   <Field
-                    label="Mobile number"
+                    label="Phone"
                     error={
                       submitted && phone.trim() && normalizedPhone.length !== 10
-                        ? "Enter a valid 10-digit mobile number"
+                        ? "Enter a valid 10-digit phone number"
                         : undefined
                     }
                   >
@@ -1057,7 +1053,7 @@ export function PatientForm({
                 )}
 
                 {showAlternatePhone && (
-                  <Field label="Alternate phone">
+                  <Field label="Alternate Phone">
                     <TextInput
                       name="alternatePhone"
                       type="tel"
@@ -1080,7 +1076,7 @@ export function PatientForm({
               )}
 
               {(careType === "OPD" || editing) && (
-                <Field label="Attending Doctor" className="full">
+                <Field label="Incharge Dr." className="full">
                   <div className="flex items-center gap-2">
                     <div className="flex-1 min-w-0">
                       <AttendingDoctorSelect
@@ -1089,6 +1085,7 @@ export function PatientForm({
                         desktopSession={desktopSession}
                         onChange={(val) => {
                           attendingDoctorEditedRef.current = true
+                          markDirty()
                           setAttendingDoctorName(val)
                           if (!val.trim()) {
                             setAttendingDoctorId("")
@@ -1098,6 +1095,7 @@ export function PatientForm({
                         }}
                         onSelectDoctor={(doc) => {
                           attendingDoctorEditedRef.current = true
+                          markDirty()
                           setAttendingDoctorId(doc.id || "")
                           setAttendingDoctorName(doc.name)
                           setAttendingDoctorQualification(doc.qualification || "")
@@ -1115,6 +1113,7 @@ export function PatientForm({
                         size="sm"
                         onClick={() => {
                           attendingDoctorEditedRef.current = true
+                          markDirty()
                           setAttendingDoctorId("")
                           setAttendingDoctorName("")
                           setAttendingDoctorQualification("")
@@ -1132,11 +1131,47 @@ export function PatientForm({
 
           {!editing && careType === "IPD" && (
             <FormSection icon={BedDouble} title="IPD Admission Details">
-              <div className="patient-form-split">
-                <div className="form-grid four ipd-admission-grid">
+              <div className="form-grid ipd-admission-grid">
+                <Field
+                  label="Incharge Dr."
+                  required
+                  className="ipd-col-5"
+                  error={
+                    submitted && !isValidDoctorName(attendingDoctorName)
+                      ? "Valid attending doctor name is required"
+                      : undefined
+                  }
+                >
+                  <IpdDoctorsSelector
+                    primaryDoctorName={attendingDoctorName}
+                    desktopSession={desktopSession}
+                    onPrimaryDoctorChange={(val) => {
+                      attendingDoctorEditedRef.current = true
+                      markDirty()
+                      setAttendingDoctorName(val)
+                    }}
+                    onSelectPrimaryDoctor={(doc) => {
+                      attendingDoctorEditedRef.current = true
+                      markDirty()
+                      setAttendingDoctorId(doc.id || "")
+                      setAttendingDoctorName(doc.name)
+                      setAttendingDoctorQualification(doc.qualification || "")
+                      setAttendingDoctorRegistration(
+                        doc.registrationNumber || "",
+                      )
+                    }}
+                    additionalDoctors={ipdAdditionalDoctors}
+                    onAdditionalDoctorsChange={(nextDoctors) => {
+                      markDirty()
+                      setIpdAdditionalDoctors(nextDoctors)
+                    }}
+                  />
+                </Field>
+
                 <Field
                   label="Department"
                   required
+                  className="ipd-col-3"
                   error={
                     submitted && !department.trim()
                       ? "Department is required"
@@ -1153,39 +1188,29 @@ export function PatientForm({
                 </Field>
 
                 <Field
-                  label="Attending Doctor(s)"
+                  label="Admission Date & Time"
                   required
-                  className="two-col-span"
+                  className="ipd-col-4"
                   error={
-                    submitted && !isValidDoctorName(attendingDoctorName)
-                      ? "Valid attending doctor name is required"
+                    submitted && !admissionDate.trim()
+                      ? "Admission date & time is required"
                       : undefined
                   }
                 >
-                  <IpdDoctorsSelector
-                    primaryDoctorName={attendingDoctorName}
-                    desktopSession={desktopSession}
-                    onPrimaryDoctorChange={(val) => {
-                      attendingDoctorEditedRef.current = true
-                      setAttendingDoctorName(val)
-                    }}
-                    onSelectPrimaryDoctor={(doc) => {
-                      attendingDoctorEditedRef.current = true
-                      setAttendingDoctorId(doc.id || "")
-                      setAttendingDoctorName(doc.name)
-                      setAttendingDoctorQualification(doc.qualification || "")
-                      setAttendingDoctorRegistration(
-                        doc.registrationNumber || "",
-                      )
-                    }}
-                    additionalDoctors={ipdAdditionalDoctors}
-                    onAdditionalDoctorsChange={setIpdAdditionalDoctors}
+                  <DateTimeField
+                    name="admissionDate"
+                    dateAriaLabel="Admission Date"
+                    timeAriaLabel="Admission Time"
+                    required
+                    value={admissionDate}
+                    onChange={(val) => setAdmissionDate(val)}
                   />
                 </Field>
 
                 <Field
                   label="Ward"
                   required
+                  className="ipd-col-4"
                   error={
                     submitted && !ward.trim() ? "Ward is required" : undefined
                   }
@@ -1199,7 +1224,7 @@ export function PatientForm({
                   />
                 </Field>
 
-                <Field label="Room">
+                <Field label="Room" className="ipd-col-4">
                   <TextInput
                     name="room"
                     value={room}
@@ -1211,7 +1236,7 @@ export function PatientForm({
                 <Field
                   label="Bed"
                   required
-                  className="two-col-span"
+                  className="ipd-col-4"
                   error={
                     submitted && !bed.trim() ? "Bed is required" : undefined
                   }
@@ -1228,7 +1253,7 @@ export function PatientForm({
                 <Field
                   label="Complaints on Admission"
                   required
-                  className="two-col-span"
+                  className="ipd-col-6"
                   error={
                     submitted && !admissionReason.trim()
                       ? "Complaints on admission is required"
@@ -1247,7 +1272,7 @@ export function PatientForm({
                 <Field
                   label="Diagnosis"
                   required
-                  className="two-col-span"
+                  className="ipd-col-6"
                   error={
                     submitted && !ipdDiagnosis.trim()
                       ? "Admission diagnosis is required"
@@ -1272,27 +1297,6 @@ export function PatientForm({
                     placeholder="Monitoring instructions, initial inpatient plan, or nursing notes"
                   />
                 </Field>
-                </div>
-                <div className="patient-form-datetime-col">
-                  <Field
-                    label="Admission Date & Time"
-                    required
-                    error={
-                      submitted && !admissionDate.trim()
-                        ? "Admission date & time is required"
-                        : undefined
-                    }
-                  >
-                    <DateTimeField
-                      name="admissionDate"
-                      dateAriaLabel="Admission Date"
-                      timeAriaLabel="Admission Time"
-                      required
-                      value={admissionDate}
-                      onChange={(val) => setAdmissionDate(val)}
-                    />
-                  </Field>
-                </div>
               </div>
             </FormSection>
           )}
@@ -1340,20 +1344,34 @@ export function PatientForm({
 
       <ConfirmDialog
         isOpen={showDiscardConfirm}
-        title="Discard unsaved changes?"
-        description="You have unsaved changes in this patient form. If you leave now, your edits will not be saved."
-        confirmText="Discard changes"
-        cancelText="Continue editing"
+        title="Unsaved Changes"
+        description="You have unsaved changes. Are you sure you want to leave this page? Any information not saved will be lost."
+        cancelText="Stay on Page"
+        secondaryActionText="Save & Leave"
+        secondaryActionLoading={isSavingAndLeaving}
+        onSecondaryAction={handleSaveAndLeave}
+        confirmText="Discard & Leave"
         isDangerous
         onConfirm={() => {
+          const targetPage = pendingTargetPageRef.current || "patients"
+          showDiscardConfirmRef.current = false
+          pendingTargetPageRef.current = null
           setShowDiscardConfirm(false)
-          setDirty(false)
+          clearDirty()
+          allowNextNavigationRef.current = true
+          if (autoSaveTimerRef.current) {
+            clearTimeout(autoSaveTimerRef.current)
+          }
           try {
             window.localStorage.removeItem(draftPatientKey)
           } catch { }
-          go("patients")
+          go(targetPage)
         }}
-        onCancel={() => setShowDiscardConfirm(false)}
+        onCancel={() => {
+          showDiscardConfirmRef.current = false
+          pendingTargetPageRef.current = null
+          setShowDiscardConfirm(false)
+        }}
       />
     </>
   )

@@ -52,6 +52,13 @@ export interface BillPreviewProps {
   onBackToPatient?: (patientId?: string) => void
 }
 
+function formatInrAmount(amount: number): string {
+  return `₹${amount.toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`
+}
+
 export function BillPreview({
   go,
   patient,
@@ -266,8 +273,8 @@ export function BillPreview({
             doctorProfile={doctorProfile}
             desktopSession={desktopSession}
           />
-          <div className="doc-title-bar">
-            <h2>BILL / INVOICE</h2>
+          <div className="bill-title-row">
+            <h1 className="bill-document-title">INVOICE</h1>
           </div>
           <section className="rx-patient bill-patient-row">
             <div className="bill-patient-main">
@@ -304,8 +311,10 @@ export function BillPreview({
             {patient.phone?.trim() && (
               <div className="bill-patient-contact-row">
                 <div className="bill-patient-contact-field">
-                  <span>Phone No.</span>
-                  <small>{patient.phone.trim()}</small>
+                  <span>Phone</span>
+                  <strong className="whitespace-nowrap">
+                    {patient.phone.trim()}
+                  </strong>
                 </div>
               </div>
             )}
@@ -313,7 +322,7 @@ export function BillPreview({
               <div className="bill-patient-contact-row">
                 <div className="bill-patient-contact-field">
                   <span>Address</span>
-                  <small>{formatDocumentPatientText(patient.address)}</small>
+                  <strong>{formatDocumentPatientText(patient.address)}</strong>
                 </div>
               </div>
             )}
@@ -356,20 +365,11 @@ export function BillPreview({
                             {item.description}
                           </td>
                           <td>{String(item.quantity ?? 1).padStart(2, "0")}</td>
+                          <td>{formatInrAmount(item.rate ?? 0)}</td>
                           <td>
-                            {(item.rate ?? 0).toLocaleString("en-IN", {
-                              minimumFractionDigits: 2,
-                            })}
-                          </td>
-                          <td>
-                            {(
-                              (item.quantity ?? 1) * (item.rate ?? 0)
-                            ).toLocaleString("en-IN", {
-                              minimumFractionDigits: Number.isInteger(
-                                (item.quantity ?? 1) * (item.rate ?? 0),
-                              ) ? 0 : 2,
-                              maximumFractionDigits: 2,
-                            })}
+                            {formatInrAmount(
+                              (item.quantity ?? 1) * (item.rate ?? 0),
+                            )}
                           </td>
                         </tr>
                       )
@@ -382,32 +382,18 @@ export function BillPreview({
               <div className="bill-document-totals">
                 <div>
                   <span>SUBTOTAL</span>
-                  <strong>
-                    {subtotalRupees.toLocaleString("en-IN", {
-                      minimumFractionDigits: 2,
-                    })}
-                  </strong>
+                  <strong>{formatInrAmount(subtotalRupees)}</strong>
                 </div>
                 {discountRupees > 0 && (
                   <div>
                     <span>DISCOUNT</span>
-                    <strong>
-                      −
-                      {discountRupees.toLocaleString("en-IN", {
-                        minimumFractionDigits: 2,
-                      })}
-                    </strong>
+                    <strong>− {formatInrAmount(discountRupees)}</strong>
                   </div>
                 )}
                 {taxRatePercent > 0 && (
                   <div>
                     <span>GST ({taxRatePercent}%)</span>
-                    <strong>
-                      +
-                      {taxRupees.toLocaleString("en-IN", {
-                        minimumFractionDigits: 2,
-                      })}
-                    </strong>
+                    <strong>+ {formatInrAmount(taxRupees)}</strong>
                   </div>
                 )}
                 <div>
@@ -416,19 +402,15 @@ export function BillPreview({
                 </div>
                 <div className="grand-total">
                   <span>TOTAL AMOUNT</span>
-                  <strong>
-                    {totalRupees.toLocaleString("en-IN", {
-                      minimumFractionDigits: 2,
-                    })}
-                  </strong>
+                  <strong>{formatInrAmount(totalRupees)}</strong>
                 </div>
                 <div>
                   <span>AMOUNT PAID</span>
-                  <strong>− {amountPaid.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</strong>
+                  <strong>− {formatInrAmount(amountPaid)}</strong>
                 </div>
                 <div className="grand-total">
                   <span>BALANCE DUE</span>
-                  <strong>{balanceDue.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</strong>
+                  <strong>{formatInrAmount(balanceDue)}</strong>
                 </div>
               </div>
               <div className="bill-in-words">

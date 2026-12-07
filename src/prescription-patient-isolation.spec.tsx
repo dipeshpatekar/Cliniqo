@@ -78,6 +78,7 @@ describe("CRITICAL DATA INTEGRITY – Frontend Prescription Patient Isolation", 
     expires_at: Math.floor(Date.now() / 1000) + 3600,
     is_offline: true,
     doctor_name: "Dr. Rao",
+    doctor_email: "rao@cliniqo.test",
     clinic_name: "Cliniqo Clinic",
   }
 

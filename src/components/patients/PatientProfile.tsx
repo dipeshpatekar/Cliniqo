@@ -3,6 +3,7 @@ import {
   Button,
   ConfirmDialog,
   IconButton,
+  IpdStatusPill,
   SavedBookmarkIcon,
   StatusPill,
 } from "../common"
@@ -11,7 +12,10 @@ import { analyzeAllergies } from "../../utils/allergy"
 import { InvoicesTab } from "./InvoicesTab"
 import { IpdAdmissionModal } from "./IpdAdmissionModal"
 import { DischargeModal } from "./DischargeModal"
-import { getPatientCareStatusMeta } from "./ipdHelpers"
+import {
+  getPatientCareStatusMeta,
+  resolvePatientAttendingDoctor,
+} from "./ipdHelpers"
 import {
   OverviewTab,
   HistoryTab,
@@ -331,6 +335,11 @@ export function PatientProfile({
       (a) => a.status === "ADMITTED" || a.status === "UNDER_TREATMENT",
     ) || null
   const statusMeta = getPatientCareStatusMeta(patient, ipdAdmissions)
+  const effectiveAttendingDoctor = resolvePatientAttendingDoctor(
+    patient,
+    consultations,
+    ipdAdmissions,
+  )
   const effectiveUhid = patient.uhid || ipdAdmissions[0]?.uhid
   const hasIpdHistory = ipdAdmissions.length > 0 || Boolean(effectiveUhid)
 
@@ -549,14 +558,18 @@ export function PatientProfile({
             <div>
               <div className="patient-hero-title-row">
                 <h2>{patient.name}</h2>
-                {statusMeta.isIpdPatient && (
-                  <StatusPill tone="info" data-testid="patient-department-pill">
-                    {statusMeta.department}
+                {statusMeta.isIpdPatient ? (
+                  <IpdStatusPill
+                    variant={
+                      statusMeta.hasActiveAdmission ? "admitted" : "discharged"
+                    }
+                    data-testid="patient-status-pill"
+                  />
+                ) : (
+                  <StatusPill tone={statusMeta.tone} data-testid="patient-status-pill">
+                    {statusMeta.label}
                   </StatusPill>
                 )}
-                <StatusPill tone={statusMeta.tone} data-testid="patient-status-pill">
-                  {statusMeta.label}
-                </StatusPill>
               </div>
               <p>
                 {formatPatientAgeGender(
@@ -575,7 +588,7 @@ export function PatientProfile({
           <div className="contact-grid">
             <span>
               <Phone size={16} />
-              <small>Mobile</small>
+              <small>Phone</small>
               <strong>{patient.phone || "Not provided"}</strong>
             </span>
             <span>
@@ -590,12 +603,12 @@ export function PatientProfile({
                 <strong data-testid="patient-uhid">{effectiveUhid}</strong>
               </span>
             )}
-            {patient.attendingDoctorName?.trim() && (
+            {effectiveAttendingDoctor && (
               <span>
                 <UserRound size={16} />
-                <small>Attending Doctor</small>
+                <small>Incharge Dr.</small>
                 <strong data-testid="patient-attending-doctor">
-                  {patient.attendingDoctorName}
+                  {effectiveAttendingDoctor}
                 </strong>
               </span>
             )}

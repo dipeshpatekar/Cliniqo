@@ -1,4 +1,4 @@
-import { Button, StatusPill } from "../common"
+import { Button, IpdStatusPill, StatusPill } from "../common"
 import { cn } from "../../utils/cn"
 import { analyzeAllergies } from "../../utils/allergy"
 import {
@@ -19,10 +19,38 @@ import type {
   LocalPrescriptionRecord,
 } from "../../desktop/desktop-bridge"
 import {
+  buildInchargeDoctorEntries,
+  extractConsultationAttendingDoctor,
   formatDoctorDisplayName,
   formatIpdStatusLabel,
   getPatientCareStatusMeta,
+  isValidDoctorName,
+  resolvePatientAttendingDoctor,
 } from "./ipdHelpers"
+
+function renderAdmissionDoctorFields(admission: LocalIpdAdmissionRecord) {
+  const entries = buildInchargeDoctorEntries(
+    admission.attending_doctor_name,
+    admission.additional_doctors,
+  )
+  if (entries.length === 0) return null
+  return (
+    <div
+      className="ipd-incharge-doctors-group"
+      data-testid="ipd-incharge-doctors-group"
+    >
+      {entries.map((entry) => (
+        <div
+          className="ipd-incharge-doctor-item"
+          key={`${entry.heading}-${entry.name}`}
+        >
+          <dt>{entry.heading}</dt>
+          <dd>{entry.name}</dd>
+        </div>
+      ))}
+    </div>
+  )
+}
 import {
   BedDouble,
   CheckCircle2,
@@ -70,6 +98,11 @@ export function OverviewTab({
   const statusMeta = getPatientCareStatusMeta(patient, ipdAdmissions)
   const latestAdmission = ipdAdmissions[0] || null
   const effectiveUhid = patient.uhid || latestAdmission?.uhid
+  const effectiveAttendingDoctor = resolvePatientAttendingDoctor(
+    patient,
+    consultations,
+    ipdAdmissions,
+  )
 
   return (
     <div className="profile-grid">
@@ -110,6 +143,12 @@ export function OverviewTab({
               <dd className="mono-id">{effectiveUhid}</dd>
             </div>
           )}
+          {effectiveAttendingDoctor && (
+            <div>
+              <dt>Incharge Dr.</dt>
+              <dd>{effectiveAttendingDoctor}</dd>
+            </div>
+          )}
           <div>
             <dt>Department</dt>
             <dd>
@@ -138,7 +177,7 @@ export function OverviewTab({
           )}
           {patient.alternatePhone && (
             <div>
-              <dt>Alternate phone</dt>
+              <dt>Alternate Phone</dt>
               <dd>{patient.alternatePhone}</dd>
             </div>
           )}
@@ -211,14 +250,13 @@ export function OverviewTab({
               </p>
             </div>
             <div className="patient-id-pill-row">
-              <StatusPill tone="info">IPD</StatusPill>
-              <StatusPill
-                tone={
-                  latestAdmission.status === "DISCHARGED" ? "success" : "warning"
+              <IpdStatusPill
+                variant={
+                  latestAdmission.status === "DISCHARGED"
+                    ? "discharged"
+                    : "admitted"
                 }
-              >
-                {formatIpdStatusLabel(latestAdmission.status)}
-              </StatusPill>
+              />
             </div>
           </div>
           <dl className="details-list">
@@ -253,25 +291,7 @@ export function OverviewTab({
                   .join(" · ") || "—"}
               </dd>
             </div>
-            <div>
-              <dt>Attending Doctor</dt>
-              <dd>
-                {formatDoctorDisplayName(latestAdmission.attending_doctor_name) ||
-                  "—"}
-              </dd>
-            </div>
-            {latestAdmission.additional_doctors &&
-              latestAdmission.additional_doctors.length > 0 && (
-                <div>
-                  <dt>Additional Consultant(s)</dt>
-                  <dd>
-                    {latestAdmission.additional_doctors
-                      .map((d) => formatDoctorDisplayName(d.name))
-                      .filter(Boolean)
-                      .join(", ")}
-                  </dd>
-                </div>
-              )}
+            {renderAdmissionDoctorFields(latestAdmission)}
             {latestAdmission.discharged_at && (
               <div>
                 <dt>Discharged Date</dt>
@@ -353,24 +373,30 @@ export function OverviewTab({
           </button>
         </div>
         {consultations.length > 0 ? (
-          consultations.slice(0, 3).map((entry, index) => {
+          consultations.slice(0, 3).map((entry) => {
             const isDraft = entry.status === "DRAFT"
             const dateStr =
               formatDateTimeDDMMYYYY(entry.consultation_date || entry.updated_at, true) ||
               "Recorded"
+            const entryDoctor =
+              extractConsultationAttendingDoctor(entry) || effectiveAttendingDoctor
+            const summaryText =
+              entry.diagnosis ||
+              entry.chief_complaint ||
+              "Clinical notes recorded"
             return (
               <div className="timeline-row" key={entry.id}>
                 <span className={cn("timeline-icon", isDraft && "draft")}>
-                  <FileText size={16} />
+                  <FileText size={17} />
                 </span>
                 <div>
                   <strong>
                     {isDraft ? "Consultation draft" : "Consultation finalized"}
                   </strong>
                   <p>
-                    {entry.diagnosis ||
-                      entry.chief_complaint ||
-                      "Clinical notes recorded"}
+                    {entryDoctor
+                      ? `${summaryText} · ${entryDoctor}`
+                      : summaryText}
                   </p>
                 </div>
                 <time>{dateStr}</time>
@@ -515,6 +541,11 @@ export function ConsultationsTab({
             formatDateTimeDDMMYYYY(c.consultation_date || c.updated_at, true) ||
             "Recorded"
           const isDraft = c.status === "DRAFT"
+          const consultationDoctor =
+            extractConsultationAttendingDoctor(c) ||
+            (patient && isValidDoctorName(patient.attendingDoctorName)
+              ? formatDoctorDisplayName(patient.attendingDoctorName)
+              : "")
           return (
             <button
               key={c.id}
@@ -554,7 +585,7 @@ export function ConsultationsTab({
                   {c.diagnosis || c.chief_complaint || "Clinical consultation"}
                 </strong>
                 <small>
-                  {desktopSession?.doctor_name || "Doctor"} · {dateStr}
+                  {consultationDoctor ? `${consultationDoctor} · ${dateStr}` : dateStr}
                 </small>
               </span>
               <StatusPill tone={isDraft ? "warning" : "success"}>
@@ -734,10 +765,11 @@ export function IpdAdmissionsTab({
                     </span>
                   </div>
                   <div className="patient-id-pill-row">
-                    <StatusPill tone="info">IPD</StatusPill>
-                    <StatusPill tone={statusTone}>
-                      {formatIpdStatusLabel(adm.status)}
-                    </StatusPill>
+                    <IpdStatusPill
+                      variant={
+                        adm.status === "DISCHARGED" ? "discharged" : "admitted"
+                      }
+                    />
                   </div>
                 </div>
 
@@ -758,23 +790,7 @@ export function IpdAdmissionsTab({
                         .join(" · ") || "—"}
                     </dd>
                   </div>
-                  <div>
-                    <dt>Attending Doctor</dt>
-                    <dd>
-                      {formatDoctorDisplayName(adm.attending_doctor_name) || "—"}
-                    </dd>
-                  </div>
-                  {adm.additional_doctors && adm.additional_doctors.length > 0 && (
-                    <div>
-                      <dt>Additional Consultant(s)</dt>
-                      <dd>
-                        {adm.additional_doctors
-                          .map((d) => formatDoctorDisplayName(d.name))
-                          .filter(Boolean)
-                          .join(", ")}
-                      </dd>
-                    </div>
-                  )}
+                  {renderAdmissionDoctorFields(adm)}
                   <div>
                     <dt>Diagnosis</dt>
                     <dd>{adm.diagnosis || "—"}</dd>

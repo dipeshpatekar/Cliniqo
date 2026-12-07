@@ -2,6 +2,7 @@ import {
   getDoctorProfile,
   type DesktopSessionContext,
   type IpdAdmissionStatus,
+  type LocalConsultationRecord,
   type LocalIpdAdmissionRecord,
 } from "../../desktop/desktop-bridge"
 import type { Patient } from "../../types"
@@ -39,7 +40,117 @@ export function isValidDoctorName(name?: string | null): boolean {
 export function formatDoctorDisplayName(name?: string | null): string {
   const trimmed = (name || "").trim()
   if (!trimmed) return ""
-  return /^dr\.?\s+/i.test(trimmed) ? trimmed : `Dr. ${trimmed}`
+  return /^dr\.\s*|^dr\s+/i.test(trimmed) ? trimmed : `Dr. ${trimmed}`
+}
+
+function normalizeDoctorNameKey(name?: string | null): string {
+  return formatDoctorDisplayName(name)
+    .toLowerCase()
+    .replace(/^dr\.?\s*/i, "")
+    .replace(/\s+/g, " ")
+    .trim()
+}
+
+/**
+ * Returns formatted, deduplicated additional consultant names while excluding
+ * invalid placeholders and any name matching the primary attending doctor.
+ */
+export function resolveAdditionalConsultantNames(
+  additionalDoctors?: Array<{ name?: string | null }> | null,
+  primaryDoctorName?: string | null,
+): string[] {
+  if (!Array.isArray(additionalDoctors) || additionalDoctors.length === 0) {
+    return []
+  }
+  const seen = new Set<string>()
+  const primaryKey = isValidDoctorName(primaryDoctorName)
+    ? normalizeDoctorNameKey(primaryDoctorName)
+    : ""
+  if (primaryKey) {
+    seen.add(primaryKey)
+  }
+  const resolved: string[] = []
+  for (const doc of additionalDoctors) {
+    const rawName = doc?.name
+    if (!isValidDoctorName(rawName)) continue
+    const formatted = formatDoctorDisplayName(rawName)
+    const key = normalizeDoctorNameKey(formatted)
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    resolved.push(formatted)
+  }
+  return resolved
+}
+
+export interface InchargeDoctorEntry {
+  heading: string
+  name: string
+}
+
+/**
+ * Builds ordered, deduplicated doctor entries using the standardized headings:
+ * "Incharge Dr.", "Incharge Dr. 2", "Incharge Dr. 3", etc.
+ */
+export function buildInchargeDoctorEntries(
+  primaryDoctorName?: string | null,
+  additionalDoctors?: Array<{ name?: string | null }> | null,
+): InchargeDoctorEntry[] {
+  const orderedNames: string[] = []
+  if (isValidDoctorName(primaryDoctorName)) {
+    orderedNames.push(formatDoctorDisplayName(primaryDoctorName))
+  }
+  const extraNames = resolveAdditionalConsultantNames(
+    additionalDoctors,
+    primaryDoctorName,
+  )
+  orderedNames.push(...extraNames)
+  return orderedNames.map((name, idx) => ({
+    heading: idx === 0 ? "Incharge Dr." : `Incharge Dr. ${idx + 1}`,
+    name,
+  }))
+}
+
+export function extractConsultationAttendingDoctor(
+  consultation?: LocalConsultationRecord | null,
+): string {
+  if (!consultation?.clinical_snapshot_json) return ""
+  try {
+    const parsed = JSON.parse(consultation.clinical_snapshot_json)
+    const raw = parsed?.attendingDoctorName
+    if (typeof raw === "string" && isValidDoctorName(raw)) {
+      return formatDoctorDisplayName(raw)
+    }
+  } catch {
+    // ignore malformed snapshot JSON
+  }
+  return ""
+}
+
+export function resolvePatientAttendingDoctor(
+  patient: Patient,
+  consultations: LocalConsultationRecord[] = [],
+  admissions: LocalIpdAdmissionRecord[] = [],
+): string {
+  // Always keep the patient's OPD / primary doctor assignment independent from
+  // IPD admissions so admitting an OPD patient never overwrites their OPD doctor.
+  if (isValidDoctorName(patient.attendingDoctorName)) {
+    return formatDoctorDisplayName(patient.attendingDoctorName)
+  }
+  for (const c of consultations) {
+    const doc = extractConsultationAttendingDoctor(c)
+    if (doc) return doc
+  }
+  const statusMeta = getPatientCareStatusMeta(patient, admissions)
+  if (statusMeta.isIpdPatient) {
+    const activeAdm = admissions.find(
+      (a) => a.status === "ADMITTED" || a.status === "UNDER_TREATMENT",
+    )
+    const targetAdm = activeAdm || admissions[0]
+    if (targetAdm && isValidDoctorName(targetAdm.attending_doctor_name)) {
+      return formatDoctorDisplayName(targetAdm.attending_doctor_name)
+    }
+  }
+  return ""
 }
 
 export async function resolveRegisteredDoctorProfile(

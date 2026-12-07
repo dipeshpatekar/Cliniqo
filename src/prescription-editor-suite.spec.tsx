@@ -210,6 +210,8 @@ describe("CLINIQUO — Prescription Editor, Clinical Library & UI Enhancements (
           frequency: "Every 4 hours",
           duration: "21 days",
           food: "With warm milk",
+          route: "Transdermal",
+          directions: "Apply on clean skin",
         },
       ]
 
@@ -398,16 +400,12 @@ describe("CLINIQUO — Prescription Editor, Clinical Library & UI Enhancements (
           bannerImage={null}
           signatureImage={null}
           layout={{
+            showBanner: true,
             showClinicLogo: false,
             showClinicEmail: false,
-            showDoctorDetails: true,
-            showPaymentStatus: true,
-            compactRows: false,
-            themeColor: "#068D94",
-            headerStyle: "standard",
-            dateFormat: "DD/MM/YYYY",
-            showTaxNumber: false,
-            showPaymentInstructions: false,
+            showSignature: true,
+            showPaymentNote: false,
+            topSpacingMm: 0,
           }}
           returnPage="patient-profile"
         />,

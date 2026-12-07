@@ -42,7 +42,9 @@ import { PrescriptionLetterhead } from "../consultation/PrescriptionLetterhead"
 import { PrescriptionMedicinesTable } from "../consultation/PrescriptionMedicinesTable"
 import { AppHeader } from "../layout"
 import {
+  buildInchargeDoctorEntries,
   formatDoctorDisplayName,
+  isValidDoctorName,
   loadDischargeClinicConfig,
   resolveRegisteredDoctorProfile,
   type DischargeClinicConfig,
@@ -502,11 +504,33 @@ export function DischargePreview({
 
   const consultantName = isSamplePreview
     ? "Sample Consultant"
-    : firstDischargeDisplayValue(
+    : [
         ownedRecord?.consultant_name,
         ownedRecord?.attending_doctor_name,
         admission.attending_doctor_name,
-      )
+      ]
+        .find((val) => isValidDoctorName(val))
+        ?.trim() || ""
+
+  const inchargeDoctors = useMemo(() => {
+    if (isSamplePreview) {
+      return [{ heading: "Incharge Dr.", name: "Sample Consultant" }]
+    }
+    const rawDoctors =
+      ownedRecord?.additional_doctors && ownedRecord.additional_doctors.length > 0
+        ? ownedRecord.additional_doctors
+        : admission.additional_doctors
+    return buildInchargeDoctorEntries(consultantName, rawDoctors)
+  }, [
+    isSamplePreview,
+    ownedRecord?.additional_doctors,
+    admission.additional_doctors,
+    consultantName,
+  ])
+  const firstInchargeDoctor = inchargeDoctors[0] || null
+  const secondInchargeDoctor = inchargeDoctors[1] || null
+  const thirdInchargeDoctor = inchargeDoctors[2] || null
+  const extraInchargeDoctors = inchargeDoctors.slice(3)
 
   const rmoDesignation = "RMO"
   const resolvedRmoName = isSamplePreview
@@ -1150,31 +1174,6 @@ export function DischargePreview({
     emergencyMsg,
   ])
 
-  const headerHeightDeltaPx = !bannerVisible ? -80 : bannerImage ? 72 : 0
-  const topSpacingPx = topSpacingMm > 0 ? Math.round(topSpacingMm * 3.78) : 0
-  const subsequentHeaderDeltaPx = showBannerOnSubsequentPages
-    ? headerHeightDeltaPx
-    : -100
-  const subsequentTopSpacingPx = showBannerOnSubsequentPages ? topSpacingPx : 0
-  const firstPageCapacity = Math.max(
-    320,
-    540 - headerHeightDeltaPx - topSpacingPx,
-  )
-  const subsequentPageCapacity = Math.max(
-    400,
-    700 - subsequentHeaderDeltaPx - subsequentTopSpacingPx,
-  )
-
-  const paginatedPages = useMemo(
-    () =>
-      paginateClinicalBlocks(
-        clinicalBlocks,
-        firstPageCapacity,
-        subsequentPageCapacity,
-      ),
-    [clinicalBlocks, firstPageCapacity, subsequentPageCapacity],
-  )
-
   const publicPatientId = getPublicPatientId(patient)
   const patientIdDisplay = firstDischargeDisplayValue(
     patient.displayId,
@@ -1208,6 +1207,41 @@ export function DischargePreview({
         formatDateTimeDDMMYYYY(dischargeDateValue).replace(/^—$/, ""),
       )
     : ""
+
+  const headerHeightDeltaPx = !bannerVisible ? -80 : bannerImage ? 72 : 0
+  const topSpacingPx = topSpacingMm > 0 ? Math.round(topSpacingMm * 3.78) : 0
+  const extraInchargeRowsCount =
+    (secondInchargeDoctor && !patientPhoneText && !admissionDateText ? 1 : 0) +
+    (thirdInchargeDoctor && !patientAddressText && !dischargeDateText ? 1 : 0) +
+    extraInchargeDoctors.length
+  const wrappedDoctorLinesPx = inchargeDoctors.reduce((sum, entry) => {
+    if (entry.name.length <= 26) return sum
+    return sum + Math.min(36, Math.ceil((entry.name.length - 26) / 26) * 16)
+  }, 0)
+  const patientInfoExtraPx =
+    extraInchargeRowsCount * 36 + wrappedDoctorLinesPx
+  const subsequentHeaderDeltaPx = showBannerOnSubsequentPages
+    ? headerHeightDeltaPx
+    : -100
+  const subsequentTopSpacingPx = showBannerOnSubsequentPages ? topSpacingPx : 0
+  const firstPageCapacity = Math.max(
+    300,
+    540 - headerHeightDeltaPx - topSpacingPx - patientInfoExtraPx,
+  )
+  const subsequentPageCapacity = Math.max(
+    400,
+    700 - subsequentHeaderDeltaPx - subsequentTopSpacingPx,
+  )
+
+  const paginatedPages = useMemo(
+    () =>
+      paginateClinicalBlocks(
+        clinicalBlocks,
+        firstPageCapacity,
+        subsequentPageCapacity,
+      ),
+    [clinicalBlocks, firstPageCapacity, subsequentPageCapacity],
+  )
   const renderPageHeaderAndPatientBox = (pageNum: number) => {
     const showHeaderBanner = pageNum === 1 || showBannerOnSubsequentPages
     return (
@@ -1222,7 +1256,7 @@ export function DischargePreview({
             clinicProfile={clinicProfile}
             doctorProfile={isSamplePreview ? null : doctorProfile}
             desktopSession={isSamplePreview ? null : desktopSession}
-            doctorNameOverride={isSamplePreview ? "Doctor" : resolvedRmoName}
+            doctorNameOverride={isSamplePreview ? "Doctor" : undefined}
             doctorQualificationOverride={
               isSamplePreview ? "Registered Medical Practitioner" : undefined
             }
@@ -1269,7 +1303,10 @@ export function DischargePreview({
                 </div>
               </div>
             )}
-            {(patientNameText || uhidDisplay) && (
+            {(patientNameText ||
+              ageGenderText ||
+              uhidDisplay ||
+              firstInchargeDoctor) && (
               <div className="dsc-patient-info-row">
                 <div className="dsc-meta-row">
                   {(patientNameText || ageGenderText) && (
@@ -1296,10 +1333,21 @@ export function DischargePreview({
                     </>
                   )}
                 </div>
-                <div />
+                <div className="dsc-meta-row">
+                  {firstInchargeDoctor && (
+                    <>
+                      <span>
+                        {formatDocumentPatientText(firstInchargeDoctor.heading)}
+                      </span>
+                      <strong>
+                        {formatDocumentPatientText(firstInchargeDoctor.name)}
+                      </strong>
+                    </>
+                  )}
+                </div>
               </div>
             )}
-            {(patientPhoneText || admissionDateText) && (
+            {(patientPhoneText || admissionDateText || secondInchargeDoctor) && (
               <div className="dsc-patient-info-row">
                 <div className="dsc-meta-row">
                   {patientPhoneText && (
@@ -1317,10 +1365,21 @@ export function DischargePreview({
                     </>
                   )}
                 </div>
-                <div />
+                {secondInchargeDoctor ? (
+                  <div className="dsc-meta-row">
+                    <span>
+                      {formatDocumentPatientText(secondInchargeDoctor.heading)}
+                    </span>
+                    <strong>
+                      {formatDocumentPatientText(secondInchargeDoctor.name)}
+                    </strong>
+                  </div>
+                ) : (
+                  <div />
+                )}
               </div>
             )}
-            {(patientAddressText || dischargeDateText) && (
+            {(patientAddressText || dischargeDateText || thirdInchargeDoctor) && (
               <div className="dsc-patient-info-row">
                 <div className="dsc-meta-row">
                   {patientAddressText && (
@@ -1340,9 +1399,30 @@ export function DischargePreview({
                     </>
                   )}
                 </div>
-                <div />
+                {thirdInchargeDoctor ? (
+                  <div className="dsc-meta-row">
+                    <span>
+                      {formatDocumentPatientText(thirdInchargeDoctor.heading)}
+                    </span>
+                    <strong>
+                      {formatDocumentPatientText(thirdInchargeDoctor.name)}
+                    </strong>
+                  </div>
+                ) : (
+                  <div />
+                )}
               </div>
             )}
+            {extraInchargeDoctors.map((docEntry) => (
+              <div className="dsc-patient-info-row" key={docEntry.heading}>
+                <div />
+                <div />
+                <div className="dsc-meta-row">
+                  <span>{formatDocumentPatientText(docEntry.heading)}</span>
+                  <strong>{formatDocumentPatientText(docEntry.name)}</strong>
+                </div>
+              </div>
+            ))}
           </section>
         ) : null}
       </>
@@ -1393,16 +1473,16 @@ export function DischargePreview({
                   (isSamplePreview ? (
                     <div className="signature discharge-print-sig-left">
                       <strong>Sample Consultant</strong>
-                      <small className="dsc-sig-designation">Consultant</small>
+                      <small className="dsc-sig-designation">Incharge Dr.</small>
                     </div>
                   ) : (
                     <div className="signature discharge-print-sig-left">
                       <strong>
-                        {consultantName
-                          ? formatDoctorDisplayName(consultantName)
-                          : "Consultant"}
+                        {firstInchargeDoctor
+                          ? firstInchargeDoctor.name
+                          : "Incharge Dr."}
                       </strong>
-                      <small className="dsc-sig-designation">Consultant</small>
+                      <small className="dsc-sig-designation">Incharge Dr.</small>
                     </div>
                   ))}
               </div>

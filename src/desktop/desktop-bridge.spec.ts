@@ -377,8 +377,10 @@ describe("Desktop Bridge (Tauri 2 Frontend Integration)", () => {
       patient_id: "pat_1",
       consultation_id: "con_1",
       invoice_number: "INV-2026-0001",
+      invoice_date: "2026-10-28",
       status: "DRAFT",
       payment_status: "UNPAID",
+      amount_paid_paise: 0,
       subtotal_paise: 50000,
       discount_paise: 5000,
       tax_rate_percent: 18,
@@ -386,9 +388,11 @@ describe("Desktop Bridge (Tauri 2 Frontend Integration)", () => {
       total_paise: 53100,
       items: [
         {
+          description: "Consultation Fee",
           name: "Consultation Fee",
           quantity: 1,
           unit_price_paise: 50000,
+          total_paise: 50000,
           line_total_paise: 50000,
         },
       ],

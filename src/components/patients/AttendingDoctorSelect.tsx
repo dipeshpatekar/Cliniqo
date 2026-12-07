@@ -29,6 +29,7 @@ export interface AttendingDoctorSelectProps {
   disabled?: boolean
   className?: string
   autoFocus?: boolean
+  ariaLabel?: string
 }
 
 export function AttendingDoctorSelect({
@@ -44,6 +45,7 @@ export function AttendingDoctorSelect({
   disabled = false,
   className,
   autoFocus = false,
+  ariaLabel,
 }: AttendingDoctorSelectProps) {
   const [isOpen, setIsOpen] = useState(false)
   const [highlightedIndex, setHighlightedIndex] = useState(-1)
@@ -227,7 +229,7 @@ export function AttendingDoctorSelect({
           aria-expanded={isOpen}
           aria-haspopup="listbox"
           aria-controls={listId}
-          aria-label="Attending Doctor"
+          aria-label={ariaLabel || "Incharge Dr."}
           className={cn("input pr-10 w-full", className)}
         />
 
@@ -432,7 +434,8 @@ export function IpdDoctorsSelector({
           }
           onSelectPrimaryDoctor(doc)
         }}
-        placeholder="Select Primary Doctor"
+        placeholder="Select Incharge Dr."
+        ariaLabel="Incharge Dr."
       />
 
       {!disabled && (
@@ -454,9 +457,6 @@ export function IpdDoctorsSelector({
           className="space-y-2 pt-1"
           data-testid="ipd-additional-doctors-list"
         >
-          <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-            Additional Consultants
-          </div>
           {additionalDoctors.map((doc, idx) => {
             const excludedKeys = new Set<string>()
             const primaryKey = primaryDoctorName.trim().toLowerCase()
@@ -470,44 +470,51 @@ export function IpdDoctorsSelector({
             const rowOptions = availableDoctors.filter(
               (opt) => !excludedKeys.has(opt.name.trim().toLowerCase()),
             )
+            const inchargeLabel = `Incharge Dr. ${idx + 2}`
             return (
-              <div key={idx} className="flex items-center gap-2">
-                <div className="flex-1 min-w-0">
-                  <AttendingDoctorSelect
-                    name={`additionalDoctor_${idx}`}
-                    value={doc.name || ""}
-                    options={rowOptions}
-                    desktopSession={desktopSession}
-                    disabled={disabled}
-                    onChange={(val) =>
-                      handleUpdateRow(idx, {
-                        ...doc,
-                        id: val.trim() ? doc.id : null,
-                        name: val,
-                      })
-                    }
-                    onSelectDoctor={(selected) =>
-                      handleUpdateRow(idx, {
-                        id: selected.id || null,
-                        name: selected.name,
-                        qualification: selected.qualification?.trim() || null,
-                        registration:
-                          selected.registrationNumber?.trim() || null,
-                      })
-                    }
-                    placeholder={`Select Doctor ${idx + 2}`}
-                  />
+              <div key={idx} className="space-y-1">
+                <span className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  {inchargeLabel}
+                </span>
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 min-w-0">
+                    <AttendingDoctorSelect
+                      name={`additionalDoctor_${idx}`}
+                      value={doc.name || ""}
+                      options={rowOptions}
+                      desktopSession={desktopSession}
+                      disabled={disabled}
+                      ariaLabel={inchargeLabel}
+                      onChange={(val) =>
+                        handleUpdateRow(idx, {
+                          ...doc,
+                          id: val.trim() ? doc.id : null,
+                          name: val,
+                        })
+                      }
+                      onSelectDoctor={(selected) =>
+                        handleUpdateRow(idx, {
+                          id: selected.id || null,
+                          name: selected.name,
+                          qualification: selected.qualification?.trim() || null,
+                          registration:
+                            selected.registrationNumber?.trim() || null,
+                        })
+                      }
+                      placeholder={`Select ${inchargeLabel}`}
+                    />
+                  </div>
+                  {!disabled && (
+                    <button
+                      type="button"
+                      aria-label={`Remove Doctor ${idx + 2}`}
+                      onClick={() => handleRemoveRow(idx)}
+                      className="inline-flex items-center justify-center p-2 rounded-lg border border-slate-200 text-slate-500 hover:text-red-600 hover:border-red-200 hover:bg-red-50 dark:border-slate-700 dark:text-slate-400 dark:hover:text-red-400 dark:hover:bg-red-950/30 transition-colors"
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  )}
                 </div>
-                {!disabled && (
-                  <button
-                    type="button"
-                    aria-label={`Remove Doctor ${idx + 2}`}
-                    onClick={() => handleRemoveRow(idx)}
-                    className="inline-flex items-center justify-center p-2 rounded-lg border border-slate-200 text-slate-500 hover:text-red-600 hover:border-red-200 hover:bg-red-50 dark:border-slate-700 dark:text-slate-400 dark:hover:text-red-400 dark:hover:bg-red-950/30 transition-colors"
-                  >
-                    <Trash2 size={15} />
-                  </button>
-                )}
               </div>
             )
           })}

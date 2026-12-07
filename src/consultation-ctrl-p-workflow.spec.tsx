@@ -254,21 +254,25 @@ describe("CLINIQUO — Ctrl+P Consultation Save & Prescription Workflow", () => 
               consultationDate: consultDatePart,
             }),
           })
+          expect(consultationId).toBeTruthy()
+          const resolvedConsultationId = consultationId ?? "consult-101"
 
           const rxNumber = "RX-888999"
           const savedRxId = await desktopBridge.saveLocalPrescription({
             clinic_id: "clinic-101",
-            consultation_id: consultationId,
+            consultation_id: resolvedConsultationId,
             patient_id: patient.id,
             prescription_number: rxNumber,
             items_json: JSON.stringify(data.medicines),
           })
+          expect(savedRxId).toBeTruthy()
+          const resolvedRxId = savedRxId ?? "rx-101"
 
           const rxRecord: LocalPrescriptionRecord = {
-            id: savedRxId,
+            id: resolvedRxId,
             server_id: null,
             clinic_id: "clinic-101",
-            consultation_id: consultationId,
+            consultation_id: resolvedConsultationId,
             patient_id: patient.id,
             doctor_id: "doc-101",
             prescription_number: rxNumber,
@@ -465,6 +469,13 @@ describe("CLINIQUO — Ctrl+P Consultation Save & Prescription Workflow", () => 
           vitals={sampleVitals}
           data={sampleConsultationData}
           prescriptionRecord={mockPrescriptionRecord}
+          bannerVisible={true}
+          bannerImage={null}
+          signatureImage={null}
+          showClinicLogo={true}
+          showClinicEmail={true}
+          showAllergyWarning={true}
+          returnPage="consultation"
           go={() => {}}
         />,
       )

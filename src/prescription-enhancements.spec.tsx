@@ -23,11 +23,13 @@ import {
 const mockPatient: Patient = {
   id: "P-101",
   name: "Vikram Mehta",
-  age: "52",
+  initials: "VM",
+  age: 52,
   gender: "Male",
   phone: "9876543210",
+  lastVisit: "Today",
   allergies: ["Penicillin"],
-  medical_conditions: "Hypertension",
+  conditions: ["Hypertension"],
 }
 
 const mockVitals: Vitals = {
@@ -49,7 +51,7 @@ const mockConsultationData: ConsultationData = {
   conditions: ["Hypertension"],
   medicines: [
     {
-      id: "med-1",
+      id: 1,
       name: "6D BODYPROOF",
       formulation: "Tablet",
       strength: "5 mg",
@@ -61,7 +63,7 @@ const mockConsultationData: ConsultationData = {
       duration: "3 days",
     },
     {
-      id: "med-2",
+      id: 2,
       name: "PARACETAMOL",
       formulation: "Tablet",
       strength: "650 mg",
@@ -339,8 +341,9 @@ describe("Prescription, Print & UI Enhancements (Issues 13–18)", () => {
       expect(html).toContain("prescription-paper bill-paper")
       expect(html).toContain("bill-document")
 
-      // Headers and titles
-      expect(html).toContain("BILL / INVOICE")
+      // Headers without redundant centered BILL / INVOICE title bar
+      expect(html).not.toContain("doc-title-bar")
+      expect(html).not.toContain("BILL / INVOICE")
 
       // Patient details and invoice metadata
       expect(html).toContain("VIKRAM MEHTA")
@@ -437,7 +440,8 @@ describe("Prescription, Print & UI Enhancements (Issues 13–18)", () => {
       )
 
       expect(billHtml).not.toContain("status-pill")
-      expect(billHtml).toContain("BILL / INVOICE")
+      expect(billHtml).not.toContain("doc-title-bar")
+      expect(billHtml).not.toContain("BILL / INVOICE")
       expect(billHtml).toContain("ANANYA IYER")
       expect(billHtml).toContain("123 HEALTHCARE BOULEVARD, MEDICAL DISTRICT")
       expect(billHtml).toContain("AMOUNT PAID")

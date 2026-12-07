@@ -1766,14 +1766,14 @@ export function DischargePage({
               <div className="dsc-subblock">
                 <h3 className="dsc-subblock-title">Authorised Signatory</h3>
                 <div className="form-grid two">
-                  <Field label="Consultant Name">
+                  <Field label="Incharge Dr.">
                     <AttendingDoctorSelect
                       name="consultantName"
                       value={consultantName}
                       desktopSession={desktopSession}
                       onChange={(val) => setConsultantName(val)}
                       onSelectDoctor={(doc) => setConsultantName(doc.name)}
-                      placeholder="Attending Consultant"
+                      placeholder="Incharge Dr."
                     />
                   </Field>
                   <Field label="RMO (Resident Medical Officer)">

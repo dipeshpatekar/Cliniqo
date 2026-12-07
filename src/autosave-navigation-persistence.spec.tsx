@@ -24,8 +24,7 @@ describe("Cliniqo Complete Auto-Save, Navigation Persistence & Patient Consultat
     doctor_name: "Dr. A. Sharma",
     clinic_name: "Lifeline Clinic",
     role: "DOCTOR",
-    email: "doctor@lifeline.test",
-    session_token: "mock-token",
+    doctor_email: "doctor@lifeline.test",
     expires_at: Math.floor(Date.now() / 1000) + 86400,
   }
 
@@ -290,7 +289,7 @@ describe("Cliniqo Complete Auto-Save, Navigation Persistence & Patient Consultat
           },
         ],
       }),
-      sync_status: "LOCAL_ONLY",
+      sync_status: "PENDING",
       server_version: 0,
       local_version: 1,
       updated_at: "2026-11-20T10:35:00",
@@ -390,7 +389,7 @@ describe("Cliniqo Complete Auto-Save, Navigation Persistence & Patient Consultat
         chief_complaint: "Cough",
         diagnosis: "Bronchitis",
         clinical_snapshot_json: null,
-        sync_status: "LOCAL_ONLY",
+        sync_status: "PENDING",
         server_version: 0,
         local_version: 1,
         updated_at: "2026-11-20T10:00:00",

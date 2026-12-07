@@ -680,7 +680,7 @@ export function Setup({
                     placeholder="Registration number"
                   />
                 </Field>
-                <Field label="Mobile number" required>
+                <Field label="Phone" required>
                   <TextInput
                     required
                     value={mobile}

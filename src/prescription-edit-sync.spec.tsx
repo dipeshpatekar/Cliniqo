@@ -38,10 +38,12 @@ describe("Prescription Edit Modal — Reason Removal & Medicine Data Sync Suite"
   const mockPatient: Patient = {
     id: "pat-123",
     displayId: "AAA-0026",
-    fullName: "Himesh Reshmiya",
-    mobile: "9876543210",
-    ageYears: 34,
+    name: "Himesh Reshmiya",
+    initials: "HR",
+    age: 34,
     gender: "Male",
+    phone: "9876543210",
+    lastVisit: "Today",
     createdAt: "2026-11-18T10:00:00Z",
     allergies: ["Penicillin"],
     conditions: ["Hypertension"],
@@ -67,6 +69,8 @@ describe("Prescription Edit Modal — Reason Removal & Medicine Data Sync Suite"
       frequency: "Once daily",
       duration: "3 days",
       food: "After food",
+      route: "Oral",
+      directions: "",
     },
   ]
 
@@ -271,6 +275,8 @@ describe("Prescription Edit Modal — Reason Removal & Medicine Data Sync Suite"
         frequency: "Twice daily morning and night",
         duration: "30 days",
         food: "Rinse mouth after use",
+        route: "Inhalation",
+        directions: "Rinse mouth after use",
       }
 
       const html = renderToString(
@@ -372,6 +378,8 @@ describe("Prescription Edit Modal — Reason Removal & Medicine Data Sync Suite"
               frequency: "Twice daily",
               duration: "5 days",
               food: "After food",
+              route: "Oral",
+              directions: "",
             },
             {
               id: 2,
@@ -382,6 +390,8 @@ describe("Prescription Edit Modal — Reason Removal & Medicine Data Sync Suite"
               frequency: "As needed",
               duration: "3 days",
               food: "After food",
+              route: "Oral",
+              directions: "",
             },
           ]}
           initialVitals={mockVitals}
@@ -418,6 +428,7 @@ describe("Prescription Edit Modal — Reason Removal & Medicine Data Sync Suite"
           ]}
           onChange={vi.fn()}
           placeholder="Search medicine"
+          emptyMessage="No matches found"
           ariaLabel="Search and select medicine"
         />,
       )
@@ -514,7 +525,6 @@ describe("Prescription Edit Modal — Reason Removal & Medicine Data Sync Suite"
         revision_number: 1,
         status: "ACTIVE",
         items_json: JSON.stringify(mockMedicines),
-        reason_for_revision: null,
         sync_status: "PENDING",
         server_version: 1,
         local_version: 1,
@@ -559,7 +569,6 @@ describe("Prescription Edit Modal — Reason Removal & Medicine Data Sync Suite"
         revision_number: 2,
         status: "ACTIVE",
         items_json: JSON.stringify(mockMedicines),
-        reason_for_revision: "Prescription revision",
         sync_status: "PENDING",
         server_version: 1,
         local_version: 1,

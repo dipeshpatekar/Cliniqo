@@ -23,7 +23,7 @@ describe("Auth Flow Regression: Registration to Profile Setup Navigation", () =>
       expect(html).toContain("Create your account")
       expect(html).toContain("Full name")
       expect(html).toContain("Professional email")
-      expect(html).toContain("Mobile number")
+      expect(html).toContain("Phone")
       expect(html).toContain("Password")
       expect(html).toContain("Confirm password")
       expect(html).toContain("Profile Setup")

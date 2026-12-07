@@ -81,7 +81,7 @@ export function Register({ go, onRegisterSuccess }: RegisterProps) {
     if (!emailPattern.test(email))
       nextErrors.email = "Enter a valid professional email"
     if (mobile.length !== 10)
-      nextErrors.mobile = "Enter a valid 10-digit mobile number"
+      nextErrors.mobile = "Enter a valid 10-digit phone number"
     if (!passwordChecks.every(Boolean))
       nextErrors.password =
         "Use 8+ characters with uppercase, lowercase, and a number"
@@ -294,7 +294,7 @@ export function Register({ go, onRegisterSuccess }: RegisterProps) {
                   )}
                 </label>
                 <label className="auth-field">
-                  <span>Mobile number</span>
+                  <span>Phone</span>
                   <div
                     className={cn(
                       "auth-input-wrap",
@@ -313,7 +313,7 @@ export function Register({ go, onRegisterSuccess }: RegisterProps) {
                         )
                         clearFieldError("mobile")
                       }}
-                      placeholder="10-digit mobile number"
+                      placeholder="10-digit phone number"
                       aria-invalid={Boolean(errors.mobile)}
                     />
                   </div>

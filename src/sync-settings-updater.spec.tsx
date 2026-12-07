@@ -77,7 +77,6 @@ describe("Cliniqo Auto-Updater Two-Phase UI & Prescription Revision Draft Isolat
       prescription_number: "RX-2026-0001",
       revision_number: 1,
       status: "ACTIVE",
-      reason_for_revision: null,
       items_json: JSON.stringify([
         {
           id: 1,
@@ -92,7 +91,7 @@ describe("Cliniqo Auto-Updater Two-Phase UI & Prescription Revision Draft Isolat
           directions: "Swallow whole",
         },
       ]),
-      sync_status: "LOCAL_ONLY",
+      sync_status: "PENDING",
       server_version: 0,
       local_version: 1,
       created_at: "2026-11-28T09:00:00Z",
@@ -110,7 +109,6 @@ describe("Cliniqo Auto-Updater Two-Phase UI & Prescription Revision Draft Isolat
         consultation_id: "consult_fin_2",
         revision_number: 2,
         status: "ACTIVE",
-        reason_for_revision: "Updated strength",
       },
     ])
 
@@ -127,7 +125,7 @@ describe("Cliniqo Auto-Updater Two-Phase UI & Prescription Revision Draft Isolat
         clinical_snapshot_json: JSON.stringify({ vitals: { temperature: "100.4" } }),
       },
       reviseBridge: desktopBridge.reviseLocalPrescription,
-      getPrescriptionsBridge: desktopBridge.getLocalPrescriptions,
+      fetchPrescriptionsBridge: desktopBridge.getLocalPrescriptions,
     })
 
     expect(revised.revision_number).toBe(2)

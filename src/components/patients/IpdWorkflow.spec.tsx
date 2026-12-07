@@ -14,6 +14,8 @@ import { PrescriptionSettings } from "../settings/PrescriptionSettings"
 import {
   formatDoctorDisplayName,
   isValidDoctorName,
+  resolveAdditionalConsultantNames,
+  resolvePatientAttendingDoctor,
   resolveRegisteredDoctorProfile,
   saveDischargeClinicConfig,
 } from "./ipdHelpers"
@@ -26,6 +28,9 @@ import {
   saveBrowserPatientsStore,
   updateIpdAdmission,
   updateIpdDischargeCard,
+  type DesktopSessionContext,
+  type LocalIpdAdmissionRecord,
+  type LocalIpdDischargeRecord,
 } from "../../desktop/desktop-bridge"
 import type { Patient } from "../../types"
 import {
@@ -460,7 +465,9 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
       />,
     ).replace(/<!-- -->/g, "")
     expect(dashHtml).toContain("Admitted (IPD)")
-    expect(dashHtml).toContain("IPD · Admitted")
+    expect(dashHtml).toContain("ipd-admitted-pill")
+    expect(dashHtml).toContain(">IPD<")
+    expect(dashHtml).toContain(">Admitted<")
   })
 
   it("handles legacy browser IPD store records with udi_id and missing uhid without code.match crash", async () => {
@@ -647,10 +654,22 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
           uhid: adm.uhid,
           admission_number: adm.admission_number,
           discharge_number: "DRAFT",
+          admission_date: adm.admission_date,
           discharge_date: "2026-11-15T17:00",
           nature_of_discharge: "Discharged",
           final_diagnosis: "COPD with Type 2 Respiratory Failure",
+          treatment_summary: "",
+          procedures: [],
+          discharge_medicines: [],
+          discharge_instructions: "",
+          follow_up_recommendations: "",
+          attending_doctor_name: adm.attending_doctor_name,
+          department: adm.department,
+          ward: adm.ward,
+          room: adm.room,
+          bed: adm.bed,
           condition_at_discharge: "Improved",
+          sync_status: "PENDING",
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
           local_version: 1,
@@ -825,7 +844,7 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
     expect(previewHtml).toContain("ASHABAI THOKAL")
     expect(previewHtml).toContain("A/P NAYFAD")
     expect(previewHtml).toContain(edited.uhid)
-    expect(previewHtml).toContain('<small class="dsc-sig-designation">Consultant</small>')
+    expect(previewHtml).toContain('<small class="dsc-sig-designation">Incharge Dr.</small>')
     expect(previewHtml).toContain('<small class="dsc-sig-designation">RMO</small>')
     expect(previewHtml).toContain("91460 62047")
     expect(previewHtml).toContain("Medical Management")
@@ -909,11 +928,25 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
       admission_date: "2026-11-20T10:00:00.000Z",
       discharge_date: "2026-11-24T12:00:00.000Z",
       final_diagnosis: "Bilateral Lobar Pneumonia",
+      treatment_summary: "",
+      procedures: [],
+      discharge_medicines: [],
+      discharge_instructions: "",
+      follow_up_recommendations: "",
+      attending_doctor_name: "Dr. Dilip Bambale",
+      department: "General Medicine",
+      ward: "General Ward",
+      room: "101",
+      bed: "B1",
       consultant_name: "Dr. Dilip Bambale",
       nature_of_discharge: "Discharged",
-      vitals: { systolic: "120", diastolic: "80", heart_rate: "76", spo2: "98", temperature: "98.4" },
+      vitals: { systolic: "120", diastolic: "80", heart_rate: "76", spo2: "98", temperature: "98.4", height: "", weight: "" },
       radiological_investigations: [],
       pathological_investigations: [],
+      sync_status: "SYNCED",
+      local_version: 1,
+      created_at: "2026-11-24T12:00:00.000Z",
+      updated_at: "2026-11-24T12:00:00.000Z",
     }
 
     const previewHtml = renderToString(
@@ -927,12 +960,18 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
           uhid: "HMS-MUM-2026-000001",
           admission_number: "ADM-HMS-MUM-2026-000001",
           admission_date: "2026-11-20T10:00:00.000Z",
+          discharged_at: "2026-11-24T12:00:00.000Z",
+          admission_reason: "Breathlessness",
           diagnosis: "Bilateral Lobar Pneumonia",
+          attending_doctor_name: "Dr. Dilip Bambale",
+          department: "General Medicine",
+          ward: "General Ward",
+          room: "101",
+          bed: "B1",
+          has_discharge_card: true,
           status: "DISCHARGED",
           local_version: 1,
-          server_version: 0,
-          dirty_flag: 0,
-          sync_state: "SYNCED",
+          sync_status: "SYNCED",
           created_at: "2026-11-20T10:00:00.000Z",
           updated_at: "2026-11-20T10:00:00.000Z",
         }}
@@ -947,7 +986,7 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
     expect(previewHtml).toContain(sessionDoctorName)
     expect(previewHtml).toContain("dsc-sig-designation")
     expect(previewHtml).toContain('<small class="dsc-sig-designation">RMO</small>')
-    expect(previewHtml).toContain('<small class="dsc-sig-designation">Consultant</small>')
+    expect(previewHtml).toContain('<small class="dsc-sig-designation">Incharge Dr.</small>')
     expect(previewHtml).toContain("Dr. Dilip Bambale")
     expect(previewHtml).toContain("Page 1 of 1")
 
@@ -963,12 +1002,18 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
           uhid: "HMS-MUM-2026-000001",
           admission_number: "ADM-HMS-MUM-2026-000001",
           admission_date: "2026-11-20T10:00:00.000Z",
+          discharged_at: null,
+          admission_reason: "Breathlessness",
           diagnosis: "Bilateral Lobar Pneumonia",
+          attending_doctor_name: "Dr. Dilip Bambale",
+          department: "General Medicine",
+          ward: "General Ward",
+          room: "101",
+          bed: "B1",
+          has_discharge_card: false,
           status: "ADMITTED",
           local_version: 1,
-          server_version: 0,
-          dirty_flag: 0,
-          sync_state: "SYNCED",
+          sync_status: "SYNCED",
           created_at: "2026-11-20T10:00:00.000Z",
           updated_at: "2026-11-20T10:00:00.000Z",
         }}
@@ -1041,9 +1086,11 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
           id: "pat-layout-1",
           displayId: "AAA-0010",
           name: "Test Patient",
+          initials: "TP",
           age: 40,
           gender: "Male",
           phone: "9999999999",
+          lastVisit: "20/11/2026",
           allergies: [],
           conditions: [],
         }}
@@ -1054,12 +1101,18 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
           uhid: "HMS-MUM-2026-000010",
           admission_number: "ADM-HMS-MUM-2026-000010",
           admission_date: "2026-11-20T10:00:00.000Z",
+          discharged_at: null,
+          admission_reason: "Viral Fever",
           diagnosis: "Viral Fever",
+          attending_doctor_name: "Dr. Test",
+          department: "General Medicine",
+          ward: "General Ward",
+          room: "101",
+          bed: "B1",
+          has_discharge_card: false,
           status: "ADMITTED",
           local_version: 1,
-          server_version: 0,
-          dirty_flag: 0,
-          sync_state: "SYNCED",
+          sync_status: "SYNCED",
           created_at: "2026-11-20T10:00:00.000Z",
           updated_at: "2026-11-20T10:00:00.000Z",
         }}
@@ -1071,10 +1124,22 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
           uhid: "HMS-MUM-2026-000010",
           admission_number: "ADM-HMS-MUM-2026-000010",
           discharge_number: "DSC-0010",
+          admission_date: "2026-11-20T10:00:00.000Z",
           discharge_date: "2026-11-21T10:00:00.000Z",
           final_diagnosis: "Viral Fever",
+          treatment_summary: "",
+          procedures: [],
+          discharge_medicines: [],
+          discharge_instructions: "",
+          follow_up_recommendations: "",
+          attending_doctor_name: "Dr. Test",
+          department: "General Medicine",
+          ward: "General Ward",
+          room: "101",
+          bed: "B1",
           emergency_contact_number: "+91 98765 43210",
           emergency_warning_message: "Contact emergency desk immediately",
+          sync_status: "SYNCED",
           created_at: "2026-11-21T10:00:00.000Z",
           updated_at: "2026-11-21T10:00:00.000Z",
           local_version: 1,
@@ -1103,6 +1168,8 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
           phone: "+91 98201 11223",
           lastVisit: "30/11/2026",
           address: "Sample Address",
+          allergies: [],
+          conditions: [],
         }}
         admission={{
           id: "sample-a",
@@ -1166,7 +1233,8 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
           doctor_name: "Dr. Real LoggedIn",
           doctor_email: "real@clinic.com",
           clinic_id: testClinicId,
-          access_token: "tok",
+          role: "DOCTOR",
+          expires_at: Math.floor(Date.now() / 1000) + 3600,
         }}
         returnPage="settings"
         isSamplePreview={true}
@@ -1181,7 +1249,7 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
     expect(samplePreviewHtml).toContain("SAM2026000001")
     expect(samplePreviewHtml).toContain("202600001")
     expect(samplePreviewHtml).toContain("Sample Consultant")
-    expect(samplePreviewHtml).toContain('<small class="dsc-sig-designation">Consultant</small>')
+    expect(samplePreviewHtml).toContain('<small class="dsc-sig-designation">Incharge Dr.</small>')
     expect(samplePreviewHtml).toContain("<strong>Doctor</strong>")
     expect(samplePreviewHtml).toContain('<small class="dsc-sig-designation">RMO</small>')
     expect(samplePreviewHtml).toContain("Page 1 of 1")
@@ -1247,6 +1315,8 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
       condition_at_discharge: "Improved",
       final_diagnosis: "Acute Appendicitis — Post-op",
       treatment_summary: "Appendectomy and IV antibiotics",
+      procedures: [],
+      discharge_medicines: [],
       discharge_instructions: "Keep wound clean and dry",
       follow_up_recommendations: "Review after 7 days",
       consultant_name: "Dr. Historical Final Consultant",
@@ -1283,7 +1353,6 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
     const adm = await admitPatientToIpd({
       clinic_id: clinicId,
       patient_id: patient.id,
-      uhid: patient.uhid!,
       admission_date: "2026-12-01T09:00",
       admission_reason: "Acute pain abdomen",
       diagnosis: "Acute Pancreatitis",
@@ -1303,6 +1372,8 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
       condition_at_discharge: "Stable",
       final_diagnosis: "Acute Gastritis",
       treatment_summary: "IV Pantoprazole and oral antacids",
+      procedures: [],
+      discharge_medicines: [],
       discharge_instructions: "Avoid spicy food",
       follow_up_recommendations: "OPD after 5 days",
       consultant_name: "Dr. Flow Consultant",
@@ -1332,6 +1403,7 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
     const manyRad = Array.from({ length: 10 }, (_, i) => ({
       date: "2026-12-01",
       name: `Radiology Scan ${i + 1}`,
+      findings: `Within expected post-treatment range (${i + 1})`,
     }))
     const longCourse = Array.from(
       { length: 12 },
@@ -1464,7 +1536,6 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
     const adm = await admitPatientToIpd({
       clinic_id: clinicId,
       patient_id: patient.id,
-      uhid: patient.uhid!,
       admission_date: "2026-12-01T09:00",
       admission_reason: "Fever",
       diagnosis: "Viral Fever",
@@ -1482,6 +1553,8 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
       condition_at_discharge: "Improved",
       final_diagnosis: "Viral Fever",
       treatment_summary: "Supportive care",
+      procedures: [],
+      discharge_medicines: [],
       discharge_instructions: "Rest",
       follow_up_recommendations: "OPD in 5 days",
       consultant_name: "Dr. Consultant",
@@ -1594,7 +1667,7 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
     const clinicId = `clinic-dsc-meds-${Date.now()}`
     const patient: Patient = {
       id: "pat-dsc-meds-1",
-      patient_id: "AAA-0999",
+      displayId: "AAA-0999",
       uhid: "HMS2026000999",
       name: "Rahul Sharma",
       initials: "RS",
@@ -1603,8 +1676,8 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
       phone: "9876500001",
       address: "42 Park Avenue, Medical District",
       allergies: [],
+      conditions: [],
       lastVisit: "03/12/2026",
-      status: "Active",
     }
     const admission: LocalIpdAdmissionRecord = {
       id: "adm-dsc-meds-1",
@@ -1614,8 +1687,17 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
       admission_number: "2026000999",
       attending_doctor_name: "Dr. Dilip Bambale",
       admission_date: "2026-12-01T10:00",
+      discharged_at: null,
+      admission_reason: "Viral Fever",
+      diagnosis: "Viral Fever",
+      department: "General Medicine",
+      ward: "General Ward",
+      room: "101",
+      bed: "B1",
       status: "UNDER_TREATMENT",
       has_discharge_card: false,
+      sync_status: "PENDING",
+      local_version: 1,
       created_at: "2026-12-01T10:00:00Z",
       updated_at: "2026-12-01T10:00:00Z",
     }
@@ -1625,6 +1707,7 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
       patient_id: patient.id,
       admission_id: admission.id,
       uhid: patient.uhid!,
+      admission_number: admission.admission_number,
       discharge_number: "DSC-2026-0999",
       admission_date: admission.admission_date,
       discharge_date: "2026-12-03T11:00",
@@ -1647,7 +1730,13 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
       discharge_instructions: "Adequate hydration",
       follow_up_recommendations: "Review after 5 days",
       attending_doctor_name: "Dr. Dilip Bambale",
+      department: "General Medicine",
+      ward: "General Ward",
+      room: "101",
+      bed: "B1",
       condition_at_discharge: "Improved",
+      sync_status: "PENDING",
+      local_version: 1,
       created_at: "2026-12-03T11:00:00Z",
       updated_at: "2026-12-03T11:00:00Z",
     }
@@ -1705,7 +1794,6 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
       lastVisit: "04/12/2026",
       allergies: [],
       conditions: [],
-      careType: "IPD",
       uhid: "HMS-2026-0091",
     }
 
@@ -1791,26 +1879,28 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
         onSuccess={vi.fn()}
       />,
     ).replace(/<!-- -->/g, "")
-    expect(modalHtml).toContain("Attending Doctor(s)")
+    expect(modalHtml).toContain("Incharge Dr.")
     expect(modalHtml).toContain("Add Doctor")
-    expect(modalHtml).toContain("Additional Consultants")
+    expect(modalHtml).toContain("Incharge Dr. 2")
+    expect(modalHtml).toContain("Incharge Dr. 3")
     expect(modalHtml).toContain("Dr. Arvind Joshi")
     expect(modalHtml).toContain("Dr. Neha Kulkarni")
     expect(modalHtml).toContain("Dr. Vikram Patel")
     expect(modalHtml).toContain('aria-label="Remove Doctor 2"')
     expect(modalHtml).toContain('aria-label="Remove Doctor 3"')
 
-    // OverviewTab & IpdAdmissionsTab display Primary and Additional Consultant(s)
+    // OverviewTab & IpdAdmissionsTab display sequential Incharge Dr. designations
     const overviewHtml = renderToString(
       <OverviewTab
         go={vi.fn()}
+        hasHistory={false}
         patient={patient}
         ipdAdmissions={[afterUnrelatedUpdate]}
       />,
     ).replace(/<!-- -->/g, "")
-    expect(overviewHtml).toContain("Dr. Arvind Joshi")
-    expect(overviewHtml).toContain("Additional Consultant(s)")
-    expect(overviewHtml).toContain("Dr. Neha Kulkarni, Dr. Vikram Patel")
+    expect(overviewHtml).toContain("<dt>Incharge Dr.</dt><dd>Dr. Arvind Joshi</dd>")
+    expect(overviewHtml).toContain("<dt>Incharge Dr. 2</dt><dd>Dr. Neha Kulkarni</dd>")
+    expect(overviewHtml).toContain("<dt>Incharge Dr. 3</dt><dd>Dr. Vikram Patel</dd>")
 
     const admissionsHtml = renderToString(
       <IpdAdmissionsTab
@@ -1818,10 +1908,11 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
         admissions={[afterUnrelatedUpdate]}
       />,
     ).replace(/<!-- -->/g, "")
-    expect(admissionsHtml).toContain("Additional Consultant(s)")
-    expect(admissionsHtml).toContain("Dr. Neha Kulkarni, Dr. Vikram Patel")
+    expect(admissionsHtml).toContain("<dt>Incharge Dr.</dt><dd>Dr. Arvind Joshi</dd>")
+    expect(admissionsHtml).toContain("<dt>Incharge Dr. 2</dt><dd>Dr. Neha Kulkarni</dd>")
+    expect(admissionsHtml).toContain("<dt>Incharge Dr. 3</dt><dd>Dr. Vikram Patel</dd>")
 
-    // DischargeCard snapshots and renders Primary + Additional Consultant(s)
+    // DischargeCard snapshots and renders Incharge Dr., Incharge Dr. 2, Incharge Dr. 3
     const dischargeRecord = await dischargeIpdPatient({
       clinic_id: clinicId,
       admission_id: admitted.id,
@@ -1851,9 +1942,16 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
     expect(dischargeHeaderHtml).not.toContain("DR. ARVIND JOSHI")
     expect(dischargeHeaderHtml).not.toContain("DR. NEHA KULKARNI")
     expect(dischargeHeaderHtml).not.toContain("DR. VIKRAM PATEL")
+    const dischargePatientInfoHtml = dischargeHtml.slice(
+      dischargeHtml.indexOf('<section class="dsc-patient-info">'),
+      dischargeHtml.indexOf("</section>", dischargeHtml.indexOf('<section class="dsc-patient-info">')) +
+        "</section>".length,
+    )
+    expect(dischargePatientInfoHtml).toContain("<span>INCHARGE DR.</span><strong>DR. ARVIND JOSHI</strong>")
+    expect(dischargePatientInfoHtml).toContain("<span>INCHARGE DR. 2</span><strong>DR. NEHA KULKARNI</strong>")
+    expect(dischargePatientInfoHtml).toContain("<span>INCHARGE DR. 3</span><strong>DR. VIKRAM PATEL</strong>")
+    expect(dischargePatientInfoHtml).toContain("<span>PHONE</span>")
     expect(dischargeHtml).toContain("Dr. Arvind Joshi")
-    expect(dischargeHtml).not.toContain("Dr. Neha Kulkarni")
-    expect(dischargeHtml).not.toContain("Dr. Vikram Patel")
   })
 
   it("renders Discharge Card banner on page 1 only by default, and repeats on subsequent pages when enabled in settings", () => {
@@ -1879,7 +1977,6 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
       lastVisit: "04/12/2026",
       allergies: [],
       conditions: [],
-      careType: "IPD",
       uhid: "HMS-2026-0111",
     }
     const longAdmission: any = {
@@ -1968,7 +2065,6 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
       lastVisit: "04/12/2026",
       allergies: [],
       conditions: [],
-      careType: "IPD",
       uhid: "HMS-2026-0222",
     }
     const admission: any = {
@@ -2046,5 +2142,322 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
     expect(html).toContain("Hb 12.1")
     expect(html).toContain("Electrolytes")
     expect(html).toContain("Urine R/M")
+  })
+
+  it("handles consultant deduplication, missing doctors, long multi-consultant names, and sample-vs-actual print container parity", async () => {
+    expect(
+      resolveAdditionalConsultantNames(
+        [
+          { name: "Arvind Joshi" },
+          { name: "Neha Kulkarni" },
+          { name: "dr. neha kulkarni" },
+          { name: "N/A" },
+          { name: "—" },
+          { name: "Vikram Patel" },
+        ],
+        "Dr. Arvind Joshi",
+      ),
+    ).toEqual(["Dr. Neha Kulkarni", "Dr. Vikram Patel"])
+
+    const patient: Patient = {
+      id: "pat-multi-doc-edge",
+      displayId: "AAA-0088",
+      name: "Meera Narayanan",
+      initials: "MN",
+      age: 48,
+      gender: "Female",
+      phone: "9876543210",
+      address: "Mumbai",
+      lastVisit: "2026-12-06",
+      allergies: [],
+      conditions: [],
+    }
+
+    const noDoctorsAdmission = {
+      id: "adm-no-doc",
+      clinic_id: "clinic-edge",
+      patient_id: patient.id,
+      uhid: "HMS-2026-0088",
+      admission_number: "IPD-0088",
+      admission_date: "2026-12-01T09:00",
+      status: "ADMITTED",
+      admission_reason: "Observation",
+      diagnosis: "Observation",
+      attending_doctor_name: "N/A",
+      additional_doctors: [{ name: "—" }, { name: "unknown" }],
+      has_discharge_card: false,
+      sync_status: "PENDING",
+      local_version: 1,
+      created_at: "2026-12-01T09:00:00Z",
+      updated_at: "2026-12-01T09:00:00Z",
+    } as any
+
+    const overviewNoDocs = renderToString(
+      <OverviewTab
+        go={vi.fn()}
+        hasHistory={false}
+        patient={patient}
+        ipdAdmissions={[noDoctorsAdmission]}
+      />,
+    ).replace(/<!-- -->/g, "")
+    expect(overviewNoDocs).not.toContain("Incharge Dr.")
+    expect(overviewNoDocs).not.toContain("Incharge Dr. 2")
+
+    const tabsNoDocs = renderToString(
+      <IpdAdmissionsTab patient={patient} admissions={[noDoctorsAdmission]} />,
+    ).replace(/<!-- -->/g, "")
+    expect(tabsNoDocs).not.toContain("Incharge Dr.")
+    expect(tabsNoDocs).not.toContain("Incharge Dr. 2")
+
+    const multiLongAdmission = {
+      ...noDoctorsAdmission,
+      id: "adm-long-docs",
+      status: "DISCHARGED",
+      attending_doctor_name: "Dr. Chandrashekhar Venkataraman",
+      additional_doctors: [
+        { name: "Dr. Chandrashekhar Venkataraman" },
+        { name: "Dr. Padmavathi Krishnamurthy" },
+        { name: "Dr. Subramanian Balasubramanian" },
+        { name: "dr. padmavathi krishnamurthy" },
+      ],
+    } as any
+
+    const multiLongDischarge = {
+      id: "dsc-long-docs",
+      clinic_id: "clinic-edge",
+      patient_id: patient.id,
+      admission_id: multiLongAdmission.id,
+      uhid: multiLongAdmission.uhid,
+      admission_number: multiLongAdmission.admission_number,
+      discharge_number: "DSC-2026-0088",
+      admission_date: multiLongAdmission.admission_date,
+      discharge_date: "2026-12-06T12:00",
+      attending_doctor_name: multiLongAdmission.attending_doctor_name,
+      consultant_name: multiLongAdmission.attending_doctor_name,
+      additional_doctors: multiLongAdmission.additional_doctors,
+      rmo_name: "Dr. Clinic Owner",
+      nature_of_discharge: "Discharged",
+      final_diagnosis: "Recovered",
+      treatment_summary: "Conservative care",
+      procedures: [],
+      discharge_medicines: [],
+      discharge_instructions: "Follow up after 7 days",
+      follow_up_recommendations: "",
+      condition_at_discharge: "Improved",
+      sync_status: "PENDING",
+      local_version: 1,
+      created_at: "2026-12-06T12:00:00Z",
+      updated_at: "2026-12-06T12:00:00Z",
+    } as any
+
+    const actualHtml = renderToString(
+      <DischargePreview
+        go={vi.fn()}
+        patient={patient}
+        admission={multiLongAdmission}
+        dischargeRecord={multiLongDischarge}
+        clinicId="clinic-edge"
+        isSamplePreview={false}
+        onEditDischarge={vi.fn()}
+      />,
+    ).replace(/<!-- -->/g, "")
+
+    const sampleHtml = renderToString(
+      <DischargePreview
+        go={vi.fn()}
+        patient={patient}
+        admission={multiLongAdmission}
+        dischargeRecord={multiLongDischarge}
+        clinicId="clinic-edge"
+        isSamplePreview={true}
+        onEditDischarge={vi.fn()}
+      />,
+    ).replace(/<!-- -->/g, "")
+
+    expect(actualHtml).toContain('class="discharge-print-sheets is-preview"')
+    expect(actualHtml).toContain('class="prescription-paper discharge-print-paper"')
+    expect(sampleHtml).toContain('class="discharge-print-sheets is-preview"')
+    expect(sampleHtml).toContain('class="prescription-paper discharge-print-paper"')
+    expect(actualHtml).toContain("<span>INCHARGE DR.</span><strong>DR. CHANDRASHEKHAR VENKATARAMAN</strong>")
+    expect(actualHtml).toContain("<span>INCHARGE DR. 2</span><strong>DR. PADMAVATHI KRISHNAMURTHY</strong>")
+    expect(actualHtml).toContain("<span>INCHARGE DR. 3</span><strong>DR. SUBRAMANIAN BALASUBRAMANIAN</strong>")
+    expect(actualHtml).not.toContain("INCHARGE DR. 4")
+    expect(actualHtml).toContain('<small class="dsc-sig-designation">Incharge Dr.</small>')
+    expect(actualHtml).toContain('<small class="dsc-sig-designation">RMO</small>')
+    expect(sampleHtml).toContain("<span>INCHARGE DR.</span><strong>SAMPLE CONSULTANT</strong>")
+    expect(sampleHtml).toContain('<small class="dsc-sig-designation">Incharge Dr.</small>')
+    expect(actualHtml).toContain("Page 1 of ")
+
+    const fs = await import("fs")
+    const cssText = fs.readFileSync("src/index.css", "utf8")
+    expect(cssText).toMatch(
+      /\.discharge-print-sheets\.is-preview\s*\{[^}]*width:\s*100%/,
+    )
+  })
+
+  it("keeps OPD and IPD doctor assignments independent, stacks Incharge Dr. 2+ vertically below Incharge Dr., and aligns IPD Admission Details fields cleanly", async () => {
+    const clinicId = "clinic-opd-ipd-indep"
+    const opdPatient: Patient = {
+      id: "pat-shraddha",
+      displayId: "AAA-0010",
+      patientCode: "AAA-0010",
+      name: "Shraddha",
+      initials: "S",
+      age: 26,
+      gender: "Female",
+      phone: "9876543210",
+      lastVisit: "07/12/2026",
+      allergies: [],
+      conditions: [],
+      attendingDoctorId: "doc-opd",
+      attendingDoctorName: "Dipesh Patekar",
+      attendingDoctorQualification: "MD",
+      attendingDoctorRegistration: "MMC-1001",
+    }
+
+    // 1. Admit existing OPD patient to IPD with different IPD Incharge Dr. 1 & 2
+    const adm = await admitPatientToIpd({
+      clinic_id: clinicId,
+      patient_id: opdPatient.id,
+      admission_date: "2026-12-07T09:48",
+      admission_reason: "High fever",
+      diagnosis: "Viral pyrexia",
+      attending_doctor_id: "doc-ipd-1",
+      attending_doctor_name: "Gargi More",
+      additional_doctors: [{ id: "doc-ipd-2", name: "Aachal Rakede" }],
+      department: "General Medicine",
+      ward: "General Ward",
+      room: "01",
+      bed: "01",
+    })
+
+    // PatientProfile / resolvePatientAttendingDoctor must retain OPD Incharge (Dipesh Patekar)
+    expect(resolvePatientAttendingDoctor(opdPatient, [], [adm])).toBe("Dr. Dipesh Patekar")
+
+    const patientWithIpdStatus: Patient = {
+      ...opdPatient,
+      uhid: adm.uhid,
+      ipdStatus: adm.status,
+      activeAdmissionId: adm.id,
+    }
+
+    const profileHtml = renderToString(
+      <PatientProfile
+        go={vi.fn()}
+        patient={patientWithIpdStatus}
+        saveFeedback={null}
+        onDeletePatient={vi.fn()}
+      />,
+    ).replace(/<!-- -->/g, "")
+    expect(profileHtml).toContain('data-testid="patient-attending-doctor">Dr. Dipesh Patekar</strong>')
+    expect(profileHtml).not.toContain('data-testid="patient-attending-doctor">Dr. Gargi More</strong>')
+
+    // OverviewTab: Patient details retains OPD Incharge while Active IPD Admission shows stacked IPD doctors
+    const overviewHtml = renderToString(
+      <OverviewTab
+        go={vi.fn()}
+        patient={patientWithIpdStatus}
+        hasHistory={false}
+        consultations={[]}
+        prescriptions={[]}
+        ipdAdmissions={[adm]}
+      />,
+    ).replace(/<!-- -->/g, "")
+
+    expect(overviewHtml).toContain("<dt>Incharge Dr.</dt><dd>Dr. Dipesh Patekar</dd>")
+    expect(overviewHtml).toContain('data-testid="ipd-incharge-doctors-group"')
+    expect(overviewHtml).toContain(
+      '<div class="ipd-incharge-doctors-group" data-testid="ipd-incharge-doctors-group"><div class="ipd-incharge-doctor-item"><dt>Incharge Dr.</dt><dd>Dr. Gargi More</dd></div><div class="ipd-incharge-doctor-item"><dt>Incharge Dr. 2</dt><dd>Dr. Aachal Rakede</dd></div></div>',
+    )
+
+    // 2. Subsequent IPD admission update adds Dr. 3 and still leaves OPD doctor intact
+    const updatedAdm = await updateIpdAdmission({
+      clinic_id: clinicId,
+      admission_id: adm.id,
+      admission_reason: adm.admission_reason,
+      diagnosis: adm.diagnosis,
+      attending_doctor_id: adm.attending_doctor_id,
+      attending_doctor_name: "Gargi More",
+      additional_doctors: [
+        { id: "doc-ipd-2", name: "Aachal Rakede" },
+        { id: "doc-ipd-3", name: "Kranti Metkar" },
+      ],
+      department: adm.department,
+      ward: adm.ward,
+      room: adm.room,
+      bed: adm.bed,
+    })
+
+    expect(resolvePatientAttendingDoctor(patientWithIpdStatus, [], [updatedAdm])).toBe("Dr. Dipesh Patekar")
+    const updatedOverviewHtml = renderToString(
+      <OverviewTab
+        go={vi.fn()}
+        patient={patientWithIpdStatus}
+        hasHistory={false}
+        consultations={[]}
+        prescriptions={[]}
+        ipdAdmissions={[updatedAdm]}
+      />,
+    ).replace(/<!-- -->/g, "")
+    expect(updatedOverviewHtml).toContain(
+      '<div class="ipd-incharge-doctor-item"><dt>Incharge Dr. 3</dt><dd>Dr. Kranti Metkar</dd></div>',
+    )
+
+    // DischargePreview still uses IPD admission doctors cleanly
+    const dscPreviewHtml = renderToString(
+      <DischargePreview
+        go={vi.fn()}
+        patient={patientWithIpdStatus}
+        admission={updatedAdm}
+        dischargeRecord={null}
+        clinicId={clinicId}
+        isSamplePreview={false}
+        onEditDischarge={vi.fn()}
+      />,
+    ).replace(/<!-- -->/g, "")
+    expect(dscPreviewHtml).toContain("<span>INCHARGE DR.</span><strong>DR. GARGI MORE</strong>")
+    expect(dscPreviewHtml).toContain("<span>INCHARGE DR. 2</span><strong>DR. AACHAL RAKEDE</strong>")
+    expect(dscPreviewHtml).toContain("<span>INCHARGE DR. 3</span><strong>DR. KRANTI METKAR</strong>")
+
+    // Legacy IPD-only fallback still resolves admission doctor when patient has no OPD doctor or consultation
+    const legacyPatient: Patient = {
+      ...patientWithIpdStatus,
+      attendingDoctorId: undefined,
+      attendingDoctorName: undefined,
+    }
+    expect(resolvePatientAttendingDoctor(legacyPatient, [], [updatedAdm])).toBe("Dr. Gargi More")
+
+    // 3. Add New Patient -> IPD Admission Details uses aligned responsive 12-col grid without split squeeze
+    const newIpdFormHtml = renderToString(
+      <PatientForm
+        go={vi.fn()}
+        patient={null}
+        patients={[]}
+        onSave={vi.fn()}
+        onReviewPatient={vi.fn()}
+        nextPatientId="AAA-0011"
+        initialCareType="IPD"
+      />,
+    ).replace(/<!-- -->/g, "")
+    expect(newIpdFormHtml).toContain("IPD Admission Details")
+    expect(newIpdFormHtml).toContain('class="form-grid ipd-admission-grid"')
+    expect(newIpdFormHtml).not.toContain('class="patient-form-split"')
+    expect(newIpdFormHtml).toContain('name="department"')
+    expect(newIpdFormHtml).toContain('name="ward"')
+    expect(newIpdFormHtml).toContain('name="admissionDate"')
+    expect(newIpdFormHtml).toContain('name="ipdDiagnosis"')
+
+    const ipdSectionHtml = newIpdFormHtml.slice(newIpdFormHtml.indexOf("IPD Admission Details"))
+    const drIdx = ipdSectionHtml.indexOf("Incharge Dr.")
+    const deptIdx = ipdSectionHtml.indexOf("Department")
+    const dtIdx = ipdSectionHtml.indexOf("Admission Date &amp; Time")
+    expect(drIdx).toBeGreaterThan(-1)
+    expect(deptIdx).toBeGreaterThan(drIdx)
+    expect(dtIdx).toBeGreaterThan(deptIdx)
+
+    const fs = await import("fs")
+    const cssText = fs.readFileSync("src/index.css", "utf8")
+    expect(cssText).toMatch(/\.form-grid\.ipd-admission-grid\s*\{[^}]*grid-template-columns:\s*repeat\(12,\s*minmax\(0,\s*1fr\)\);/)
+    expect(cssText).toMatch(/\.details-list\s+\.ipd-incharge-doctors-group,\s*\.ipd-admission-meta\s+\.ipd-incharge-doctors-group/)
   })
 })

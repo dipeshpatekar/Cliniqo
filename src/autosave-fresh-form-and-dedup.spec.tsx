@@ -43,8 +43,7 @@ describe("Cliniqo – Critical Bug Fixes: Auto-Save Failure, Duplicate Patient P
     doctor_name: "Dr. A. Sharma",
     clinic_name: "Lifeline Clinic",
     role: "DOCTOR",
-    email: "doctor@lifeline.test",
-    session_token: "mock-token",
+    doctor_email: "doctor@lifeline.test",
     expires_at: Math.floor(Date.now() / 1000) + 86400,
   }
 
@@ -196,7 +195,7 @@ describe("Cliniqo – Critical Bug Fixes: Auto-Save Failure, Duplicate Patient P
           diagnosis: "Tension headache",
           vitals: { systolic: "120", diastolic: "80" },
         }),
-        sync_status: "LOCAL_ONLY",
+        sync_status: "PENDING",
         server_version: 0,
         local_version: 1,
         updated_at: "2026-11-20T10:30:00",

@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest"
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import { renderToString } from "react-dom/server"
 import { CompactField } from "./CompactField"
 import { Consultation } from "./Consultation"
@@ -98,6 +100,13 @@ describe("Consultation Components & UX", () => {
       expect(html).toContain("mmHg")
       expect(html).toContain('value="120"')
       expect(html).toContain('value="80"')
+    })
+
+    it("increases Vitals label font size in both modes and uses crisp white (#FFFFFF) only in dark mode", () => {
+      const css = readFileSync(resolve(process.cwd(), "src/index.css"), "utf8")
+      expect(css).toMatch(/\.compact-field>span\s*\{[^}]*color:\s*#526166;/)
+      expect(css).toMatch(/\.vitals-grid\s+\.compact-field>span\s*\{[^}]*font-size:\s*13px;/)
+      expect(css).toMatch(/\.dark\s+\.vitals-grid\s+\.compact-field>span\s*\{[^}]*color:\s*#FFFFFF\s*!important;/)
     })
   })
 
@@ -1664,6 +1673,107 @@ describe("Consultation Components & UX", () => {
       expect(html).toContain("RX-884920")
       expect(html).not.toContain("RX-PREVIEW")
       expect(html).toContain("Viewing finalized historical prescription <strong>RX-884920</strong>")
+    })
+  })
+
+  describe("Unsaved Changes Protection on New Consultation Page", () => {
+    const unsavedPatient: Patient = {
+      id: "pat-unsaved-consult",
+      displayId: "AAA-0501",
+      name: "Meera Kulkarni",
+      initials: "MK",
+      age: 36,
+      gender: "Female",
+      phone: "9823012345",
+      lastVisit: "06/12/2026",
+      allergies: [],
+      conditions: [],
+    }
+    const unsavedVitals: Vitals = {
+      systolic: "",
+      diastolic: "",
+      heartRate: "",
+      spo2: "",
+      bsl: "",
+      temperature: "",
+      height: "",
+      weight: "",
+    }
+    const unsavedData: ConsultationData = {
+      date: "2026-12-07",
+      time: "10:15",
+      chiefComplaint: "",
+      symptomDuration: "",
+      diagnosis: "",
+      medicines: [],
+      followUpDate: "",
+      followUpInstructions: "",
+    }
+
+    it("renders standardized Unsaved Changes dialog on Consultation page when active", () => {
+      const html = renderToString(
+        <Consultation
+          go={vi.fn()}
+          patient={unsavedPatient}
+          clinicalLibrary={defaultClinicalLibrary}
+          vitals={unsavedVitals}
+          onVitalsChange={vi.fn()}
+          data={unsavedData}
+          onDataChange={vi.fn()}
+          initialShowDiscardConfirm={true}
+        />,
+      ).replace(/<!-- -->/g, "")
+
+      expect(html).toContain("Unsaved Changes")
+      expect(html).toContain(
+        "You have unsaved changes. Are you sure you want to leave this page? Any information not saved will be lost.",
+      )
+      expect(html).toContain("Stay on Page")
+      expect(html).toContain("Save &amp; Leave")
+      expect(html).toContain("Discard &amp; Leave")
+    })
+
+    it("tracks dirty state cleanly, prevents DB auto-writes on navigation/beforeunload, validates Save & Leave, and clears dirty state on Save Draft / Finalize / Discard", async () => {
+      const fs = await import("fs")
+      const consultSrc = fs.readFileSync(
+        "src/components/consultation/Consultation.tsx",
+        "utf8",
+      )
+
+      // Interceptor allows untouched/finalized forms and blocks dirty forms cleanly
+      expect(consultSrc).toContain("if (!hasUnsavedChangesRef.current)")
+      expect(consultSrc).toContain("if (showDiscardConfirmRef.current)")
+      expect(consultSrc).toContain("return false")
+      expect(consultSrc).toContain("allowNextNavigationRef.current = true")
+
+      // Navigation and beforeunload do NOT invoke executeAutoSave (no unwanted DB creation)
+      expect(consultSrc).not.toMatch(/beforeunload[\s\S]{0,200}executeAutoSave/)
+      expect(consultSrc).not.toMatch(/registerNavigationInterceptor[\s\S]{0,400}executeAutoSave/)
+
+      // Save & Leave validates medicines, awaits persistence, blocks duplicate clicks, and stays on page on error
+      expect(consultSrc).toContain("const handleSaveAndLeave = async () =>")
+      expect(consultSrc).toContain("isSaveAndLeaveInFlightRef.current ||")
+      expect(consultSrc).toContain("Cannot save and leave:")
+      expect(consultSrc).toContain("const savedOk = await handleSaveDraft()")
+      expect(consultSrc).toContain("Failed to save consultation draft. Please retry or discard changes.")
+
+      // Discard & Leave clears draft storage and resets unsaved consultation data before navigating
+      expect(consultSrc).toContain("window.localStorage.removeItem(draftStorageKey)")
+      expect(consultSrc).toContain("onDataChange(createEmptyConsultationData())")
+
+      // Clean consultation renders without Unsaved Changes dialog open
+      const cleanHtml = renderToString(
+        <Consultation
+          go={vi.fn()}
+          patient={unsavedPatient}
+          clinicalLibrary={defaultClinicalLibrary}
+          vitals={unsavedVitals}
+          onVitalsChange={vi.fn()}
+          data={unsavedData}
+          onDataChange={vi.fn()}
+        />,
+      ).replace(/<!-- -->/g, "")
+      expect(cleanHtml).not.toContain("You have unsaved changes.")
     })
   })
 })

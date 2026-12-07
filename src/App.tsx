@@ -33,6 +33,7 @@ import type {
   BillItem,
   BillLayoutPreferences,
   IpdAdmissionInput,
+  PatientCareType,
   PatientFormFieldPreferences,
   PrescriptionRevisionData,
   Medicine,
@@ -531,6 +532,8 @@ export default function App({
     "patient-profile" | "discharge" | "settings"
   >("patient-profile")
   const [newPatientFormKey, setNewPatientFormKey] = useState(0)
+  const [newPatientCareType, setNewPatientCareType] =
+    useState<PatientCareType>("OPD")
   const [patientSaveFeedback, setPatientSaveFeedback] =
     useState<"added" | "updated" | null>(null)
 
@@ -1550,7 +1553,10 @@ export default function App({
   const go = async (next: Page, sessionOverride?: DesktopSessionContext | null) => {
     if (navigationInterceptorRef.current && next !== page) {
       try {
-        await navigationInterceptorRef.current(next)
+        const allowNavigation = await navigationInterceptorRef.current(next)
+        if (allowNavigation === false) {
+          return
+        }
       } catch (err) {
         console.warn("[Cliniqo Navigation] Interceptor failed:", err)
       }
@@ -1665,6 +1671,10 @@ export default function App({
         }
       }
       setPatientProfileTab("Invoices")
+    }
+    if (page === "patient-form" && next !== "patient-form") {
+      setNewPatientCareType("OPD")
+      setEditingPatient(null)
     }
     if (next === "patient-form") {
       setEditingPatient(null)
@@ -1930,6 +1940,27 @@ export default function App({
     setIsDischargeNewlyFinalized(false)
     setIsDischargeDraftPreview(false)
     go("discharge")
+  }
+
+  const startDischargeFromQuickAction = async (
+    patient: Patient,
+    admission: LocalIpdAdmissionRecord,
+  ) => {
+    let resolvedPatient = patient
+    if (isTauriDesktop() && desktopSession?.clinic_id) {
+      try {
+        const fresh = await getLocalPatientById(
+          desktopSession.clinic_id,
+          patient.id,
+        )
+        if (fresh) {
+          resolvedPatient = mapLocalRecordToPatient(fresh)
+        }
+      } catch {}
+    }
+    setSelectedPatient(resolvedPatient)
+    setViewingHistoricalPrescription(null)
+    openDischargePage(admission)
   }
 
   const openDischargePreview = async (admission: LocalIpdAdmissionRecord) => {
@@ -2812,13 +2843,16 @@ export default function App({
     go("bill-form")
   }
 
-  const openNewPatientForm = () => {
+  const openNewPatientForm = (careTypeArg: PatientCareType | unknown = "OPD") => {
+    const resolvedCareType: PatientCareType =
+      careTypeArg === "IPD" ? "IPD" : "OPD"
     const clinicId = desktopSession?.clinic_id || "default"
     try {
       window.localStorage.removeItem(`cliniqo_draft_patient_${clinicId}`)
       window.localStorage.removeItem("cliniqo_draft_patient_default")
     } catch {}
     setEditingPatient(null)
+    setNewPatientCareType(resolvedCareType)
     setNewPatientFormKey((k) => k + 1)
     go("patient-form")
   }
@@ -3653,6 +3687,9 @@ export default function App({
         patients={patientRecords}
         onOpenPatient={openPatient}
         desktopSession={desktopSession}
+        onStartDischarge={startDischargeFromQuickAction}
+        onStartBill={startBill}
+        onAdmitNewPatient={() => openNewPatientForm("IPD")}
       />
     )
   } else if (page === "patients") {
@@ -3686,6 +3723,7 @@ export default function App({
         fieldPreferences={patientFormFieldPreferences}
         desktopSession={desktopSession}
         registerNavigationInterceptor={registerNavigationInterceptor}
+        initialCareType={newPatientCareType}
       />
     )
   } else if (page === "patient-profile") {

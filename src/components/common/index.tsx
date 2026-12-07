@@ -726,6 +726,34 @@ export function StatusPill({
   return <span className={cn("status-pill", `status-${tone}`)}>{children}</span>
 }
 
+export function IpdStatusPill({
+  variant = "admitted",
+  className,
+  ...props
+}: React.HTMLAttributes<HTMLSpanElement> & {
+  variant?: "admitted" | "discharged"
+}) {
+  const isDischarged = variant === "discharged"
+  return (
+    <span
+      className={cn(
+        "status-pill ipd-unified-pill",
+        isDischarged ? "ipd-discharged-pill" : "ipd-admitted-pill",
+        className,
+      )}
+      {...props}
+    >
+      <span className="ipd-unified-pill-dept">IPD</span>
+      <span className="ipd-unified-pill-dot" aria-hidden="true">
+        •
+      </span>
+      <span className="ipd-unified-pill-status">
+        {isDischarged ? "Discharged" : "Admitted"}
+      </span>
+    </span>
+  )
+}
+
 export function Modal({
   title,
   description,
@@ -897,6 +925,9 @@ export function ConfirmDialog({
   confirmText = "Confirm",
   confirmLabel,
   cancelText = "Cancel",
+  secondaryActionText,
+  secondaryActionLoading = false,
+  onSecondaryAction,
   isDangerous = false,
   confirmVariant,
   isLoading = false,
@@ -909,6 +940,9 @@ export function ConfirmDialog({
   confirmText?: string
   confirmLabel?: string
   cancelText?: string
+  secondaryActionText?: string
+  secondaryActionLoading?: boolean
+  onSecondaryAction?: () => void
   isDangerous?: boolean
   confirmVariant?: "primary" | "secondary" | "danger"
   isLoading?: boolean
@@ -919,29 +953,42 @@ export function ConfirmDialog({
 
   const resolvedConfirmText = confirmLabel || confirmText
   const resolvedDangerous = isDangerous || confirmVariant === "danger"
+  const busy = isLoading || secondaryActionLoading
 
   return (
     <Modal
       title={title}
-      onClose={isLoading ? () => {} : onCancel}
-      width="small"
+      onClose={busy ? () => {} : onCancel}
+      width={secondaryActionText ? "medium" : "small"}
     >
       <div className="p-4 space-y-4">
         <p className="text-sm text-slate-600 dark:text-slate-300">
           {description}
         </p>
-        <div className="flex justify-end gap-2 pt-2">
+        <div className="flex flex-wrap justify-end gap-2 pt-2">
           <Button
             type="button"
             variant="secondary"
-            disabled={isLoading}
+            disabled={busy}
             onClick={onCancel}
           >
             {cancelText}
           </Button>
+          {secondaryActionText && onSecondaryAction && (
+            <Button
+              type="button"
+              variant="primary"
+              disabled={busy}
+              loading={secondaryActionLoading}
+              onClick={onSecondaryAction}
+            >
+              {secondaryActionText}
+            </Button>
+          )}
           <Button
             type="button"
             variant={resolvedDangerous ? "danger" : "primary"}
+            disabled={busy}
             loading={isLoading}
             onClick={onConfirm}
           >

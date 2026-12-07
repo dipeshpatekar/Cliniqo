@@ -6,6 +6,7 @@ import {
   X,
   AlertCircle,
   ReceiptIndianRupee,
+  Stethoscope,
   PencilLine,
   MoreHorizontal,
   Calendar,
@@ -15,7 +16,6 @@ import {
   formatDateTimeDDMMYYYY,
   formatPatientVisitDateTime,
   formatPatientAge,
-  formatPatientGender,
   getPublicPatientId,
   mapLocalRecordToPatient,
   type Page,
@@ -30,6 +30,7 @@ import {
 import {
   Button,
   IconButton,
+  IpdStatusPill,
   SelectInput,
   StatusPill,
 } from "../common"
@@ -465,10 +466,9 @@ export const PatientsPage = memo(function PatientsPage({
       <AppHeader
         title="Patients"
         subtitle={
-          `${
-            hasDateFilter
-              ? `${totalMatching} of ${clinicTotal} patient records in selected date range`
-              : `${clinicTotal} patient records in this clinic`
+          `${hasDateFilter
+            ? `${totalMatching} of ${clinicTotal} patient records in selected date range`
+            : `${clinicTotal} patient records in this clinic`
           }${isLoadingPage && remoteItems !== null ? " · Updating..." : ""}`
         }
       >
@@ -657,29 +657,37 @@ export const PatientsPage = memo(function PatientsPage({
             </div>
           ) : visiblePatients.length ? (
             <div className="table-wrap">
-              <table>
+              <table className="patients-table">
                 <caption className="sr-only">
                   Patient records matching the current search, filter, and sort
                 </caption>
+                <colgroup>
+                  <col className="patients-col-patient" />
+                  <col className="patients-col-id" />
+                  <col className="patients-col-age" />
+                  <col className="patients-col-status" />
+                  <col className="patients-col-visit" />
+                  <col className="patients-col-actions" />
+                </colgroup>
                 <thead>
                   <tr>
                     <th>Patient</th>
-                    <th>Patient ID</th>
-                    <th>Age / Gender</th>
-                    <th>Mobile</th>
+                    <th>Patient ID / UHID</th>
+                    <th>Age</th>
+                    <th>Status</th>
                     <th
                       style={{ cursor: "pointer", userSelect: "none" }}
                       onClick={() =>
                         setSort((prev) =>
                           prev === "Sort by date" ||
-                          prev === "Date (newest first)"
+                            prev === "Date (newest first)"
                             ? "Date (oldest first)"
                             : "Sort by date",
                         )
                       }
                       title="Click to sort by date"
                     >
-                      Last visit{" "}
+                      Last Visit{" "}
                       {sort === "Sort by date" || sort === "Date (newest first)"
                         ? "↓"
                         : sort === "Date (oldest first)"
@@ -695,93 +703,91 @@ export const PatientsPage = memo(function PatientsPage({
                   {visiblePatients.map((patient) => {
                     const careMeta = getPatientCareStatusMeta(patient)
                     return (
-                    <tr key={patient.id}>
-                      <td>
-                        <button
-                          className="patient-name"
-                          onClick={() => onOpenPatient(patient)}
-                        >
-                          <span className="avatar subtle">
-                            {patient.initials}
-                          </span>
-                          <span>
-                            <strong>{patient.name}</strong>
-                            {hasGenuineAllergies(patient.allergies) && (
-                              <small className="allergy-mini">
-                                <AlertCircle size={12} /> Allergy recorded
-                              </small>
-                            )}
-                          </span>
-                        </button>
-                      </td>
-                      <td>
-                        <div className="patient-id-status-cell">
-                          <div className="patient-id-pill-row">
+                      <tr key={patient.id}>
+                        <td>
+                          <button
+                            className="patient-name"
+                            onClick={() => onOpenPatient(patient)}
+                          >
+                            <span className="avatar subtle">
+                              {patient.initials}
+                            </span>
+                            <span>
+                              <strong>{patient.name}</strong>
+                              {hasGenuineAllergies(patient.allergies) && (
+                                <small className="allergy-mini">
+                                  <AlertCircle size={12} /> Allergy recorded
+                                </small>
+                              )}
+                            </span>
+                          </button>
+                        </td>
+                        <td>
+                          <div className="patient-id-status-cell">
                             <span className="mono-id">
                               {getPublicPatientId(patient)}
                             </span>
-                            {careMeta.isIpdPatient && (
-                              <StatusPill tone="info">
-                                {careMeta.department}
-                              </StatusPill>
+                            {patient.uhid && (
+                              <span className="mono-id udi-sub">
+                                {patient.uhid}
+                              </span>
                             )}
+                          </div>
+                        </td>
+                        <td>
+                          {formatPatientAge(patient.age, "yrs", patient.ageMonths)}
+                        </td>
+                        <td>
+                          {careMeta.isIpdPatient ? (
+                            <IpdStatusPill
+                              variant={
+                                careMeta.hasActiveAdmission ? "admitted" : "discharged"
+                              }
+                            />
+                          ) : (
                             <StatusPill tone={careMeta.tone}>
                               {careMeta.shortStatusLabel}
                             </StatusPill>
-                          </div>
-                          {patient.uhid && (
-                            <span className="mono-id udi-sub">
-                              {patient.uhid}
-                            </span>
                           )}
-                        </div>
-                      </td>
-                      <td>
-                        {formatPatientAge(patient.age, "yrs", patient.ageMonths)}{" "}
-                        <span className="muted">
-                          · {formatPatientGender(patient.gender)}
-                        </span>
-                      </td>
-                      <td>{patient.phone || "—"}</td>
-                      <td>
-                        {formatPatientVisitDateTime(
-                          patient.lastVisit ||
+                        </td>
+                        <td>
+                          {formatPatientVisitDateTime(
+                            patient.lastVisit ||
                             patient.registeredAt ||
                             patient.createdAt,
-                        )}
-                      </td>
-                      <td>
-                        <div className="row-actions">
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            icon={ReceiptIndianRupee}
-                            onClick={() => onCreateBill(patient)}
-                          >
-                            Bill
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            onClick={() => onStartConsultation(patient)}
-                          >
-                            Start consultation
-                          </Button>
-                          <IconButton
-                            label={`Edit ${patient.name}`}
-                            onClick={() => onEditPatient(patient)}
-                          >
-                            <PencilLine size={16} />
-                          </IconButton>
-                          <IconButton
-                            label={`More actions for ${patient.name}`}
-                            onClick={() => onOpenPatient(patient)}
-                          >
-                            <MoreHorizontal size={18} />
-                          </IconButton>
-                        </div>
-                      </td>
-                    </tr>
+                          )}
+                        </td>
+                        <td>
+                          <div className="row-actions">
+                            <IconButton
+                              className="row-action-icon-btn"
+                              label="Create Bill"
+                              onClick={() => onCreateBill(patient)}
+                            >
+                              <ReceiptIndianRupee size={16} />
+                            </IconButton>
+                            <IconButton
+                              className="row-action-icon-btn"
+                              label="Start Consultation"
+                              onClick={() => onStartConsultation(patient)}
+                            >
+                              <Stethoscope size={16} />
+                            </IconButton>
+                            <IconButton
+                              label={`Edit ${patient.name}`}
+                              onClick={() => onEditPatient(patient)}
+                            >
+                              <PencilLine size={16} />
+                            </IconButton>
+                            <IconButton
+                              label={`More actions for ${patient.name}`}
+                              onClick={() => onOpenPatient(patient)}
+                            >
+                              <MoreHorizontal size={18} />
+                            </IconButton>
+                          </div>
+                        </td>
+                      </tr>
                     )
                   })}
                 </tbody>

@@ -1,10 +1,16 @@
 import { describe, it, expect, vi } from "vitest"
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import { renderToString } from "react-dom/server"
 import { BillForm } from "./BillForm"
 import { BillPreview } from "./BillPreview"
 import { WhatsAppSettings } from "../settings/WhatsAppSettings"
 import { PrescriptionPreview } from "../consultation/PrescriptionPreview"
 import type { Patient, BillData, BillLayoutPreferences } from "../../types"
+import {
+  createEmptyConsultationData,
+  defaultClinicalLibrary,
+} from "../../types"
 import { computeCategorizedBillTotals } from "../../utils/billing"
 
 describe("Billing Components & UX", () => {
@@ -47,6 +53,7 @@ describe("Billing Components & UX", () => {
     showClinicEmail: true,
     showSignature: true,
     showPaymentNote: true,
+    topSpacingMm: 0,
   }
 
   describe("BillForm - Draft vs Finalized States", () => {
@@ -133,24 +140,24 @@ describe("Billing Components & UX", () => {
   })
 
   describe("Invoice Data Contract & Version Alignment (Issues 21-24 & Release Prep)", () => {
-    it("ensures version 1.1.0 is synchronized across config files", async () => {
+    it("ensures version 1.1.1 is synchronized across config files", async () => {
       const fs = await import("node:fs")
       const path = await import("node:path")
 
       // package.json
       const pkgPath = path.resolve(process.cwd(), "package.json")
       const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"))
-      expect(pkg.version).toBe("1.1.0")
+      expect(pkg.version).toBe("1.1.1")
 
       // src-tauri/Cargo.toml
       const cargoPath = path.resolve(process.cwd(), "src-tauri/Cargo.toml")
       const cargoContent = fs.readFileSync(cargoPath, "utf-8")
-      expect(cargoContent).toMatch(/version\s*=\s*"1\.1\.0"/)
+      expect(cargoContent).toMatch(/version\s*=\s*"1\.1\.1"/)
 
       // src-tauri/tauri.conf.json
       const tauriPath = path.resolve(process.cwd(), "src-tauri/tauri.conf.json")
       const tauriConf = JSON.parse(fs.readFileSync(tauriPath, "utf-8"))
-      expect(tauriConf.version).toBe("1.1.0")
+      expect(tauriConf.version).toBe("1.1.1")
     })
 
     it("ensures onFinalized in App.tsx updates return page without duplicate navigation", () => {
@@ -249,11 +256,24 @@ describe("Billing Components & UX", () => {
         <PrescriptionPreview
           patient={samplePatient}
           go={() => {}}
-          clinicalLibrary={[]}
-          vitals={{}}
-          data={{ medicines: [] }}
+          clinicalLibrary={defaultClinicalLibrary}
+          vitals={{
+            systolic: "",
+            diastolic: "",
+            heartRate: "",
+            spo2: "",
+            temperature: "",
+            height: "",
+            weight: "",
+          }}
+          data={createEmptyConsultationData()}
+          bannerVisible={false}
           bannerImage={null}
           signatureImage={null}
+          showClinicLogo={false}
+          showClinicEmail={false}
+          showAllergyWarning={true}
+          returnPage="consultation"
         />,
       )
       const html = rawHtml.replace(/<!-- -->/g, "")
@@ -413,7 +433,40 @@ describe("Billing Components & UX", () => {
       expect(html).not.toContain("bill-remarks")
       expect(html).not.toContain("bill-payment-note")
       expect(html).not.toContain("Thank you for choosing")
-      expect(html).toContain("4,725.00")
+      expect(html).toContain("₹1,500.00")
+      expect(html).toContain("₹3,000.00")
+      expect(html).toContain("₹1,000.00")
+      expect(html).toContain("₹200.00")
+      expect(html).toContain("₹600.00")
+      expect(html).toContain("₹4,600.00")
+      expect(html).toContain("− ₹100.00")
+      expect(html).toContain("+ ₹225.00")
+      expect(html).toContain("₹4,725.00")
+      expect(html).toContain("₹0.00")
+    })
+
+    it("renders top-left INVOICE heading and enlarged service entry typography rules in BillPreview and CSS", () => {
+      const html = renderToString(
+        <BillPreview
+          go={() => {}}
+          patient={samplePatient}
+          bill={{ ...categorizedBill, status: "FINALIZED" }}
+          bannerImage={null}
+          signatureImage={null}
+          layout={defaultLayout}
+          returnPage="bill-form"
+        />,
+      ).replace(/<!-- -->/g, "")
+
+      const headingIdx = html.indexOf('<div class="bill-title-row"><h1 class="bill-document-title">INVOICE</h1></div>')
+      const patientRowIdx = html.indexOf('<section class="rx-patient bill-patient-row">')
+      expect(headingIdx).toBeGreaterThan(-1)
+      expect(patientRowIdx).toBeGreaterThan(headingIdx)
+
+      const css = readFileSync(resolve(process.cwd(), "src/index.css"), "utf8")
+      expect(css).toMatch(/\.bill-paper\s+\.bill-document-title\s*\{[^}]*font-size:\s*18px\s*!important;/)
+      expect(css).toMatch(/\.bill-paper\s+\.bill-document\s+tr\.bill-document-item-row\s+td\s*\{[^}]*font-size:\s*13\.5px\s*!important;/)
+      expect(css).toMatch(/\.bill-paper\s+\.bill-document\s+tr\.bill-document-item-row\s+td:first-child\s*\{[^}]*font-weight:\s*600\s*!important;/)
     })
   })
 })

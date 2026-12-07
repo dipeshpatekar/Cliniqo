@@ -791,18 +791,19 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
       "DISCHARGE TYPE",
       "PATIENT NAME · AGE · GENDER",
       "UHID",
+      "INCHARGE DR.",
       "PHONE",
       "ADMISSION DATE",
       "ADDRESS",
       "DISCHARGE DATE",
     ])
     expect(patientInfoHtml).toContain("HMS2026000001")
-    expect(patientInfoHtml).not.toContain("DR. ASHA CONSULTANT")
+    expect(patientInfoHtml).toContain("DR. ASHA CONSULTANT")
     expect(patientInfoHtml).not.toContain("RMO")
     expect(patientInfoHtml).not.toContain("DR. DIPESH PATEKAR")
-    expect(patientInfoHtml).not.toContain("CONSULTANT 2")
+    expect(patientInfoHtml).not.toContain("INCHARGE DR. 2")
     expect(patientInfoHtml).toContain("30/11/2026, 04:30 PM")
-    expect(patientInfoHtml.match(/class="dsc-meta-row"/g)).toHaveLength(9)
+    expect(patientInfoHtml.match(/class="dsc-meta-row"/g)).toHaveLength(10)
     expect(patientInfoHtml).not.toContain("dsc-meta-empty-cell")
     expect(html).toContain("Dr. Dipesh Patekar")
     expect(html).toContain('<small class="dsc-sig-designation">RMO</small>')
@@ -862,8 +863,8 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
       { consultant_name: "Dr. Assigned Consultant", rmo_name: "N/A" },
       "—",
     )
-    expect(consultantWithoutRmo.patientInfo).not.toContain("CONSULTANT")
-    expect(consultantWithoutRmo.patientInfo).not.toContain("DR. ASSIGNED CONSULTANT")
+    expect(consultantWithoutRmo.patientInfo).toContain("INCHARGE DR.")
+    expect(consultantWithoutRmo.patientInfo).toContain("DR. ASSIGNED CONSULTANT")
     expect(consultantWithoutRmo.html).toContain("Dr. Assigned Consultant")
     expect(consultantWithoutRmo.patientInfo).not.toContain("RMO")
 
@@ -872,7 +873,9 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
       {},
       { consultant_name: "Dr. Assigned Consultant", rmo_name: "Dr. Owner" },
     )
-    expect(consultantWithRmo.patientInfo).not.toContain("CONSULTANT")
+    expect(consultantWithRmo.patientInfo).toContain("INCHARGE DR.")
+    expect(consultantWithRmo.patientInfo).toContain("DR. ASSIGNED CONSULTANT")
+    expect(consultantWithRmo.patientInfo).not.toContain("DR. OWNER")
     expect(consultantWithRmo.patientInfo).not.toContain("RMO")
     expect(consultantWithRmo.html).toContain("Dr. Owner")
 
@@ -907,7 +910,7 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
       "N/A",
     )
     expect(missingOptionalFields.patientInfo).not.toMatch(
-      /IPD NO\.|PATIENT ID|DISCHARGE TYPE|PATIENT NAME|AGE|GENDER|UHID|CONSULTANT|PHONE|ADMISSION DATE|ADDRESS|DISCHARGE DATE|RMO|N\/A|—/,
+      /IPD NO\.|PATIENT ID|DISCHARGE TYPE|PATIENT NAME|AGE|GENDER|UHID|INCHARGE DR\.|CONSULTANT|PHONE|ADMISSION DATE|ADDRESS|DISCHARGE DATE|RMO|N\/A|—/,
     )
 
     const zeroAge = renderPatientInfo({ age: 0, gender: "-" })
@@ -931,7 +934,9 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
     const sameDoctorInfoStart = sameDoctorHtml.indexOf('<section class="dsc-patient-info">')
     const sameDoctorInfoEnd = sameDoctorHtml.indexOf("</section>", sameDoctorInfoStart) + "</section>".length
     const sameDoctorInfoHtml = sameDoctorHtml.slice(sameDoctorInfoStart, sameDoctorInfoEnd)
-    expect(sameDoctorInfoHtml).not.toContain("DR. ASHA CONSULTANT")
+    expect(sameDoctorInfoHtml).toContain("INCHARGE DR.")
+    expect(sameDoctorInfoHtml).toContain("DR. ASHA CONSULTANT")
+    expect(sameDoctorInfoHtml).not.toContain("RMO")
 
     const res = generatePdf(html, "scenario_9_discharge_multipage")
     if (!res) return
@@ -1101,6 +1106,76 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
     expect(billPaper.replace(/<!-- -->/g, "").replace(/<[^>]*>/g, "")).toContain(
       "SHRADDHA SARSEKAR (21 yrs · Female)",
     )
+  })
 
+  it("Scenario 13: Medicine row vertical padding is increased by 25% in Prescription and actual Discharge Card print CSS", () => {
+    const css = fs.readFileSync(path.resolve(process.cwd(), "src/index.css"), "utf8")
+    expect(css).toMatch(
+      /\.prescription-paper:not\(\.bill-paper\)\s+\.rx-medicines\s+td,\s*\.discharge-print-paper\s+\.rx-medicines\s+td\s*\{[^}]*padding:\s*11\.25px\s+8px\s*!important;/,
+    )
+    expect(css).toMatch(
+      /\.discharge-print-paper\s+\.rx-medicines\.rx-medicines-compact\s+td\s*\{\s*padding:\s*11\.25px\s+8px;/,
+    )
+    expect(css).toMatch(
+      /@media\s+print\s*\{[\s\S]*?\.discharge-print-paper\s+\.rx-medicines\.rx-medicines-compact\s+td\s*\{\s*padding:\s*11\.25px\s+8px\s*!important;/,
+    )
+    expect(css).toMatch(
+      /\.prescription-paper:not\(\.bill-paper\)\s+\.rx-medicines:not\(\.rx-medicines-compact\)\s+td\s*\{\s*padding:\s*11\.25px\s+8px;/,
+    )
+    expect(css).toMatch(
+      /@media\s+print\s*\{[\s\S]*?\.prescription-paper:not\(\.bill-paper\)\s+\.rx-medicines:not\(\.rx-medicines-compact\)\s+td\s*\{\s*padding:\s*11\.25px\s+8px\s*!important;/,
+    )
+  })
+
+  it("Scenario 14: Bill print displays INR Rupee symbol (₹) before every monetary amount and generates valid A4 PDF", () => {
+    const inrBill: BillData = {
+      id: "BILL-INR",
+      invoiceNumber: "INV-2026-INR",
+      date: "2026-12-07",
+      status: "FINALIZED",
+      paymentStatus: "Paid",
+      discount: 17000,
+      taxRatePercent: 0,
+      amountPaid: 98463,
+      items: [
+        { id: 1, category: "Accommodation Charges", description: "Ward", quantity: 1, rate: 800 },
+        { id: 2, category: "Professional Charges", description: "Consultation", quantity: 1, rate: 99000 },
+        { id: 3, category: "All Other Charges", description: "Procedure", quantity: 1, rate: 7000 },
+        { id: 4, category: "Medical Charges", description: "Medicines", quantity: 1, rate: 8663 },
+      ],
+    }
+
+    const html = renderToString(
+      <BillPreview
+        go={() => {}}
+        patient={dummyPatient}
+        bill={inrBill}
+        bannerImage={null}
+        signatureImage={null}
+        layout={{
+          showBanner: true,
+          showClinicLogo: true,
+          showClinicEmail: true,
+          showSignature: true,
+          showPaymentNote: true,
+          topSpacingMm: 0,
+        }}
+        returnPage="bill-form"
+        desktopSession={dummySession}
+      />,
+    ).replace(/<!-- -->/g, "")
+
+    expect(html).toContain('<h1 class="bill-document-title">INVOICE</h1>')
+    expect(html).toContain("₹800.00")
+    expect(html).toContain("₹99,000.00")
+    expect(html).toContain("₹1,15,463.00")
+    expect(html).toContain("− ₹17,000.00")
+    expect(html).toContain("₹98,463.00")
+    expect(html).toContain("− ₹98,463.00")
+    expect(html).toContain("₹0.00")
+
+    const res = generatePdf(html, "scenario_14_bill_inr_currency")
+    if (!res) return
+    expect(res.pages).toBe(1)
   })
 })

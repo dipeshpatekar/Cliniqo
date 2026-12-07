@@ -151,10 +151,12 @@ describe("Cliniqo Production Prescription Routing & Workflow (App & prescription
 
   const mockConsultationRecord: LocalConsultationRecord = {
     id: "consult-201",
+    server_id: null,
     clinic_id: "clinic-test-1",
     patient_id: "pat-201",
     doctor_id: "doc-1",
     consultation_date: "2026-11-15",
+    status: "FINALIZED",
     chief_complaint: "Seasonal asthma exacerbation",
     diagnosis: "Moderate Persistent Asthma",
     clinical_snapshot_json: JSON.stringify({
@@ -166,7 +168,7 @@ describe("Cliniqo Production Prescription Routing & Workflow (App & prescription
     sync_status: "SYNCED",
     server_version: 1,
     local_version: 1,
-    created_at: "2026-11-15T09:00:00.000Z",
+    updated_at: "2026-11-15T09:00:00.000Z",
   }
 
   const mockPrescriptionRev1: LocalPrescriptionRecord = {
@@ -834,6 +836,7 @@ describe("Cliniqo Production Prescription Routing & Workflow (App & prescription
         <PatientProfile
           go={vi.fn()}
           patient={patientA}
+          saveFeedback={null}
           onDeletePatient={vi.fn()}
           activeTab="Prescriptions"
           initialPrescriptions={listA}

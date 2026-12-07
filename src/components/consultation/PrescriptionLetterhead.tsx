@@ -1,10 +1,8 @@
-import { useMemo } from "react"
 import { HeartPulse } from "lucide-react"
 import type {
   ClinicProfile,
   DesktopSessionContext,
   DoctorProfile,
-  CoDoctorEntry,
 } from "../../desktop/desktop-bridge"
 import { cn } from "../../utils/cn"
 import { formatDoctorDisplayName } from "../patients/ipdHelpers"
@@ -64,36 +62,6 @@ export function PrescriptionLetterhead({
     doctorRegistrationOverride?.trim() ||
     doctorProfile?.registration_number ||
     ""
-
-  const coDoctorsList: Array<{ name: string; qualification?: string }> = useMemo(() => {
-    if (coDoctorsOverride?.length) {
-      return coDoctorsOverride.filter((d) => d.name?.trim())
-    }
-    if (doctorProfile?.co_doctors?.length) {
-      return doctorProfile.co_doctors.filter((d) => d.name?.trim())
-    }
-    const legacyName =
-      coDoctorNameOverride?.trim() || doctorProfile?.co_doctor_name?.trim() || ""
-    if (legacyName) {
-      return [
-        {
-          name: legacyName,
-          qualification:
-            coDoctorQualificationOverride?.trim() ||
-            doctorProfile?.co_doctor_qualification?.trim() ||
-            "",
-        },
-      ]
-    }
-    return []
-  }, [
-    coDoctorsOverride,
-    doctorProfile?.co_doctors,
-    doctorProfile?.co_doctor_name,
-    doctorProfile?.co_doctor_qualification,
-    coDoctorNameOverride,
-    coDoctorQualificationOverride,
-  ])
 
   if (collapseHiddenElements && !bannerVisible) {
     return null
@@ -164,7 +132,7 @@ export function PrescriptionLetterhead({
                     color: "#0f172a",
                   }}
                 >
-                  Mob: {clinicProfile.phone}
+                  Phone: {clinicProfile.phone}
                 </p>
               )}
               {(clinicProfile?.email || desktopSession?.doctor_email) &&
@@ -187,19 +155,7 @@ export function PrescriptionLetterhead({
             {displayedRegistration && (
               <span>Reg. No: {displayedRegistration}</span>
             )}
-            {doctorProfile?.phone && <span>Ph: {doctorProfile.phone}</span>}
-
-            {coDoctorsList.map((cd, idx) => {
-              const name = formatDoctorPrefix
-                ? formatDoctorDisplayName(cd.name)
-                : cd.name
-              return (
-                <div key={idx} className="rx-co-doctor">
-                  <strong>{name}</strong>
-                  {cd.qualification && <span>{cd.qualification}</span>}
-                </div>
-              )
-            })}
+            {doctorProfile?.phone && <span>Phone: {doctorProfile.phone}</span>}
           </div>
         </header>
       )}

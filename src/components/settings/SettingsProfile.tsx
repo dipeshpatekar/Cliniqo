@@ -558,7 +558,7 @@ export function SettingsProfile({
                 placeholder="e.g. MMC 2024/01/1234"
               />
             </Field>
-            <Field label="Mobile number">
+            <Field label="Phone">
               <TextInput
                 value={docMobile}
                 onChange={(e) => setDocMobile(e.target.value)}

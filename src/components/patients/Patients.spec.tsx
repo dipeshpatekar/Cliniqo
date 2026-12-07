@@ -1,4 +1,6 @@
 import { describe, it, expect, vi } from "vitest"
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import { renderToString } from "react-dom/server"
 import { PatientsPage, filterAndSortClientPatients } from "./PatientsPage"
 import { PatientProfile } from "./PatientProfile"
@@ -78,8 +80,12 @@ describe("Patient Components & UX", () => {
       expect(html).toContain("Allergy recorded")
       expect(html).toContain("Pooja Verma")
       expect(html).toContain("PC-1002")
-      expect(html).toContain("Bill")
-      expect(html).toContain("Start consultation")
+      expect(html).toContain('aria-label="Create Bill"')
+      expect(html).toContain('aria-label="Start Consultation"')
+      expect(html).toContain('title="Create Bill"')
+      expect(html).toContain('title="Start Consultation"')
+      expect(html).not.toContain(">Bill<")
+      expect(html).not.toContain(">Start consultation<")
       expect(html).not.toContain('aria-label="Delete Aarav Sharma"')
       expect(html).not.toContain('aria-label="Delete Pooja Verma"')
       expect(html).toContain("Sort by date")
@@ -91,6 +97,85 @@ describe("Patient Components & UX", () => {
       expect(html).toContain("Select date range")
       expect(html).toContain('class="table-panel"')
       expect(html).toContain('class="table-wrap"')
+      expect(html).toContain('class="patients-table"')
+
+      const headers = Array.from(html.matchAll(/<th[^>]*>(.*?)<\/th>/g)).map((m) =>
+        m[1].replace(/<[^>]+>/g, "").trim(),
+      )
+      expect(headers).toEqual([
+        "Patient",
+        "Patient ID / UHID",
+        "Age",
+        "Status",
+        "Last Visit",
+        "Actions",
+      ])
+      expect(html).not.toContain("Phone")
+      expect(html).not.toContain("+91 98765 00001")
+      expect(html).not.toContain("+91 98765 00002")
+      expect(html).toContain("<td>45 yrs</td>")
+      expect(html).not.toContain("45 yrs · Male")
+    })
+
+    it("renders UHID under Patient ID and status pills in the Status column", () => {
+      const patientsWithIpd: Patient[] = [
+        {
+          ...samplePatients[0],
+          id: "pt-admitted",
+          displayId: "AAA-0004",
+          uhid: "HMS2026000007",
+          ipdStatus: "ADMITTED",
+        },
+        {
+          ...samplePatients[1],
+          id: "pt-discharged",
+          displayId: "AAA-0005",
+          uhid: "HMS2026000006",
+          ipdStatus: "DISCHARGED",
+        },
+      ]
+      const rawHtml = renderToString(
+        <PatientsPage
+          go={() => {}}
+          patients={patientsWithIpd}
+          onOpenPatient={() => {}}
+          onStartConsultation={() => {}}
+          onCreateBill={() => {}}
+          onEditPatient={() => {}}
+          onDeletePatient={() => {}}
+        />,
+      )
+      const html = rawHtml.replace(/<!-- -->/g, "")
+
+      const rows = html.match(/<tr[^>]*>.*?<\/tr>/g) ?? []
+      const aaravRow = rows.find((r) => r.includes("Aarav Sharma")) ?? ""
+      const poojaRow = rows.find((r) => r.includes("Pooja Verma")) ?? ""
+      const aaravCells = Array.from(aaravRow.matchAll(/<td[^>]*>.*?<\/td>/g)).map((m) => m[0])
+      expect(aaravCells).toHaveLength(6)
+      expect(aaravCells[0]).toContain("Aarav Sharma")
+      expect(aaravCells[1]).toContain("AAA-0004")
+      expect(aaravCells[1]).toContain("HMS2026000007")
+      expect(aaravCells[1]).not.toContain("status-pill")
+      expect(aaravCells[2]).toContain("45 yrs")
+      expect(aaravCells[3].replace(/<[^>]+>/g, "")).toBe("IPD•Admitted")
+      expect(aaravCells[5]).toContain("Create Bill")
+
+      const poojaCells = Array.from(poojaRow.matchAll(/<td[^>]*>.*?<\/td>/g)).map((m) => m[0])
+      expect(poojaCells).toHaveLength(6)
+      expect(poojaCells[1]).toContain("AAA-0005")
+      expect(poojaCells[1]).toContain("HMS2026000006")
+      expect(poojaCells[3].replace(/<[^>]+>/g, "")).toBe("IPD•Discharged")
+    })
+
+    it("prevents accidental selection on UI chrome while keeping inputs and patient IDs selectable in CSS", () => {
+      const css = readFileSync(resolve(process.cwd(), "src/index.css"), "utf8")
+      expect(css).toContain(".app-shell {")
+      expect(css).toContain("-webkit-user-select: none;")
+      expect(css).toContain("user-select: none;")
+      expect(css).toContain(".app-shell .patient-id-status-cell .mono-id")
+      expect(css).toContain(".app-shell .details-list dd")
+      expect(css).toContain(".empty-state *")
+      expect(css).toContain(".table-wrap table.patients-table")
     })
 
     it("filters and sorts patients by OPD / IPD care status accurately", () => {
@@ -212,6 +297,7 @@ describe("Patient Components & UX", () => {
         <PatientProfile
           go={() => {}}
           patient={samplePatients[0]}
+          saveFeedback={null}
           onDeletePatient={() => {}}
         />,
       )
@@ -239,7 +325,7 @@ describe("Patient Components & UX", () => {
       expect(html).toContain("Add new patient")
       expect(html).toContain("PC-1003")
       expect(html).toContain("Full name")
-      expect(html).toContain("Mobile number")
+      expect(html).toContain("Phone")
       expect(html).toContain("Registration Date")
       expect(html).toContain("patient-personal-row-1")
       expect(html).toContain("patient-personal-row-2")
@@ -302,8 +388,8 @@ describe("Patient Components & UX", () => {
 
       expect(newHtml).toContain("Full name")
       expect(newHtml).not.toContain("Date of birth")
-      expect(newHtml).not.toContain("Mobile number")
-      expect(newHtml).not.toContain("Alternate phone")
+      expect(newHtml).not.toContain(">Phone<")
+      expect(newHtml).not.toContain("Alternate Phone")
       expect(newHtml).not.toContain("Address")
 
       // Editing patient always shows all fields regardless of preferences
@@ -321,8 +407,8 @@ describe("Patient Components & UX", () => {
 
       expect(editHtml).toContain("Full name")
       expect(editHtml).toContain("Date of birth")
-      expect(editHtml).toContain("Mobile number")
-      expect(editHtml).toContain("Alternate phone")
+      expect(editHtml).toContain(">Phone<")
+      expect(editHtml).toContain("Alternate Phone")
       expect(editHtml).toContain("Address")
     })
 
@@ -370,8 +456,8 @@ describe("Patient Components & UX", () => {
       expect(html).toContain("Patient form fields")
       expect(html).not.toContain("Choose which optional fields appear")
       expect(html).toContain("Date of Birth")
-      expect(html).toContain("Mobile Number")
-      expect(html).toContain("Alternate Mobile Number")
+      expect(html).toContain(">Phone<")
+      expect(html).toContain(">Alternate Phone<")
       expect(html).toContain("Address")
       expect(html).toContain('role="switch"')
       expect(html).toContain("toggle-switch")
@@ -736,16 +822,18 @@ describe("Patient Components & UX", () => {
             heartRate: "72",
             temperature: "98.6",
             spo2: "99",
+            height: "",
             weight: "65",
           }}
           data={{
+            date: "2026-12-03",
+            time: "10:30",
             chiefComplaint: "Checkup",
-            duration: "1 day",
+            symptomDuration: "1 day",
             diagnosis: "Healthy",
             medicines: [],
-            advice: "",
-            investigation: "",
-            notes: "",
+            followUpDate: "",
+            followUpInstructions: "",
           }}
           bannerVisible={false}
           bannerImage={null}
@@ -875,16 +963,18 @@ describe("Patient Components & UX", () => {
             heartRate: "",
             temperature: "",
             spo2: "",
+            height: "",
             weight: "",
           }}
           data={{
+            date: "2026-12-03",
+            time: "10:30",
             chiefComplaint: "",
-            duration: "",
+            symptomDuration: "",
             diagnosis: "",
             medicines: [],
-            advice: "",
-            investigation: "",
-            notes: "",
+            followUpDate: "",
+            followUpInstructions: "",
           }}
           bannerVisible={false}
           bannerImage={null}
@@ -921,16 +1011,18 @@ describe("Patient Components & UX", () => {
             heartRate: "",
             temperature: "",
             spo2: "",
+            height: "",
             weight: "",
           }}
           data={{
+            date: "2026-12-03",
+            time: "10:30",
             chiefComplaint: "",
-            duration: "",
+            symptomDuration: "",
             diagnosis: "",
             medicines: [],
-            advice: "",
-            investigation: "",
-            notes: "",
+            followUpDate: "",
+            followUpInstructions: "",
           }}
           bannerVisible={false}
           bannerImage={null}
@@ -1033,11 +1125,14 @@ describe("Patient Components & UX", () => {
       const opdFormHtml = renderToString(
         <PatientForm
           go={vi.fn()}
+          patient={null}
+          patients={[]}
           nextPatientId="AAA-0201"
           onSave={vi.fn()}
+          onReviewPatient={vi.fn()}
         />,
       )
-      expect(opdFormHtml).toContain("Attending Doctor")
+      expect(opdFormHtml).toContain("Incharge Dr.")
       expect(opdFormHtml).toContain('name="attendingDoctorName"')
       expect(opdFormHtml).not.toContain("Additional Consultant Doctor")
 
@@ -1076,16 +1171,18 @@ describe("Patient Components & UX", () => {
             heartRate: "",
             temperature: "",
             spo2: "",
+            height: "",
             weight: "",
           }}
           data={{
+            date: "2026-12-03",
+            time: "10:30",
             chiefComplaint: "",
-            duration: "",
+            symptomDuration: "",
             diagnosis: "",
             medicines: [],
-            advice: "",
-            investigation: "",
-            notes: "",
+            followUpDate: "",
+            followUpInstructions: "",
           }}
           bannerVisible={true}
           bannerImage={null}
@@ -1112,7 +1209,6 @@ describe("Patient Components & UX", () => {
         lastVisit: "03/12/2026",
         allergies: [],
         conditions: [],
-        careType: "OPD",
         attendingDoctorId: "doc-1",
         attendingDoctorName: "Dr. Nitin Sonone",
         attendingDoctorQualification: "MD Medicine",
@@ -1123,6 +1219,7 @@ describe("Patient Components & UX", () => {
         <PatientProfile
           go={vi.fn()}
           patient={patient}
+          saveFeedback={null}
           onDeletePatient={vi.fn()}
         />,
       ).replace(/<!-- -->/g, "")
@@ -1140,6 +1237,7 @@ describe("Patient Components & UX", () => {
             heartRate: "",
             temperature: "",
             spo2: "",
+            height: "",
             weight: "",
           }}
           onVitalsChange={vi.fn()}
@@ -1147,12 +1245,11 @@ describe("Patient Components & UX", () => {
             date: "2026-12-03",
             time: "10:30",
             chiefComplaint: "",
-            duration: "",
+            symptomDuration: "",
             diagnosis: "",
             medicines: [],
-            advice: "",
-            investigation: "",
-            notes: "",
+            followUpDate: "",
+            followUpInstructions: "",
             attendingDoctorId: patient.attendingDoctorId,
             attendingDoctorName: patient.attendingDoctorName,
             attendingDoctorQualification: patient.attendingDoctorQualification,
@@ -1162,7 +1259,7 @@ describe("Patient Components & UX", () => {
         />,
       ).replace(/<!-- -->/g, "")
       expect(consultationHtml).toContain("consultationAttendingDoctor")
-      expect(consultationHtml).toContain("Attending Doctor")
+      expect(consultationHtml).toContain("Incharge Dr.")
       expect(consultationHtml).toContain("Dr. Nitin Sonone")
 
       const overriddenRxHtml = renderToString(
@@ -1175,16 +1272,18 @@ describe("Patient Components & UX", () => {
             heartRate: "",
             temperature: "",
             spo2: "",
+            height: "",
             weight: "",
           }}
           data={{
+            date: "2026-12-03",
+            time: "10:30",
             chiefComplaint: "Fever",
-            duration: "2 days",
+            symptomDuration: "2 days",
             diagnosis: "Viral",
             medicines: [],
-            advice: "",
-            investigation: "",
-            notes: "",
+            followUpDate: "",
+            followUpInstructions: "",
             attendingDoctorId: "doc-2",
             attendingDoctorName: "Dr. Priya Kulkarni",
             attendingDoctorQualification: "MS Ortho",
@@ -1343,8 +1442,11 @@ describe("Patient Components & UX", () => {
         const newFormHtml = renderToString(
           <PatientForm
             go={vi.fn()}
+            patient={null}
             patients={[]}
+            nextPatientId="AAA-0201"
             onSave={vi.fn()}
+            onReviewPatient={vi.fn()}
             desktopSession={sessionDocA}
           />,
         ).replace(/<!-- -->/g, "")
@@ -1355,7 +1457,9 @@ describe("Patient Components & UX", () => {
           <PatientForm
             go={vi.fn()}
             patients={[]}
+            nextPatientId="AAA-0201"
             onSave={vi.fn()}
+            onReviewPatient={vi.fn()}
             desktopSession={sessionDocA}
             patient={{
               id: "pat-edit-b",
@@ -1367,7 +1471,6 @@ describe("Patient Components & UX", () => {
               lastVisit: "03/12/2026",
               allergies: [],
               conditions: [],
-              careType: "OPD",
               attendingDoctorId: "doc-b",
               attendingDoctorName: "Dr. Beta",
               attendingDoctorQualification: "MS Ortho",
@@ -1379,6 +1482,66 @@ describe("Patient Components & UX", () => {
       } finally {
         ;(globalThis as any).localStorage = prevStorage
       }
+    })
+  })
+
+  describe("Unsaved Changes Protection on Add New Patient", () => {
+    it("renders standardized Unsaved Changes dialog with Stay on Page, Save & Leave, and Discard & Leave actions", () => {
+      const html = renderToString(
+        <PatientForm
+          go={vi.fn()}
+          patients={[]}
+          onSave={vi.fn()}
+          onReviewPatient={vi.fn()}
+          nextPatientId="AAA-0999"
+          patient={null}
+          initialShowDiscardConfirm={true}
+        />,
+      ).replace(/<!-- -->/g, "")
+
+      expect(html).toContain("Unsaved Changes")
+      expect(html).toContain(
+        "You have unsaved changes. Are you sure you want to leave this page? Any information not saved will be lost.",
+      )
+      expect(html).toContain("Stay on Page")
+      expect(html).toContain("Save &amp; Leave")
+      expect(html).toContain("Discard &amp; Leave")
+    })
+
+    it("guards App navigation, blocks premature DB writes, handles Save & Leave validation/persistence gating, and clears dirty state on Leave/Save", async () => {
+      const fs = await import("fs")
+      const patientFormSrc = fs.readFileSync(
+        "src/components/patients/PatientForm.tsx",
+        "utf8",
+      )
+      const appSrc = fs.readFileSync("src/App.tsx", "utf8")
+
+      // App.tsx aborts navigation when interceptor returns false
+      expect(appSrc).toContain("const allowNavigation = await navigationInterceptorRef.current(next)")
+      expect(appSrc).toContain("if (allowNavigation === false)")
+
+      // PatientForm never triggers onSave automatically on blur, timer, navigation, or beforeunload
+      expect(patientFormSrc).toContain("if (!dirtyRef.current)")
+      expect(patientFormSrc).toContain("if (showDiscardConfirmRef.current)")
+      expect(patientFormSrc).toContain("return false")
+      expect(patientFormSrc).toContain("allowNextNavigationRef.current = true")
+      expect(patientFormSrc).toContain('window.localStorage.removeItem(draftPatientKey)')
+      const autoSaveSection = patientFormSrc.slice(
+        patientFormSrc.indexOf("const executePatientAutoSave"),
+        patientFormSrc.indexOf("const leave ="),
+      )
+      expect(autoSaveSection).not.toContain("onSave(")
+      expect(patientFormSrc).toContain("e.preventDefault()")
+
+      // Save & Leave awaits persistence (navigateAfterSave = false), stays on page if !savedOk, and prevents duplicate clicks
+      expect(patientFormSrc).toContain("const handleSaveAndLeave = async () =>")
+      expect(patientFormSrc).toContain("if (isSaveAndLeaveInFlightRef.current || isSavingRef.current) return")
+      expect(patientFormSrc).toContain("const savedOk = await performSave(false, false)")
+      expect(patientFormSrc).toContain("if (!savedOk) {")
+      expect(patientFormSrc).toContain("if (savedResult === null)")
+
+      // Back button routes through unified go("patients") guard
+      expect(patientFormSrc).toMatch(/const leave\s*=\s*\(\)\s*=>\s*\{\s*go\("patients"\)/)
     })
   })
 })

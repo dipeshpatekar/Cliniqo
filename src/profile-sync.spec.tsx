@@ -142,6 +142,7 @@ describe("Doctor and Clinic Profile Global Live Synchronization", () => {
           showClinicEmail: true,
           showSignature: true,
           showPaymentNote: true,
+          topSpacingMm: 0,
         }}
         returnPage="bill-form"
         desktopSession={dummySession}
@@ -259,6 +260,7 @@ describe("Doctor and Clinic Profile Global Live Synchronization", () => {
             showClinicEmail: true,
             showSignature: true,
             showPaymentNote: true,
+            topSpacingMm: 0,
           }}
           returnPage="bill-form"
           desktopSession={dummySession}
@@ -313,6 +315,7 @@ describe("Doctor and Clinic Profile Global Live Synchronization", () => {
             showClinicEmail: true,
             showSignature: true,
             showPaymentNote: true,
+            topSpacingMm: 0,
           }}
           returnPage="bill-form"
           desktopSession={dummySession}
@@ -365,6 +368,7 @@ describe("Doctor and Clinic Profile Global Live Synchronization", () => {
             showClinicEmail: true,
             showSignature: true,
             showPaymentNote: true,
+            topSpacingMm: 0,
           }}
           returnPage="bill-form"
           desktopSession={dummySession}
@@ -375,7 +379,7 @@ describe("Doctor and Clinic Profile Global Live Synchronization", () => {
       expect(billHtml).toContain('src="https://example.com/banner.png"')
     })
 
-    it("renders co-doctor details on PrescriptionLetterhead when co-doctor profile is configured", () => {
+    it("renders only the clinic owner doctor on PrescriptionLetterhead even when co-doctors are configured", () => {
       const html = renderToString(
         <PrescriptionLetterhead
           bannerVisible={false}
@@ -384,8 +388,16 @@ describe("Doctor and Clinic Profile Global Live Synchronization", () => {
           showClinicEmail={true}
           clinicLogo={null}
           clinicProfile={{
+            clinic_id: "clinic-1",
             name: "Metro Polyclinic",
+            slug: "metro-polyclinic",
+            email: "metro@clinic.test",
+            street: "123 Main Rd",
             city: "Mumbai",
+            state: "Maharashtra",
+            postal_code: "400001",
+            country: "India",
+            location_link: "",
             phone: "+91 99999 88888",
           }}
           doctorProfile={{
@@ -413,13 +425,9 @@ describe("Doctor and Clinic Profile Global Live Synchronization", () => {
 
       expect(html).toContain("Dr. Arvind Rao")
       expect(html).toContain("MBBS, MD (Medicine)")
-      expect(html).toContain("rx-co-doctor")
-      expect(html).toContain("Dr. Priya Deshmukh")
-      expect(html).toContain("MS, DNB (General Surgery)")
-      expect(html).toContain("Dr. Rajesh Kulkarni")
-      expect(html).toContain("MD (Pediatrics)")
-      // Registration number for co-doctors is removed
-      expect(html).not.toContain("MMC 2021/04/4567")
+      expect(html).not.toContain("rx-co-doctor")
+      expect(html).not.toContain("Dr. Priya Deshmukh")
+      expect(html).not.toContain("Dr. Rajesh Kulkarni")
     })
   })
 })

@@ -410,7 +410,7 @@ export function PrescriptionPreview({
               {formatDocumentPatientText(patient.address) && (
                 <>
                   <small className="rx-patient-sub-label">ADDRESS</small>
-                  <small>{formatDocumentPatientText(patient.address)}</small>
+                  <strong>{formatDocumentPatientText(patient.address)}</strong>
                 </>
               )}
             </div>
@@ -424,7 +424,9 @@ export function PrescriptionPreview({
               {patient.phone?.trim() && (
                 <>
                   <small className="rx-patient-sub-label">PHONE</small>
-                  <small>{patient.phone.trim()}</small>
+                  <strong className="whitespace-nowrap">
+                    {patient.phone.trim()}
+                  </strong>
                 </>
               )}
             </div>

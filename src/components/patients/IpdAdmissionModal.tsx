@@ -320,7 +320,7 @@ export function IpdAdmissionModal({
             </Field>
           </div>
 
-          <Field label="Attending Doctor(s)" required className="full">
+          <Field label="Incharge Dr." required className="full">
             <IpdDoctorsSelector
               primaryDoctorName={attendingDoctorName}
               desktopSession={desktopSession}

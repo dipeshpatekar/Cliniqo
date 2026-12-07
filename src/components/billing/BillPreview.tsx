@@ -35,6 +35,10 @@ import { PrescriptionLetterhead } from "../consultation/PrescriptionLetterhead"
 import {
   getClinicProfile,
   getDoctorProfile,
+  getStoredClinicProfile,
+  getStoredClinicOwnerDoctor,
+  resolveClinicOwnerDoctor,
+  type ClinicOwnerDoctor,
   type ClinicProfile,
   type DoctorProfile,
   type DesktopSessionContext,
@@ -49,6 +53,8 @@ export interface BillPreviewProps {
   layout: BillLayoutPreferences
   returnPage: "bill-form" | "settings" | "patient-profile"
   desktopSession?: DesktopSessionContext | null
+  ownerDoctorName?: string | null
+  ownerDoctorProfile?: DoctorProfile | null
   onBackToPatient?: (patientId?: string) => void
 }
 
@@ -68,6 +74,8 @@ export function BillPreview({
   layout,
   returnPage,
   desktopSession,
+  ownerDoctorName: ownerDoctorNameProp,
+  ownerDoctorProfile: ownerDoctorProfileProp,
   onBackToPatient,
 }: BillPreviewProps) {
   const [whatsapp, setWhatsapp] = useState(false)
@@ -75,8 +83,14 @@ export function BillPreview({
     "confirm",
   )
 
-  const [clinicProfile, setClinicProfile] = useState<ClinicProfile | null>(null)
+  const [clinicProfile, setClinicProfile] = useState<ClinicProfile | null>(() =>
+    getStoredClinicProfile(desktopSession?.clinic_id),
+  )
   const [doctorProfile, setDoctorProfile] = useState<DoctorProfile | null>(null)
+  const [clinicOwnerDoctor, setClinicOwnerDoctor] =
+    useState<ClinicOwnerDoctor | null>(() =>
+      getStoredClinicOwnerDoctor(desktopSession?.clinic_id),
+    )
   const [clinicLogo, setClinicLogo] = useState<string | null>(null)
 
   const handleBack = (e?: React.MouseEvent) => {
@@ -93,6 +107,8 @@ export function BillPreview({
   }
 
   useEffect(() => {
+    setClinicProfile(getStoredClinicProfile(desktopSession?.clinic_id))
+    setClinicOwnerDoctor(getStoredClinicOwnerDoctor(desktopSession?.clinic_id))
     if (desktopSession?.clinic_id) {
       getClinicProfile(desktopSession.clinic_id).then((p) => {
         if (p) setClinicProfile(p)
@@ -110,7 +126,19 @@ export function BillPreview({
         if (doc) setDoctorProfile(doc)
       })
     }
-  }, [desktopSession?.clinic_id, desktopSession?.doctor_id])
+    if (desktopSession?.clinic_id || desktopSession?.doctor_id) {
+      resolveClinicOwnerDoctor(desktopSession?.clinic_id, desktopSession).then(
+        (owner) => {
+          if (owner) setClinicOwnerDoctor(owner)
+        },
+      )
+    }
+  }, [
+    desktopSession?.clinic_id,
+    desktopSession?.doctor_id,
+    desktopSession?.doctor_name,
+    desktopSession?.role,
+  ])
 
   useEffect(() => {
     if (typeof window === "undefined") return
@@ -120,8 +148,39 @@ export function BillPreview({
       if (!detail) return
       if (detail.type === "doctor") {
         setDoctorProfile(detail.profile)
+        if (
+          detail.profile?.full_name?.trim() &&
+          (!desktopSession?.role ||
+            desktopSession.role.toUpperCase() === "OWNER")
+        ) {
+          setClinicOwnerDoctor({
+            clinic_id: desktopSession?.clinic_id || "",
+            doctor_id: detail.profile.doctor_id || null,
+            full_name: detail.profile.full_name.trim(),
+            qualification: detail.profile.qualification || null,
+            registration_number: detail.profile.registration_number || null,
+          })
+        }
       } else if (detail.type === "clinic") {
         setClinicProfile(detail.profile)
+        if (detail.profile?.owner_doctor_name?.trim()) {
+          setClinicOwnerDoctor({
+            clinic_id: detail.profile.clinic_id || "",
+            doctor_id: detail.profile.owner_doctor_id || null,
+            full_name: detail.profile.owner_doctor_name.trim(),
+            qualification: detail.profile.owner_doctor_qualification || null,
+            registration_number:
+              detail.profile.owner_doctor_registration_number || null,
+          })
+        }
+      } else if (detail.type === "clinic-owner") {
+        if (
+          !desktopSession?.clinic_id ||
+          !detail.profile?.clinic_id ||
+          detail.profile.clinic_id === desktopSession.clinic_id
+        ) {
+          setClinicOwnerDoctor(detail.profile ?? null)
+        }
       } else if (detail.type === "clinic-logo") {
         setClinicLogo(detail.logo ?? null)
       }
@@ -131,7 +190,7 @@ export function BillPreview({
     return () => {
       window.removeEventListener("cliniqo:profile-updated", handleProfileUpdate)
     }
-  }, [])
+  }, [desktopSession?.clinic_id, desktopSession?.role])
 
   const {
     subtotalRupees,
@@ -171,11 +230,59 @@ export function BillPreview({
     Math.max(0, Number(bill.amountPaid ?? (bill.paymentStatus === "Paid" ? totalRupees : 0)) || 0),
   )
   const balanceDue = Math.max(0, totalRupees - amountPaid)
-  const doctorName =
-    patient.attendingDoctorName?.trim() ||
-    doctorProfile?.full_name ||
-    desktopSession?.doctor_name ||
-    "Doctor"
+  // Always render the clinic's configured owner doctor on bills (never attending/consultant or non-owner staff)
+  const isOwnerSession =
+    !desktopSession?.role || desktopSession.role.toUpperCase() === "OWNER"
+  const isStaffSession = desktopSession?.role?.toUpperCase() === "STAFF"
+
+  const explicitOwnerName =
+    ownerDoctorNameProp?.trim() ||
+    ownerDoctorProfileProp?.full_name?.trim() ||
+    clinicProfile?.owner_doctor_name?.trim() ||
+    clinicOwnerDoctor?.full_name?.trim() ||
+    ""
+
+  const sessionOwnerFallback = isOwnerSession
+    ? doctorProfile?.full_name?.trim() ||
+      desktopSession?.doctor_name?.trim() ||
+      ""
+    : !isStaffSession && !explicitOwnerName
+      ? doctorProfile?.full_name?.trim() ||
+        desktopSession?.doctor_name?.trim() ||
+        ""
+      : ""
+
+  const ownerDoctorName = explicitOwnerName || sessionOwnerFallback || "Doctor"
+
+  const letterheadDoctorProfile: DoctorProfile | null =
+    ownerDoctorProfileProp ||
+    (explicitOwnerName
+      ? isOwnerSession &&
+        doctorProfile &&
+        doctorProfile.full_name?.trim() === explicitOwnerName
+        ? doctorProfile
+        : {
+            doctor_id:
+              clinicOwnerDoctor?.doctor_id ||
+              clinicProfile?.owner_doctor_id ||
+              desktopSession?.doctor_id ||
+              "owner",
+            full_name: ownerDoctorName,
+            email: clinicProfile?.email || "",
+            phone: "",
+            qualification:
+              clinicOwnerDoctor?.qualification ||
+              clinicProfile?.owner_doctor_qualification ||
+              "",
+            registration_number:
+              clinicOwnerDoctor?.registration_number ||
+              clinicProfile?.owner_doctor_registration_number ||
+              "",
+            gender: "Male",
+          }
+      : isOwnerSession || !isStaffSession
+        ? doctorProfile
+        : null)
 
   const handlePrint = (e?: React.MouseEvent) => {
     e?.preventDefault()
@@ -270,8 +377,9 @@ export function BillPreview({
             showClinicEmail={layout.showClinicEmail}
             clinicLogo={clinicLogo}
             clinicProfile={clinicProfile}
-            doctorProfile={doctorProfile}
+            doctorProfile={letterheadDoctorProfile}
             desktopSession={desktopSession}
+            doctorNameOverride={ownerDoctorName}
           />
           <div className="bill-title-row">
             <h1 className="bill-document-title">INVOICE</h1>
@@ -425,20 +533,22 @@ export function BillPreview({
               <span>For {clinicProfile?.name || "Authorized Clinic"}</span>
               <strong>Authorized medical services bill</strong>
             </div>
-            <div
-              className={cn(
-                "signature",
-                !layout.showSignature && "rx-content-hidden",
-              )}
-            >
-              {signatureImage && (
-                <img
-                  src={signatureImage.src}
-                  alt={`${doctorName}’s signature`}
-                />
-              )}
-              <span>Doctor’s signature</span>
-              <strong>{doctorName}</strong>
+            <div className="rx-footer-right">
+              <div
+                className={cn(
+                  "signature",
+                  !layout.showSignature && "rx-content-hidden",
+                )}
+              >
+                {signatureImage && (
+                  <img
+                    src={signatureImage.src}
+                    alt={`${ownerDoctorName}’s signature`}
+                  />
+                )}
+                <span>Doctor’s signature</span>
+                <strong>{ownerDoctorName}</strong>
+              </div>
             </div>
           </footer>
         </article>

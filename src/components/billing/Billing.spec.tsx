@@ -8,6 +8,11 @@ import { WhatsAppSettings } from "../settings/WhatsAppSettings"
 import { PrescriptionPreview } from "../consultation/PrescriptionPreview"
 import type { Patient, BillData, BillLayoutPreferences } from "../../types"
 import {
+  saveClinicOwnerDoctor,
+  resolveClinicOwnerDoctor,
+  type DesktopSessionContext,
+} from "../../desktop/desktop-bridge"
+import {
   createEmptyConsultationData,
   defaultClinicalLibrary,
 } from "../../types"
@@ -140,24 +145,24 @@ describe("Billing Components & UX", () => {
   })
 
   describe("Invoice Data Contract & Version Alignment (Issues 21-24 & Release Prep)", () => {
-    it("ensures version 1.1.1 is synchronized across config files", async () => {
+    it("ensures version 1.1.2 is synchronized across config files", async () => {
       const fs = await import("node:fs")
       const path = await import("node:path")
 
       // package.json
       const pkgPath = path.resolve(process.cwd(), "package.json")
       const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"))
-      expect(pkg.version).toBe("1.1.1")
+      expect(pkg.version).toBe("1.1.2")
 
       // src-tauri/Cargo.toml
       const cargoPath = path.resolve(process.cwd(), "src-tauri/Cargo.toml")
       const cargoContent = fs.readFileSync(cargoPath, "utf-8")
-      expect(cargoContent).toMatch(/version\s*=\s*"1\.1\.1"/)
+      expect(cargoContent).toMatch(/version\s*=\s*"1\.1\.2"/)
 
       // src-tauri/tauri.conf.json
       const tauriPath = path.resolve(process.cwd(), "src-tauri/tauri.conf.json")
       const tauriConf = JSON.parse(fs.readFileSync(tauriPath, "utf-8"))
-      expect(tauriConf.version).toBe("1.1.1")
+      expect(tauriConf.version).toBe("1.1.2")
     })
 
     it("ensures onFinalized in App.tsx updates return page without duplicate navigation", () => {
@@ -467,6 +472,129 @@ describe("Billing Components & UX", () => {
       expect(css).toMatch(/\.bill-paper\s+\.bill-document-title\s*\{[^}]*font-size:\s*18px\s*!important;/)
       expect(css).toMatch(/\.bill-paper\s+\.bill-document\s+tr\.bill-document-item-row\s+td\s*\{[^}]*font-size:\s*13\.5px\s*!important;/)
       expect(css).toMatch(/\.bill-paper\s+\.bill-document\s+tr\.bill-document-item-row\s+td:first-child\s*\{[^}]*font-weight:\s*600\s*!important;/)
+    })
+
+    it("always displays the configured clinic owner doctor in BillPreview footer, ignoring attending/consultant doctor and non-owner logged-in user", async () => {
+      const storageMap: Record<string, string> = {}
+      const prevWindow = (globalThis as { window?: unknown }).window
+      ;(globalThis as { window: unknown }).window = {
+        localStorage: {
+          getItem: (key: string) => storageMap[key] ?? null,
+          setItem: (key: string, val: string) => {
+            storageMap[key] = val
+          },
+          removeItem: (key: string) => {
+            delete storageMap[key]
+          },
+        },
+        dispatchEvent: () => true,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }
+
+      try {
+        saveClinicOwnerDoctor("clinic-own-1", {
+          doctor_id: "doc-owner-1",
+          full_name: "Dr. Rajesh Sharma",
+          qualification: "MBBS, MD",
+          registration_number: "MMC-OWNER-01",
+        })
+
+        const nonOwnerDoctorSession: DesktopSessionContext = {
+          doctor_id: "doc-assoc-2",
+          clinic_id: "clinic-own-1",
+          doctor_email: "assoc@clinic.in",
+          doctor_name: "Dr. LoggedIn Associate",
+          role: "DOCTOR",
+          expires_at: Math.floor(Date.now() / 1000) + 3600,
+        }
+
+        const staffSession: DesktopSessionContext = {
+          doctor_id: "staff-9",
+          clinic_id: "clinic-own-1",
+          doctor_email: "desk@clinic.in",
+          doctor_name: "Front Desk Staff",
+          role: "STAFF",
+          expires_at: Math.floor(Date.now() / 1000) + 3600,
+        }
+
+        const patientWithAttending: Patient = {
+          ...samplePatient,
+          attendingDoctorId: "doc-cons-3",
+          attendingDoctorName: "Dr. Visiting Consultant",
+        }
+
+        const billHtml = renderToString(
+          <BillPreview
+            go={() => {}}
+            patient={patientWithAttending}
+            bill={finalizedBill}
+            bannerImage={null}
+            signatureImage={null}
+            layout={defaultLayout}
+            returnPage="bill-form"
+            desktopSession={nonOwnerDoctorSession}
+          />,
+        ).replace(/<!-- -->/g, "")
+
+        expect(billHtml).toContain("For Authorized Clinic")
+        expect(billHtml).toContain("Authorized medical services bill")
+        expect(billHtml).toContain("rx-footer-right")
+        expect(billHtml).toContain("Doctor’s signature")
+        expect(billHtml).toContain("Dr. Rajesh Sharma")
+        expect(billHtml).not.toContain("Dr. Visiting Consultant")
+        expect(billHtml).not.toContain("Dr. LoggedIn Associate")
+
+        const staffBillHtml = renderToString(
+          <BillPreview
+            go={() => {}}
+            patient={patientWithAttending}
+            bill={finalizedBill}
+            bannerImage={null}
+            signatureImage={null}
+            layout={defaultLayout}
+            returnPage="bill-form"
+            desktopSession={staffSession}
+          />,
+        ).replace(/<!-- -->/g, "")
+
+        expect(staffBillHtml).toContain("Dr. Rajesh Sharma")
+        expect(staffBillHtml).not.toContain("Front Desk Staff")
+        expect(staffBillHtml).not.toContain("Dr. Visiting Consultant")
+
+        // Even when no owner is stored yet, STAFF login must never print staff name as Doctor's signature
+        delete storageMap["cliniqo_clinic_owner_clinic-unconfigured"]
+        const staffUnconfiguredHtml = renderToString(
+          <BillPreview
+            go={() => {}}
+            patient={patientWithAttending}
+            bill={finalizedBill}
+            bannerImage={null}
+            signatureImage={null}
+            layout={defaultLayout}
+            returnPage="bill-form"
+            desktopSession={{
+              ...staffSession,
+              clinic_id: "clinic-unconfigured",
+            }}
+          />,
+        ).replace(/<!-- -->/g, "")
+
+        expect(staffUnconfiguredHtml).not.toContain("Front Desk Staff")
+        expect(staffUnconfiguredHtml).not.toContain("Dr. Visiting Consultant")
+
+        const resolved = await resolveClinicOwnerDoctor(
+          "clinic-own-1",
+          nonOwnerDoctorSession,
+        )
+        expect(resolved?.full_name).toBe("Dr. Rajesh Sharma")
+      } finally {
+        if (prevWindow === undefined) {
+          delete (globalThis as { window?: unknown }).window
+        } else {
+          ;(globalThis as { window?: unknown }).window = prevWindow
+        }
+      }
     })
   })
 })

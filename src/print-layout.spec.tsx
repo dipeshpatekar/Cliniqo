@@ -1178,4 +1178,432 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
     if (!res) return
     expect(res.pages).toBe(1)
   })
+
+  it("Scenario 15: Prescription and Discharge Card medicine tables allocate wider Dose & Frequency (36%) and narrower right-shifted Instructions (24%) with Duration at far right (10%)", () => {
+    const css = fs.readFileSync(path.resolve(process.cwd(), "src/index.css"), "utf8")
+
+    expect(css).toMatch(
+      /\.discharge-print-paper\s+\.rx-medicines\.rx-medicines-compact\s+th:nth-child\(2\),\s*\.discharge-print-paper\s+\.rx-medicines\.rx-medicines-compact\s+td:nth-child\(2\)\s*\{\s*width:\s*30%;/,
+    )
+    expect(css).toMatch(
+      /\.discharge-print-paper\s+\.rx-medicines\.rx-medicines-compact\s+th:nth-child\(3\),\s*\.discharge-print-paper\s+\.rx-medicines\.rx-medicines-compact\s+td:nth-child\(3\)\s*\{\s*width:\s*36%;/,
+    )
+    expect(css).toMatch(
+      /\.discharge-print-paper\s+\.rx-medicines\.rx-medicines-compact\s+th:nth-child\(4\),\s*\.discharge-print-paper\s+\.rx-medicines\.rx-medicines-compact\s+td:nth-child\(4\)\s*\{\s*width:\s*24%;/,
+    )
+    expect(css).toMatch(
+      /\.discharge-print-paper\s+\.rx-medicines\.rx-medicines-compact\s+th:nth-child\(5\),\s*\.discharge-print-paper\s+\.rx-medicines\.rx-medicines-compact\s+td:nth-child\(5\)\s*\{\s*width:\s*10%;/,
+    )
+
+    expect(css).toMatch(
+      /\.prescription-paper:not\(\.bill-paper\)\s+\.rx-medicines:not\(\.rx-medicines-compact\)\s+th:first-child,\s*\.prescription-paper:not\(\.bill-paper\)\s+\.rx-medicines:not\(\.rx-medicines-compact\)\s+td:first-child\s*\{\s*width:\s*30%;/,
+    )
+    expect(css).toMatch(
+      /\.prescription-paper:not\(\.bill-paper\)\s+\.rx-medicines:not\(\.rx-medicines-compact\)\s+th:nth-child\(2\),\s*\.prescription-paper:not\(\.bill-paper\)\s+\.rx-medicines:not\(\.rx-medicines-compact\)\s+td:nth-child\(2\)\s*\{\s*width:\s*36%;/,
+    )
+    expect(css).toMatch(
+      /\.prescription-paper:not\(\.bill-paper\)\s+\.rx-medicines:not\(\.rx-medicines-compact\)\s+th:nth-child\(3\),\s*\.prescription-paper:not\(\.bill-paper\)\s+\.rx-medicines:not\(\.rx-medicines-compact\)\s+td:nth-child\(3\)\s*\{\s*width:\s*24%;/,
+    )
+    expect(css).toMatch(
+      /\.prescription-paper:not\(\.bill-paper\)\s+\.rx-medicines:not\(\.rx-medicines-compact\)\s+th:nth-child\(4\),\s*\.prescription-paper:not\(\.bill-paper\)\s+\.rx-medicines:not\(\.rx-medicines-compact\)\s+td:nth-child\(4\)\s*\{\s*width:\s*10%;/,
+    )
+
+    const longDoseHtml = renderToString(
+      <PrescriptionPreview
+        go={() => {}}
+        patient={dummyPatient}
+        vitals={{
+          systolic: "120",
+          diastolic: "80",
+          heartRate: "72",
+          spo2: "98",
+          temperature: "98.6",
+          height: "170",
+          weight: "68",
+        }}
+        data={{
+          date: "2026-12-07",
+          time: "11:10",
+          chiefComplaint: "Fever",
+          symptomDuration: "2 days",
+          diagnosis: "Viral Fever",
+          medicines: [
+            {
+              id: 1,
+              formulation: "Tablet",
+              name: "Paracetamol 650mg",
+              strength: "650mg",
+              dose: "1",
+              frequency: "Twice daily after dinner",
+              duration: "3 Days",
+              food: "After Food",
+              route: "Oral",
+              directions: "Take with warm water",
+            },
+          ],
+          followUpDate: "",
+          followUpInstructions: "",
+        }}
+        bannerVisible={true}
+        bannerImage={null}
+        signatureImage={null}
+        showClinicLogo={true}
+        showClinicEmail={true}
+        showAllergyWarning={true}
+        returnPage="consultation"
+        desktopSession={dummySession}
+      />,
+    ).replace(/<!-- -->/g, "")
+
+    expect(longDoseHtml).toContain("1 tablet(s) · Twice daily after dinner")
+    expect(longDoseHtml).toContain("After Food · Take with warm water")
+    expect(longDoseHtml).toContain("3 Days")
+
+    const res = generatePdf(longDoseHtml, "scenario_15_medicine_column_widths")
+    if (!res) return
+    expect(res.pages).toBe(1)
+  })
+
+  it("Scenario 16: Print CSS removes outer borders, box shadows, rounded corners, and dark backgrounds for Prescription, Discharge Card, and Bill in both light and dark themes", () => {
+    const css = fs.readFileSync(path.resolve(process.cwd(), "src/index.css"), "utf8")
+
+    // Screen preview dark-mode card styling remains intact
+    expect(css).toMatch(/\.dark\s+\.prescription-paper,\s*\.dark\s+\.bill-paper\s*\{[\s\S]*?border:\s*1px\s+solid\s+#e2e8f0\s*!important;[\s\S]*?box-shadow:\s*0\s+4px\s+24px\s+rgba\(0,\s*0,\s*0,\s*0\.4\)\s*!important;/)
+
+    // Print CSS strips outer borders, shadows, radius, and dark/ambient backgrounds across all 3 documents
+    expect(css).toMatch(/@media\s+print\s*\{[\s\S]*?body::before,\s*\.dark\s+body::before\s*\{[^}]*display:\s*none\s*!important;/)
+    expect(css).toMatch(/@media\s+print\s*\{[\s\S]*?\.dark\s+\.app-shell,[\s\S]*?\.dark\s+\.preview-page\s*\{[\s\S]*?background:\s*#ffffff\s*!important;[\s\S]*?border:\s*none\s*!important;[\s\S]*?box-shadow:\s*none\s*!important;/)
+    expect(css).toMatch(/@media\s+print\s*\{[\s\S]*?\.prescription-paper,\s*\.dark\s+\.prescription-paper,\s*\.bill-paper,\s*\.dark\s+\.bill-paper,\s*\.discharge-print-paper,\s*\.dark\s+\.discharge-print-paper[\s\S]*?border:\s*none\s*!important;\s*border-radius:\s*0\s*!important;\s*outline:\s*none\s*!important;\s*box-shadow:\s*none\s*!important;/)
+    expect(css).toMatch(/@media\s+print\s*\{[\s\S]*?\.discharge-print-paper,\s*\.dark\s+\.discharge-print-paper\s*\{[\s\S]*?border:\s*none\s*!important;\s*border-radius:\s*0\s*!important;\s*outline:\s*none\s*!important;\s*box-shadow:\s*none\s*!important;/)
+  })
+
+  it("Scenario 17: Short Prescription, Bill (even with topSpacingMm), and Discharge Card fit cleanly on 1 page with bottom-anchored footers and no blank trailing pages", () => {
+    const css = fs.readFileSync(path.resolve(process.cwd(), "src/index.css"), "utf8")
+
+    expect(css).toMatch(
+      /@media\s+print\s*\{[\s\S]*?\.prescription-paper,\s*\.dark\s+\.prescription-paper,\s*\.bill-paper,\s*\.dark\s+\.bill-paper,\s*\.discharge-print-paper,\s*\.dark\s+\.discharge-print-paper\s*\{[\s\S]*?display:\s*flex\s*!important;\s*flex-direction:\s*column\s*!important;[\s\S]*?min-height:\s*98vh\s*!important;/,
+    )
+    expect(css).toMatch(
+      /@media\s+print\s*\{[\s\S]*?\.bill-paper,\s*\.dark\s+\.bill-paper\s*\{[\s\S]*?min-height:\s*98vh\s*!important;/,
+    )
+    expect(css).toMatch(
+      /@media\s+print\s*\{[\s\S]*?\.rx-footer\s*\{[\s\S]*?margin-top:\s*auto\s*!important;[\s\S]*?flex-shrink:\s*0\s*!important;/,
+    )
+    expect(css).toMatch(
+      /@media\s+print\s*\{[\s\S]*?\.discharge-print-paper,\s*\.dark\s+\.discharge-print-paper\s*\{[\s\S]*?min-height:\s*98vh\s*!important;/,
+    )
+
+    // Short Bill with custom top spacing fits cleanly on 1 page without orphan signature page
+    const spacedBillHtml = renderToString(
+      <BillPreview
+        bill={{
+          id: "BILL-SPACED",
+          invoiceNumber: "INV-2026-0004",
+          date: "2026-12-07",
+          status: "FINALIZED",
+          paymentStatus: "Unpaid",
+          discount: 0,
+          taxRatePercent: 0,
+          items: [
+            {
+              id: 1,
+              category: "Professional Charges",
+              description: "Consultation fee",
+              quantity: 1,
+              rate: 800,
+            },
+          ],
+        }}
+        patient={dummyPatient}
+        bannerImage={null}
+        signatureImage={null}
+        go={() => {}}
+        layout={{
+          showBanner: true,
+          showClinicLogo: true,
+          showClinicEmail: true,
+          showSignature: true,
+          showPaymentNote: true,
+          topSpacingMm: 15,
+        }}
+        returnPage="bill-form"
+        desktopSession={dummySession}
+      />,
+    )
+    const billRes = generatePdf(spacedBillHtml, "scenario_17_short_bill_spaced")
+    if (billRes) expect(billRes.pages).toBe(1)
+
+    // Short Discharge Card fits cleanly on 1 page without a blank trailing page
+    const shortDscHtml = renderToString(
+      <DischargePreview
+        go={() => {}}
+        patient={dummyPatient}
+        admission={{
+          id: "IPD-SHORT",
+          clinic_id: "clinic-test-1",
+          patient_id: dummyPatient.id,
+          admission_number: "2026000015",
+          admission_date: "2026-12-07T09:48",
+          uhid: "HMS2026000009",
+          status: "DISCHARGED",
+          diagnosis: "n/a",
+          admission_reason: "n/a",
+          attending_doctor_name: "Dr. Shraddha sarsekar",
+        } as any}
+        dischargeRecord={{
+          id: "DSC-SHORT",
+          clinic_id: "clinic-test-1",
+          patient_id: dummyPatient.id,
+          admission_id: "IPD-SHORT",
+          admission_date: "2026-12-07T09:48",
+          discharge_date: "2026-12-07T10:02",
+          admission_number: "2026000015",
+          consultant_name: "Dr. Shraddha sarsekar",
+          rmo_name: "Doctor",
+          nature_of_discharge: "Discharged",
+          condition_at_discharge: "Improved",
+          final_diagnosis: "",
+          treatment_summary: "",
+          procedures: [],
+          discharge_medicines: [],
+          discharge_instructions: "",
+          follow_up_recommendations: "",
+          emergency_warning_message: "this is warning message on 9823967053",
+          created_at: "2026-12-07T10:02:00.000Z",
+          updated_at: "2026-12-07T10:02:00.000Z",
+        } as any}
+        clinicId="clinic-test-1"
+        desktopSession={dummySession}
+        bannerImage={null}
+        signatureImage={null}
+        isSamplePreview={false}
+        onEditDischarge={() => {}}
+      />,
+    )
+    const dscRes = generatePdf(shortDscHtml, "scenario_17_short_discharge")
+    if (dscRes) expect(dscRes.pages).toBe(1)
+
+    // Multi-page Discharge Card (2+ logical sheets) generates exact non-blank pages
+    const longDscHtml = renderToString(
+      <DischargePreview
+        go={() => {}}
+        patient={dummyPatient}
+        admission={{
+          id: "IPD-LONG",
+          clinic_id: "clinic-test-1",
+          patient_id: dummyPatient.id,
+          admission_number: "2026000016",
+          admission_date: "2026-12-01T09:00",
+          uhid: "HMS2026000010",
+          status: "DISCHARGED",
+          diagnosis: "Community-Acquired Pneumonia",
+          admission_reason: "High-grade fever",
+          attending_doctor_name: "Dr. Asha Consultant",
+        } as any}
+        dischargeRecord={{
+          id: "DSC-LONG",
+          clinic_id: "clinic-test-1",
+          patient_id: dummyPatient.id,
+          admission_id: "IPD-LONG",
+          admission_date: "2026-12-01T09:00",
+          discharge_date: "2026-12-07T10:00",
+          admission_number: "2026000016",
+          consultant_name: "Dr. Asha Consultant",
+          rmo_name: "Dr. Dipesh Patekar",
+          nature_of_discharge: "Discharged",
+          condition_at_discharge: "Improved",
+          final_diagnosis: "Community-Acquired Pneumonia",
+          treatment_summary: "IV antibiotics and oxygen therapy",
+          procedures: [],
+          discharge_medicines: Array.from({ length: 8 }, (_, idx) => ({
+            id: idx + 1,
+            name: `Discharge Med ${idx + 1}`,
+            formulation: "Tablet",
+            strength: "500 mg",
+            dose: "1 tablet",
+            route: "Oral",
+            frequency: "1-0-1",
+            duration: "5 days",
+            food: "After food",
+            directions: "",
+          })),
+          course_of_hospital: Array.from({ length: 18 }, (_, i) =>
+            `Day ${i + 1}: Hemodynamically stable, afebrile, oral intake adequate, continued inpatient care.`,
+          ).join("\n"),
+          discharge_instructions: "Complete full antibiotic course.",
+          follow_up_recommendations: "OPD follow-up after 5 days.",
+          created_at: "2026-12-07T10:00:00.000Z",
+          updated_at: "2026-12-07T10:00:00.000Z",
+        } as any}
+        clinicId="clinic-test-1"
+        desktopSession={dummySession}
+        bannerImage={null}
+        signatureImage={null}
+        isSamplePreview={false}
+        onEditDischarge={() => {}}
+      />,
+    )
+    const logicalPages = (longDscHtml.match(/id="printable-discharge-page-\d+"/g) || []).length
+    const longDscRes = generatePdf(longDscHtml, "scenario_17_long_discharge")
+    if (longDscRes) expect(longDscRes.pages).toBe(logicalPages)
+  })
+
+  it("Scenario 18: Bill footer displays Clinic Owner Doctor (never attending/non-owner doctor) cleanly in short and multi-page PDFs", () => {
+    const storageMap: Record<string, string> = {
+      cliniqo_clinic_profile_clinic_owner_18: JSON.stringify({
+        clinic_id: "clinic_owner_18",
+        name: "Nishti Hospital",
+        slug: "nishti-hospital",
+        phone: "+91 98239 67053",
+        email: "care@nishtihospital.in",
+        street: "MG Road",
+        city: "Pune",
+        state: "Maharashtra",
+        postal_code: "411001",
+        country: "India",
+        location_link: "",
+        owner_doctor_id: "doc-owner-18",
+        owner_doctor_name: "Dr. Nikhil Kanade",
+      }),
+    }
+    const prevWindow = (globalThis as { window?: unknown }).window
+    ;(globalThis as { window: unknown }).window = {
+      localStorage: {
+        getItem: (key: string) => storageMap[key] ?? null,
+        setItem: (key: string, val: string) => {
+          storageMap[key] = val
+        },
+        removeItem: (key: string) => {
+          delete storageMap[key]
+        },
+      },
+      dispatchEvent: () => true,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }
+
+    try {
+      const nonOwnerSession: DesktopSessionContext = {
+        doctor_id: "doc-associate-18",
+        clinic_id: "clinic_owner_18",
+        doctor_email: "associate@nishtihospital.in",
+        doctor_name: "Dr. Associate LoggedIn",
+        role: "DOCTOR",
+        expires_at: Math.floor(Date.now() / 1000) + 3600,
+      }
+
+      const ipdBilledPatient: Patient = {
+        ...dummyPatient,
+        attendingDoctorId: "doc-attending-18",
+        attendingDoctorName: "Dr. Visiting Attending",
+      }
+
+      const shortBillHtml = renderToString(
+        <BillPreview
+          bill={{
+            id: "BILL-18-SHORT",
+            invoiceNumber: "INV-2026-0018",
+            date: "2026-12-07",
+            status: "FINALIZED",
+            paymentStatus: "Paid",
+            discount: 0,
+            taxRatePercent: 0,
+            amountPaid: 1200,
+            items: [
+              {
+                id: 1,
+                category: "Professional Charges",
+                description: "Specialist Consultation",
+                quantity: 1,
+                rate: 1200,
+              },
+            ],
+          }}
+          patient={ipdBilledPatient}
+          bannerImage={null}
+          signatureImage={null}
+          go={() => {}}
+          layout={{
+            showBanner: true,
+            showClinicLogo: true,
+            showClinicEmail: true,
+            showSignature: true,
+            showPaymentNote: true,
+            topSpacingMm: 0,
+          }}
+          returnPage="bill-form"
+          desktopSession={nonOwnerSession}
+        />,
+      ).replace(/<!-- -->/g, "")
+
+      expect(shortBillHtml).toContain("rx-footer-right")
+      expect(shortBillHtml).toContain("Doctor’s signature")
+      expect(shortBillHtml).toContain("Dr. Nikhil Kanade")
+      expect(shortBillHtml).toContain("For Nishti Hospital")
+      expect(shortBillHtml).toContain("Authorized medical services bill")
+      expect(shortBillHtml).not.toContain("Dr. Visiting Attending")
+      expect(shortBillHtml).not.toContain("Dr. Associate LoggedIn")
+      expect(shortBillHtml).not.toContain("associate@nishtihospital.in")
+
+      const shortRes = generatePdf(shortBillHtml, "scenario_18_short_bill_owner_footer")
+      if (shortRes) expect(shortRes.pages).toBe(1)
+
+      const longBillHtml = renderToString(
+        <BillPreview
+          bill={{
+            id: "BILL-18-LONG",
+            invoiceNumber: "INV-2026-0019",
+            date: "2026-12-07",
+            status: "FINALIZED",
+            paymentStatus: "Paid",
+            discount: 500,
+            taxRatePercent: 5,
+            amountPaid: 42000,
+            items: Array.from({ length: 28 }, (_, i) => ({
+              id: i + 1,
+              category:
+                i < 8
+                  ? "Accommodation Charges"
+                  : i < 16
+                    ? "Professional Charges"
+                    : "Medical Charges",
+              description: `Inpatient Care Service & Consumable Line Item #${i + 1}`,
+              quantity: 1,
+              rate: 1000 + i * 50,
+            })),
+          }}
+          patient={ipdBilledPatient}
+          bannerImage={null}
+          signatureImage={null}
+          go={() => {}}
+          layout={{
+            showBanner: true,
+            showClinicLogo: true,
+            showClinicEmail: true,
+            showSignature: true,
+            showPaymentNote: true,
+            topSpacingMm: 0,
+          }}
+          returnPage="bill-form"
+          desktopSession={nonOwnerSession}
+        />,
+      ).replace(/<!-- -->/g, "")
+
+      expect(longBillHtml).toContain("Dr. Nikhil Kanade")
+      expect(longBillHtml).not.toContain("Dr. Visiting Attending")
+      expect(longBillHtml).not.toContain("Dr. Associate LoggedIn")
+
+      const longRes = generatePdf(longBillHtml, "scenario_18_long_bill_owner_footer")
+      if (longRes) {
+        expect(longRes.pages).toBeGreaterThanOrEqual(2)
+        expect(longRes.pages).toBeLessThanOrEqual(2)
+      }
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window
+      } else {
+        ;(globalThis as { window?: unknown }).window = prevWindow
+      }
+    }
+  })
 })

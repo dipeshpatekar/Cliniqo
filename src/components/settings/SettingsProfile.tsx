@@ -10,6 +10,8 @@ import {
   saveClinicProfile,
   getDoctorProfile,
   saveDoctorProfile,
+  getStoredClinicOwnerDoctor,
+  saveClinicOwnerDoctor,
 } from "../../desktop/desktop-bridge"
 
 export interface SettingsProfileProps {
@@ -55,6 +57,7 @@ export function SettingsProfile({
     desktopSession?.doctor_email || "",
   )
   const [locationLink, setLocationLink] = useState("")
+  const [ownerDoctorName, setOwnerDoctorName] = useState("")
 
   // Doctor profile form state
   const [docFullName, setDocFullName] = useState(
@@ -316,6 +319,19 @@ export function SettingsProfile({
               ? JSON.stringify(cleanedCoDoctors)
               : null,
         })
+        if (
+          saved &&
+          desktopSession.clinic_id &&
+          (!desktopSession.role ||
+            desktopSession.role.toUpperCase() === "OWNER")
+        ) {
+          saveClinicOwnerDoctor(desktopSession.clinic_id, {
+            doctor_id: saved.doctor_id,
+            full_name: saved.full_name,
+            qualification: saved.qualification || null,
+            registration_number: saved.registration_number || null,
+          })
+        }
         return saved !== null
       } catch (err) {
         console.error("Failed to save doctor profile:", err)
@@ -351,10 +367,36 @@ export function SettingsProfile({
         if (profile.postal_code) setPostalCode(profile.postal_code)
         if (profile.country) setCountryVal(profile.country)
         if (profile.location_link) setLocationLink(profile.location_link)
+        if (profile.owner_doctor_name) {
+          setOwnerDoctorName(profile.owner_doctor_name)
+        }
         if (onProfileLoaded) onProfileLoaded(profile)
       }
+      if (!profile?.owner_doctor_name) {
+        const storedOwner = getStoredClinicOwnerDoctor(desktopSession.clinic_id)
+        if (storedOwner?.full_name) {
+          setOwnerDoctorName(storedOwner.full_name)
+        } else if (
+          (!desktopSession.role ||
+            desktopSession.role.toUpperCase() === "OWNER") &&
+          desktopSession.doctor_id
+        ) {
+          getDoctorProfile(desktopSession.doctor_id).then((doc) => {
+            const fallbackName =
+              doc?.full_name?.trim() || desktopSession.doctor_name?.trim() || ""
+            if (fallbackName) setOwnerDoctorName(fallbackName)
+          })
+        }
+      }
     })
-  }, [clinic, desktopSession?.clinic_id, onProfileLoaded])
+  }, [
+    clinic,
+    desktopSession?.clinic_id,
+    desktopSession?.doctor_id,
+    desktopSession?.doctor_name,
+    desktopSession?.role,
+    onProfileLoaded,
+  ])
 
   useEffect(() => {
     if (!clinic || !onSave) return
@@ -377,6 +419,7 @@ export function SettingsProfile({
           postal_code: postalCode.trim(),
           country: countryVal.trim() || "India",
           location_link: locationLink.trim(),
+          owner_doctor_name: ownerDoctorName.trim() || null,
         })
         return saved !== null
       } catch (err) {
@@ -399,6 +442,7 @@ export function SettingsProfile({
     postalCode,
     countryVal,
     locationLink,
+    ownerDoctorName,
   ])
 
   return (
@@ -520,6 +564,13 @@ export function SettingsProfile({
                 value={locationLink}
                 onChange={(e) => setLocationLink(e.target.value)}
                 placeholder="Add Google Maps link"
+              />
+            </Field>
+            <Field label="Clinic owner doctor" className="full">
+              <TextInput
+                value={ownerDoctorName}
+                onChange={(e) => setOwnerDoctorName(e.target.value)}
+                placeholder="e.g. Dr. Rajesh Sharma"
               />
             </Field>
           </>

@@ -143,6 +143,7 @@ import {
   onUpdaterProgress,
   onUpdaterState,
   setConsultationActiveState,
+  resolveClinicOwnerDoctor,
   type DesktopSessionContext,
   type LocalInvoiceRecord,
   type LocalIpdAdmissionRecord,
@@ -739,7 +740,18 @@ export default function App({
     setCustomChiefComplaints(loadCustomChiefComplaints(clinicId))
     setCustomDiagnoses(loadCustomDiagnoses(clinicId))
     setClinicalLibrary(loadClinicalLibrary(clinicId))
-  }, [desktopSession?.clinic_id])
+    if (
+      !desktopSession.role ||
+      desktopSession.role.toUpperCase() === "OWNER"
+    ) {
+      void resolveClinicOwnerDoctor(clinicId, desktopSession)
+    }
+  }, [
+    desktopSession?.clinic_id,
+    desktopSession?.doctor_id,
+    desktopSession?.doctor_name,
+    desktopSession?.role,
+  ])
 
   useEffect(() => {
     if (typeof window === "undefined") return

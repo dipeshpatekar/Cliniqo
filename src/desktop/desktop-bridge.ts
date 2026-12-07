@@ -2826,6 +2826,15 @@ export async function syncCatalogueIncremental(
   return { totalSynced }
 }
 
+export interface ClinicOwnerDoctor {
+  clinic_id: string
+  doctor_id?: string | null
+  full_name: string
+  qualification?: string | null
+  registration_number?: string | null
+  updated_at?: string | null
+}
+
 export interface ClinicProfile {
   clinic_id: string
   name: string
@@ -2838,7 +2847,194 @@ export interface ClinicProfile {
   postal_code: string
   country: string
   location_link: string
+  owner_doctor_id?: string | null
+  owner_doctor_name?: string | null
+  owner_doctor_qualification?: string | null
+  owner_doctor_registration_number?: string | null
   updated_at?: string | null
+}
+
+function getLocalStorageSafely(): Storage | null {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      return window.localStorage
+    }
+    if (
+      typeof globalThis !== "undefined" &&
+      (globalThis as { localStorage?: Storage }).localStorage
+    ) {
+      return (globalThis as { localStorage?: Storage }).localStorage || null
+    }
+  } catch {}
+  return null
+}
+
+function mergeClinicOwnerFields(
+  profile: ClinicProfile | null,
+  clinicId: string,
+): ClinicProfile | null {
+  if (!profile) return null
+  if (profile.owner_doctor_name?.trim()) return profile
+  const storedOwner = getStoredClinicOwnerDoctor(clinicId)
+  if (!storedOwner?.full_name?.trim()) return profile
+  return {
+    ...profile,
+    owner_doctor_id: profile.owner_doctor_id || storedOwner.doctor_id || null,
+    owner_doctor_name: storedOwner.full_name.trim(),
+    owner_doctor_qualification:
+      profile.owner_doctor_qualification || storedOwner.qualification || null,
+    owner_doctor_registration_number:
+      profile.owner_doctor_registration_number ||
+      storedOwner.registration_number ||
+      null,
+  }
+}
+
+export function getStoredClinicOwnerDoctor(
+  clinicId?: string | null,
+): ClinicOwnerDoctor | null {
+  const normalizedClinicId = clinicId?.trim()
+  if (!normalizedClinicId) return null
+  const storage = getLocalStorageSafely()
+  if (!storage) return null
+
+  try {
+    const profileRaw = storage.getItem(
+      `cliniqo_clinic_profile_${normalizedClinicId}`,
+    )
+    if (profileRaw) {
+      const parsedClinic = JSON.parse(profileRaw) as Partial<ClinicProfile>
+      if (parsedClinic?.owner_doctor_name?.trim()) {
+        return {
+          clinic_id: normalizedClinicId,
+          doctor_id: parsedClinic.owner_doctor_id || null,
+          full_name: parsedClinic.owner_doctor_name.trim(),
+          qualification: parsedClinic.owner_doctor_qualification || null,
+          registration_number:
+            parsedClinic.owner_doctor_registration_number || null,
+          updated_at: parsedClinic.updated_at || null,
+        }
+      }
+    }
+
+    const ownerRaw = storage.getItem(
+      `cliniqo_clinic_owner_${normalizedClinicId}`,
+    )
+    if (ownerRaw) {
+      const parsedOwner = JSON.parse(ownerRaw) as Partial<ClinicOwnerDoctor>
+      if (parsedOwner?.full_name?.trim()) {
+        return {
+          clinic_id: normalizedClinicId,
+          doctor_id: parsedOwner.doctor_id || null,
+          full_name: parsedOwner.full_name.trim(),
+          qualification: parsedOwner.qualification || null,
+          registration_number: parsedOwner.registration_number || null,
+          updated_at: parsedOwner.updated_at || null,
+        }
+      }
+    }
+
+    if (profileRaw) {
+      const parsedClinic = JSON.parse(profileRaw) as Partial<ClinicProfile>
+      const ownerDocId = parsedClinic?.owner_doctor_id?.trim()
+      if (ownerDocId) {
+        const docRaw = storage.getItem(`cliniqo_doctor_profile_${ownerDocId}`)
+        if (docRaw) {
+          const parsedDoc = JSON.parse(docRaw) as Partial<DoctorProfile>
+          if (parsedDoc?.full_name?.trim()) {
+            return {
+              clinic_id: normalizedClinicId,
+              doctor_id: parsedDoc.doctor_id || ownerDocId,
+              full_name: parsedDoc.full_name.trim(),
+              qualification: parsedDoc.qualification || null,
+              registration_number: parsedDoc.registration_number || null,
+              updated_at: parsedDoc.updated_at || null,
+            }
+          }
+        }
+      }
+    }
+  } catch {}
+  return null
+}
+
+export function saveClinicOwnerDoctor(
+  clinicId: string,
+  owner: Omit<ClinicOwnerDoctor, "clinic_id" | "updated_at">,
+): ClinicOwnerDoctor | null {
+  const normalizedClinicId = clinicId.trim()
+  const fullName = owner.full_name.trim()
+  if (!normalizedClinicId || !fullName) return null
+
+  const saved: ClinicOwnerDoctor = {
+    clinic_id: normalizedClinicId,
+    doctor_id: owner.doctor_id?.trim() || null,
+    full_name: fullName,
+    qualification: owner.qualification?.trim() || null,
+    registration_number: owner.registration_number?.trim() || null,
+    updated_at: new Date().toISOString(),
+  }
+
+  const storage = getLocalStorageSafely()
+  if (storage) {
+    try {
+      storage.setItem(
+        `cliniqo_clinic_owner_${normalizedClinicId}`,
+        JSON.stringify(saved),
+      )
+      const clinicRaw = storage.getItem(
+        `cliniqo_clinic_profile_${normalizedClinicId}`,
+      )
+      if (clinicRaw) {
+        const parsedClinic = JSON.parse(clinicRaw) as ClinicProfile
+        storage.setItem(
+          `cliniqo_clinic_profile_${normalizedClinicId}`,
+          JSON.stringify({
+            ...parsedClinic,
+            owner_doctor_id:
+              saved.doctor_id || parsedClinic.owner_doctor_id || null,
+            owner_doctor_name: saved.full_name,
+            owner_doctor_qualification:
+              saved.qualification ??
+              parsedClinic.owner_doctor_qualification ??
+              null,
+            owner_doctor_registration_number:
+              saved.registration_number ??
+              parsedClinic.owner_doctor_registration_number ??
+              null,
+          }),
+        )
+      }
+    } catch {}
+  }
+
+  if (typeof window !== "undefined") {
+    try {
+      window.dispatchEvent(
+        new CustomEvent("cliniqo:profile-updated", {
+          detail: { type: "clinic-owner", profile: saved },
+        }),
+      )
+    } catch {}
+  }
+
+  return saved
+}
+
+export function getStoredClinicProfile(
+  clinicId?: string | null,
+): ClinicProfile | null {
+  const normalizedClinicId = clinicId?.trim()
+  if (!normalizedClinicId) return null
+  const storage = getLocalStorageSafely()
+  if (!storage) return null
+  try {
+    const raw = storage.getItem(`cliniqo_clinic_profile_${normalizedClinicId}`)
+    if (raw) {
+      return mergeClinicOwnerFields(JSON.parse(raw), normalizedClinicId)
+    }
+  } catch {}
+  return null
 }
 
 export async function getClinicProfile(
@@ -2847,9 +3043,13 @@ export async function getClinicProfile(
   if (!clinicId) return null
   if (isTauriDesktop()) {
     try {
-      return await invokeTauri<ClinicProfile | null>("get_clinic_profile", {
-        clinicId,
-      })
+      const profile = await invokeTauri<ClinicProfile | null>(
+        "get_clinic_profile",
+        {
+          clinicId,
+        },
+      )
+      return mergeClinicOwnerFields(profile, clinicId)
     } catch (e) {
       console.warn("Failed to retrieve clinic profile from desktop SQLite:", e)
       return null
@@ -2857,11 +3057,10 @@ export async function getClinicProfile(
   }
 
   try {
-    if (typeof window !== "undefined" && window.localStorage) {
-      const raw = window.localStorage.getItem(
-        `cliniqo_clinic_profile_${clinicId}`,
-      )
-      if (raw) return JSON.parse(raw)
+    const storage = getLocalStorageSafely()
+    if (storage) {
+      const raw = storage.getItem(`cliniqo_clinic_profile_${clinicId}`)
+      if (raw) return mergeClinicOwnerFields(JSON.parse(raw), clinicId)
     }
   } catch {}
   return null
@@ -2870,27 +3069,88 @@ export async function getClinicProfile(
 export async function saveClinicProfile(
   args: Omit<ClinicProfile, "updated_at">,
 ): Promise<ClinicProfile | null> {
+  const storage = getLocalStorageSafely()
+  const existingOwner =
+    args.owner_doctor_name === undefined
+      ? getStoredClinicOwnerDoctor(args.clinic_id)
+      : null
+
+  const normalizedOwnerName =
+    args.owner_doctor_name !== undefined
+      ? args.owner_doctor_name?.trim() || null
+      : existingOwner?.full_name || null
+
+  const payload: Omit<ClinicProfile, "updated_at"> = {
+    ...args,
+    owner_doctor_id:
+      args.owner_doctor_id !== undefined
+        ? args.owner_doctor_id
+        : existingOwner?.doctor_id || null,
+    owner_doctor_name: normalizedOwnerName,
+    owner_doctor_qualification:
+      args.owner_doctor_qualification !== undefined
+        ? args.owner_doctor_qualification
+        : existingOwner?.qualification || null,
+    owner_doctor_registration_number:
+      args.owner_doctor_registration_number !== undefined
+        ? args.owner_doctor_registration_number
+        : existingOwner?.registration_number || null,
+  }
+
   let saved: ClinicProfile | null = null
   if (isTauriDesktop()) {
     try {
-      saved = await invokeTauri<ClinicProfile>("save_clinic_profile", { args })
+      saved = await invokeTauri<ClinicProfile>("save_clinic_profile", {
+        args: payload,
+      })
+      if (saved) {
+        saved = {
+          ...saved,
+          owner_doctor_id: payload.owner_doctor_id ?? saved.owner_doctor_id ?? null,
+          owner_doctor_name:
+            payload.owner_doctor_name ?? saved.owner_doctor_name ?? null,
+          owner_doctor_qualification:
+            payload.owner_doctor_qualification ??
+            saved.owner_doctor_qualification ??
+            null,
+          owner_doctor_registration_number:
+            payload.owner_doctor_registration_number ??
+            saved.owner_doctor_registration_number ??
+            null,
+        }
+      }
     } catch (e) {
       console.warn("Failed to persist clinic profile to desktop SQLite:", e)
       return null
     }
   } else {
     saved = {
-      ...args,
+      ...payload,
       updated_at: new Date().toISOString(),
     }
     try {
-      if (typeof window !== "undefined" && window.localStorage) {
-        window.localStorage.setItem(
+      if (storage) {
+        storage.setItem(
           `cliniqo_clinic_profile_${args.clinic_id}`,
           JSON.stringify(saved),
         )
       }
     } catch {}
+  }
+
+  if (saved && args.owner_doctor_name !== undefined) {
+    if (normalizedOwnerName) {
+      saveClinicOwnerDoctor(args.clinic_id, {
+        doctor_id: payload.owner_doctor_id || null,
+        full_name: normalizedOwnerName,
+        qualification: payload.owner_doctor_qualification || null,
+        registration_number: payload.owner_doctor_registration_number || null,
+      })
+    } else if (storage && args.clinic_id) {
+      try {
+        storage.removeItem(`cliniqo_clinic_owner_${args.clinic_id}`)
+      } catch {}
+    }
   }
 
   if (saved && typeof window !== "undefined") {
@@ -2904,6 +3164,97 @@ export async function saveClinicProfile(
   }
 
   return saved
+}
+
+export async function resolveClinicOwnerDoctor(
+  clinicId?: string | null,
+  desktopSession?: DesktopSessionContext | null,
+): Promise<ClinicOwnerDoctor | null> {
+  const normalizedClinicId = clinicId?.trim() || desktopSession?.clinic_id?.trim() || ""
+  const clinicProfile = normalizedClinicId
+    ? await getClinicProfile(normalizedClinicId)
+    : null
+
+  if (clinicProfile?.owner_doctor_name?.trim()) {
+    let qualification = clinicProfile.owner_doctor_qualification || null
+    let registrationNumber =
+      clinicProfile.owner_doctor_registration_number || null
+    if (
+      clinicProfile.owner_doctor_id?.trim() &&
+      (!qualification || !registrationNumber)
+    ) {
+      const ownerProfile = await getDoctorProfile(
+        clinicProfile.owner_doctor_id.trim(),
+      )
+      if (ownerProfile) {
+        qualification = qualification || ownerProfile.qualification || null
+        registrationNumber =
+          registrationNumber || ownerProfile.registration_number || null
+      }
+    }
+    return {
+      clinic_id: normalizedClinicId,
+      doctor_id: clinicProfile.owner_doctor_id || null,
+      full_name: clinicProfile.owner_doctor_name.trim(),
+      qualification,
+      registration_number: registrationNumber,
+      updated_at: clinicProfile.updated_at || null,
+    }
+  }
+
+  if (clinicProfile?.owner_doctor_id?.trim()) {
+    const ownerProfile = await getDoctorProfile(
+      clinicProfile.owner_doctor_id.trim(),
+    )
+    if (ownerProfile?.full_name?.trim()) {
+      return (
+        saveClinicOwnerDoctor(normalizedClinicId, {
+          doctor_id: ownerProfile.doctor_id,
+          full_name: ownerProfile.full_name.trim(),
+          qualification: ownerProfile.qualification || null,
+          registration_number: ownerProfile.registration_number || null,
+        }) || {
+          clinic_id: normalizedClinicId,
+          doctor_id: ownerProfile.doctor_id,
+          full_name: ownerProfile.full_name.trim(),
+          qualification: ownerProfile.qualification || null,
+          registration_number: ownerProfile.registration_number || null,
+        }
+      )
+    }
+  }
+
+  const stored = getStoredClinicOwnerDoctor(normalizedClinicId)
+  if (stored?.full_name?.trim()) {
+    return stored
+  }
+
+  const isOwnerSession =
+    !desktopSession?.role || desktopSession.role.toUpperCase() === "OWNER"
+  if (isOwnerSession && desktopSession?.doctor_id) {
+    const doc = await getDoctorProfile(desktopSession.doctor_id)
+    const ownerName =
+      doc?.full_name?.trim() || desktopSession.doctor_name?.trim() || ""
+    if (ownerName) {
+      if (normalizedClinicId) {
+        saveClinicOwnerDoctor(normalizedClinicId, {
+          doctor_id: doc?.doctor_id || desktopSession.doctor_id,
+          full_name: ownerName,
+          qualification: doc?.qualification || null,
+          registration_number: doc?.registration_number || null,
+        })
+      }
+      return {
+        clinic_id: normalizedClinicId,
+        doctor_id: doc?.doctor_id || desktopSession.doctor_id,
+        full_name: ownerName,
+        qualification: doc?.qualification || null,
+        registration_number: doc?.registration_number || null,
+      }
+    }
+  }
+
+  return null
 }
 
 export interface CoDoctorEntry {

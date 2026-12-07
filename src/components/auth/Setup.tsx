@@ -10,6 +10,7 @@ import {
   refreshAuthTokens,
   getApiBaseUrl,
   saveDoctorProfile,
+  saveClinicOwnerDoctor,
   type DesktopSessionContext,
   type CreateClinicInput,
   type CreateClinicResult,
@@ -346,11 +347,12 @@ export function Setup({
 
       // Persist the collected doctor profile details (qualifications, registration number, mobile, gender)
       const targetDoctorId = doctorId || session?.doctor_id || ""
+      const ownerFullName = fullName.trim() || session?.doctor_name || "Doctor"
       if (targetDoctorId) {
         try {
           await saveDoctorProfile({
             doctor_id: targetDoctorId,
-            full_name: fullName.trim() || session?.doctor_name || "Doctor",
+            full_name: ownerFullName,
             email: email.trim() || session?.doctor_email || "",
             phone: mobile.trim(),
             qualification: qualifications.trim(),
@@ -363,6 +365,15 @@ export function Setup({
             profileErr,
           )
         }
+      }
+
+      if (effectiveClinicId && ownerFullName.trim()) {
+        saveClinicOwnerDoctor(effectiveClinicId, {
+          doctor_id: targetDoctorId || null,
+          full_name: ownerFullName.trim(),
+          qualification: qualifications.trim() || null,
+          registration_number: registrationNumber.trim() || null,
+        })
       }
 
       if (typeof window !== "undefined" && window.localStorage) {

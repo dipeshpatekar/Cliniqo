@@ -9810,9 +9810,27 @@ body {
     margin: 10mm 14mm;
   }
 
-  body {
+  :root,
+  :root.dark {
+    color-scheme: light !important;
     background: #ffffff !important;
+    background-color: #ffffff !important;
+  }
+
+  body,
+  .dark body {
+    color-scheme: light !important;
+    background: #ffffff !important;
+    background-color: #ffffff !important;
+    background-image: none !important;
     color: #0f172a !important;
+  }
+
+  body::before,
+  .dark body::before {
+    display: none !important;
+    content: none !important;
+    background: none !important;
   }
 
   .sidebar-wrap,
@@ -9823,11 +9841,17 @@ body {
   }
 
   html,
+  html.dark,
   body,
+  .dark body,
   #root,
+  .dark #root,
   .app-shell,
+  .dark .app-shell,
   .main-shell,
-  .preview-page {
+  .dark .main-shell,
+  .preview-page,
+  .dark .preview-page {
     display: block !important;
     width: 100% !important;
     min-width: 0 !important;
@@ -9837,14 +9861,45 @@ body {
     padding: 0 !important;
     margin: 0 !important;
     background: #ffffff !important;
+    background-color: #ffffff !important;
+    background-image: none !important;
+    color: #0f172a !important;
     border: none !important;
+    border-radius: 0 !important;
+    outline: none !important;
     box-shadow: none !important;
     overflow: visible !important;
     float: none !important;
   }
 
   .prescription-paper,
-  .bill-paper {
+  .dark .prescription-paper,
+  .bill-paper,
+  .dark .bill-paper,
+  .discharge-print-paper,
+  .dark .discharge-print-paper {
+    display: flex !important;
+    flex-direction: column !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-height: 98vh !important;
+    height: auto !important;
+    border: none !important;
+    border-radius: 0 !important;
+    outline: none !important;
+    box-shadow: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    padding-top: var(--rx-top-spacing, 0mm) !important;
+    background: #ffffff !important;
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+    overflow: visible !important;
+    box-sizing: border-box !important;
+  }
+
+  .discharge-paper,
+  .dark .discharge-paper {
     display: block !important;
     width: 100% !important;
     max-width: 100% !important;
@@ -9852,21 +9907,23 @@ body {
     height: auto !important;
     border: none !important;
     border-radius: 0 !important;
+    outline: none !important;
     box-shadow: none !important;
     margin: 0 !important;
     padding: 0 !important;
-    padding-top: var(--rx-top-spacing, 0mm) !important;
     background: #ffffff !important;
+    background-color: #ffffff !important;
     color: #0f172a !important;
     overflow: visible !important;
     box-sizing: border-box !important;
   }
 
-  .bill-paper {
+  .bill-paper,
+  .dark .bill-paper {
     padding-top: var(--bill-top-spacing, 0mm) !important;
     display: flex !important;
     flex-direction: column !important;
-    min-height: 277mm !important;
+    min-height: 98vh !important;
   }
 
   .bill-paper .rx-banner-slot,
@@ -10165,12 +10222,13 @@ body {
   }
 
   .rx-footer {
-    margin-top: 12px !important;
-    padding-top: 8px !important;
+    margin-top: auto !important;
+    padding-top: 16px !important;
     border-top: none !important;
     display: flex !important;
     justify-content: space-between !important;
     align-items: flex-end !important;
+    flex-shrink: 0 !important;
     break-inside: avoid !important;
     page-break-inside: avoid !important;
   }
@@ -10328,6 +10386,7 @@ body {
     display: flex !important;
     justify-content: space-between !important;
     align-items: flex-end !important;
+    flex-shrink: 0 !important;
     break-inside: avoid !important;
     page-break-inside: avoid !important;
   }
@@ -10820,29 +10879,48 @@ body {
     print-color-adjust: exact;
   }
 
-  .discharge-page {
+  .discharge-page,
+  .dark .discharge-page {
     max-width: 100% !important;
     width: 100% !important;
     padding: 0 !important;
     margin: 0 !important;
     gap: 0 !important;
+    background: #ffffff !important;
+    background-color: #ffffff !important;
+    border: none !important;
+    border-radius: 0 !important;
+    outline: none !important;
+    box-shadow: none !important;
   }
 
   .discharge-print-only,
-  .discharge-print-sheets {
+  .discharge-print-sheets,
+  .dark .discharge-print-sheets {
     display: flex !important;
     flex-direction: column !important;
     gap: 0 !important;
     width: 100% !important;
     background: #ffffff !important;
+    background-color: #ffffff !important;
+    border: none !important;
+    border-radius: 0 !important;
+    outline: none !important;
+    box-shadow: none !important;
   }
 
-  .discharge-print-paper {
+  .discharge-print-paper,
+  .dark .discharge-print-paper {
     display: flex !important;
     flex-direction: column !important;
-    min-height: 266mm !important;
+    min-height: 98vh !important;
     padding-top: var(--rx-top-spacing, 0mm) !important;
     background: #ffffff !important;
+    background-color: #ffffff !important;
+    border: none !important;
+    border-radius: 0 !important;
+    outline: none !important;
+    box-shadow: none !important;
   }
 
   .discharge-print-page-break {
@@ -11898,17 +11976,17 @@ body {
 
 .discharge-print-paper .rx-medicines.rx-medicines-compact th:nth-child(3),
 .discharge-print-paper .rx-medicines.rx-medicines-compact td:nth-child(3) {
-  width: 18%;
+  width: 36%;
 }
 
 .discharge-print-paper .rx-medicines.rx-medicines-compact th:nth-child(4),
 .discharge-print-paper .rx-medicines.rx-medicines-compact td:nth-child(4) {
-  width: 38%;
+  width: 24%;
 }
 
 .discharge-print-paper .rx-medicines.rx-medicines-compact th:nth-child(5),
 .discharge-print-paper .rx-medicines.rx-medicines-compact td:nth-child(5) {
-  width: 14%;
+  width: 10%;
 }
 
 .discharge-print-paper .rx-medicines.rx-medicines-compact th {
@@ -12034,17 +12112,17 @@ body {
 
 .prescription-paper:not(.bill-paper) .rx-medicines:not(.rx-medicines-compact) th:first-child,
 .prescription-paper:not(.bill-paper) .rx-medicines:not(.rx-medicines-compact) td:first-child {
-  width: 31%;
+  width: 30%;
 }
 
 .prescription-paper:not(.bill-paper) .rx-medicines:not(.rx-medicines-compact) th:nth-child(2),
 .prescription-paper:not(.bill-paper) .rx-medicines:not(.rx-medicines-compact) td:nth-child(2) {
-  width: 19%;
+  width: 36%;
 }
 
 .prescription-paper:not(.bill-paper) .rx-medicines:not(.rx-medicines-compact) th:nth-child(3),
 .prescription-paper:not(.bill-paper) .rx-medicines:not(.rx-medicines-compact) td:nth-child(3) {
-  width: 40%;
+  width: 24%;
 }
 
 .prescription-paper:not(.bill-paper) .rx-medicines:not(.rx-medicines-compact) th:nth-child(4),

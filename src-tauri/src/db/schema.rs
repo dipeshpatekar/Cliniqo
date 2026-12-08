@@ -957,6 +957,13 @@ BEGIN
 END;
 "#;
 
+/// Migration V23: soft-delete/archival tombstones on `local_patients` so deleted patients
+/// disappear from all active lists/searches/counts and sync safely without orphaning history.
+pub const MIGRATION_V23_SQL: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_patients_v23_clinic_active
+    ON local_patients(clinic_id, is_deleted, created_at DESC, id DESC);
+"#;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PrescriptionIntegrityAuditRecord {
     pub id: String,
@@ -1110,6 +1117,10 @@ pub struct IpdAdmissionClinicalData {
     pub bed: String,
     #[serde(default)]
     pub clinical_notes: Option<String>,
+    #[serde(default)]
+    pub referral_type: Option<String>,
+    #[serde(default)]
+    pub referred_doctor_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1135,6 +1146,10 @@ pub struct IpdAdmissionRecord {
     pub room: String,
     pub bed: String,
     pub clinical_notes: Option<String>,
+    #[serde(default)]
+    pub referral_type: String,
+    #[serde(default)]
+    pub referred_doctor_name: Option<String>,
     #[serde(default)]
     pub has_discharge_card: bool,
     #[serde(default)]
@@ -1300,6 +1315,10 @@ pub struct IpdDischargeData {
     pub emergency_warning_message: Option<String>,
     #[serde(default)]
     pub emergency_warning_signs: Vec<String>,
+    #[serde(default)]
+    pub referral_type: Option<String>,
+    #[serde(default)]
+    pub referred_doctor_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1333,6 +1352,10 @@ pub struct IpdDischargeRecord {
     pub condition_at_discharge: Option<String>,
     #[serde(default)]
     pub clinical_notes: Option<String>,
+    #[serde(default)]
+    pub referral_type: Option<String>,
+    #[serde(default)]
+    pub referred_doctor_name: Option<String>,
     #[serde(default)]
     pub vitals: Option<IpdVitals>,
     #[serde(default)]
@@ -1434,6 +1457,10 @@ pub struct RegisterIpdPatientArgs {
     pub room: String,
     pub bed: String,
     pub clinical_notes: Option<String>,
+    #[serde(default)]
+    pub referral_type: Option<String>,
+    #[serde(default)]
+    pub referred_doctor_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1460,6 +1487,10 @@ pub struct AdmitPatientToIpdArgs {
     pub room: String,
     pub bed: String,
     pub clinical_notes: Option<String>,
+    #[serde(default)]
+    pub referral_type: Option<String>,
+    #[serde(default)]
+    pub referred_doctor_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1480,6 +1511,10 @@ pub struct UpdateIpdAdmissionArgs {
     pub room: Option<String>,
     pub bed: Option<String>,
     pub clinical_notes: Option<String>,
+    #[serde(default)]
+    pub referral_type: Option<String>,
+    #[serde(default)]
+    pub referred_doctor_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

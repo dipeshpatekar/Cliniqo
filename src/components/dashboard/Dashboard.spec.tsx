@@ -460,5 +460,27 @@ describe("Dashboard Patient Creation & Real-Time Visibility", () => {
       expect(css).toMatch(/\.action-panel\s*>\s*button\s*>\s*span\s*\{[^}]*width:\s*36px;\s*height:\s*36px;/)
       expect(css).not.toMatch(/\.action-panel\s+strong\s*\{\s*font-size:\s*11px;/)
     })
+
+    it("excludes deleted patients from Dashboard recent lists and refreshes via refreshTrigger", () => {
+      const afterDeleteHtml = renderToString(
+        <Dashboard
+          go={vi.fn()}
+          patients={[newlyAddedPatient]}
+          refreshTrigger={2}
+          onOpenPatient={vi.fn()}
+        />,
+      ).replace(/<!-- -->/g, "")
+
+      expect(afterDeleteHtml).toContain("Priya Nair")
+      expect(afterDeleteHtml).not.toContain("Aarav Sharma")
+
+      const dashboardSrc = readFileSync(
+        resolve(process.cwd(), "src/components/dashboard/Dashboard.tsx"),
+        "utf8",
+      )
+      expect(dashboardSrc).toContain("refreshTrigger?: number")
+      expect(dashboardSrc).toMatch(/},\s*\[desktopSession\?\.clinic_id,\s*todayIso,\s*refreshTrigger,\s*patients\.length\]\)/)
+      expect(dashboardSrc).toContain("patientLookup.has(c.patient_id)")
+    })
   })
 })

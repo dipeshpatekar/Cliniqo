@@ -20,7 +20,7 @@ type HmacSha256 = Hmac<Sha256>;
 pub const BACKUP_MAGIC_V1: &[u8; 18] = b"CLINIQO_BACKUP_V1\0";
 pub const FLAG_CLINIC_KEY: u8 = 0;
 pub const FLAG_PASSPHRASE: u8 = 1;
-pub const CURRENT_SCHEMA_VERSION: i32 = 22;
+pub const CURRENT_SCHEMA_VERSION: i32 = 23;
 pub const AUTO_BACKUP_PREFIX: &str = "cliniqo_autobackup_";
 pub const MANUAL_BACKUP_PREFIX: &str = "cliniqo_backup_";
 const MIN_FREE_DISK_MARGIN_BYTES: u64 = 5 * 1024 * 1024;
@@ -351,7 +351,7 @@ impl BackupManager {
             let conn = db.get_connection();
             let p_count: i64 = conn
                 .query_row(
-                    "SELECT COUNT(*) FROM local_patients WHERE clinic_id = ?",
+                    "SELECT COUNT(*) FROM local_patients WHERE clinic_id = ? AND is_deleted = 0",
                     [clinic_id],
                     |r| r.get(0),
                 )
@@ -1667,6 +1667,8 @@ mod tests {
                     bed: "C-4".to_string(),
                     clinical_notes: None,
                     additional_doctors: Vec::new(),
+                    referral_type: None,
+                    referred_doctor_name: None,
                 },
             )
             .unwrap();

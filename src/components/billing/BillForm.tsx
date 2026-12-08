@@ -662,7 +662,7 @@ export function BillForm({
             <label>
               <span>Discount</span>
               <div className="money-input">
-                <IndianRupee size={13} />
+                <IndianRupee size={14} />
                 <input
                   aria-label="Discount"
                   type="number"
@@ -702,7 +702,7 @@ export function BillForm({
             <label>
               <span>Amount already paid</span>
               <div className="money-input">
-                <IndianRupee size={13} />
+                <IndianRupee size={14} />
                 <input
                   aria-label="Amount already paid"
                   type="number"

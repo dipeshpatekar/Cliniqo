@@ -33,6 +33,16 @@ function renderAdmissionDoctorFields(admission: LocalIpdAdmissionRecord) {
     admission.attending_doctor_name,
     admission.additional_doctors,
   )
+  const referredName =
+    admission.referral_type === "REF" && admission.referred_doctor_name?.trim()
+      ? formatDoctorDisplayName(admission.referred_doctor_name)
+      : ""
+  if (referredName) {
+    entries.splice(entries.length > 0 ? 1 : 0, 0, {
+      heading: "Referred Dr.",
+      name: referredName,
+    })
+  }
   if (entries.length === 0) return null
   return (
     <div

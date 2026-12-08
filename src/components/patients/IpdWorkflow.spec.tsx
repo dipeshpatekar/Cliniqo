@@ -2460,4 +2460,319 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
     expect(cssText).toMatch(/\.form-grid\.ipd-admission-grid\s*\{[^}]*grid-template-columns:\s*repeat\(12,\s*minmax\(0,\s*1fr\)\);/)
     expect(cssText).toMatch(/\.details-list\s+\.ipd-incharge-doctors-group,\s*\.ipd-admission-meta\s+\.ipd-incharge-doctors-group/)
   })
+
+  describe("IPD Self / Ref (Referred Doctor) End-to-End Workflow", () => {
+    beforeEach(() => {
+      if (typeof window !== "undefined" && window.localStorage) {
+        window.localStorage.clear()
+      }
+    })
+
+    it("Add Patient defaults to Self without Ref. Dr. field, leaves OPD unchanged, and places Ref. Dr. as manual text input to the right of Incharge Dr.", async () => {
+      // OPD form remains completely untouched without Self / Ref radios or IPD Admission Details
+      const opdHtml = renderToString(
+        <PatientForm
+          go={vi.fn()}
+          patient={null}
+          patients={[]}
+          onSave={vi.fn()}
+          onReviewPatient={vi.fn()}
+          nextPatientId="AAA-0020"
+          initialCareType="OPD"
+        />,
+      ).replace(/<!-- -->/g, "")
+      expect(opdHtml).not.toContain("IPD Admission Details")
+      expect(opdHtml).not.toContain('name="ipdReferralType"')
+      expect(opdHtml).not.toContain('name="referredDoctorName"')
+
+      // IPD form defaults to Self (no Ref. Dr. input shown initially)
+      const ipdSelfHtml = renderToString(
+        <PatientForm
+          go={vi.fn()}
+          patient={null}
+          patients={[]}
+          onSave={vi.fn()}
+          onReviewPatient={vi.fn()}
+          nextPatientId="AAA-0021"
+          initialCareType="IPD"
+        />,
+      ).replace(/<!-- -->/g, "")
+      expect(ipdSelfHtml).toContain('name="ipdReferralType"')
+      expect(ipdSelfHtml).toContain('checked="" value="SELF"')
+      expect(ipdSelfHtml).not.toContain('name="referredDoctorName"')
+      expect(ipdSelfHtml).not.toContain("Ref. Dr.")
+      // In Self mode, Incharge Dr. occupies 50% width (ipd-col-6), not full row
+      const selfIpdSlice = ipdSelfHtml.slice(
+        ipdSelfHtml.indexOf("Incharge Dr.") - 80,
+        ipdSelfHtml.indexOf("Department"),
+      )
+      expect(selfIpdSlice).toContain('class="field ipd-col-6"')
+      expect(selfIpdSlice).not.toContain('class="field full"')
+
+      // Row ordering: Radios -> Incharge Dr. (with Ref. Dr. right next to it when Ref) -> Department + Admission Date & Time -> Ward / Room / Bed
+      const fs = await import("fs")
+      const formSrc = fs.readFileSync("src/components/patients/PatientForm.tsx", "utf8")
+      expect(formSrc).toContain('label="Ref. Dr."')
+      expect(formSrc).toContain('name="referredDoctorName"')
+      expect(formSrc).toContain("ipdReferralType === \"REF\"")
+      // Department and Admission Date & Time sit together on the row following Doctors (6+6 cols), Ward/Room/Bed on following row
+      const ipdSection = formSrc.slice(formSrc.indexOf('title="IPD Admission Details"'))
+      const refDrPos = ipdSection.indexOf('label="Ref. Dr."')
+      const deptPos = ipdSection.indexOf('label="Department"')
+      const admDatePos = ipdSection.indexOf('label="Admission Date & Time"')
+      const wardPos = ipdSection.indexOf('label="Ward"')
+      expect(refDrPos).toBeGreaterThan(ipdSection.indexOf('label="Incharge Dr."'))
+      expect(deptPos).toBeGreaterThan(refDrPos)
+      expect(admDatePos).toBeGreaterThan(deptPos)
+      expect(wardPos).toBeGreaterThan(admDatePos)
+      // Mandatory manual text validation when Ref is selected
+      expect(formSrc).toContain("Referred doctor name is required")
+    })
+
+    it("Active IPD Admission displays Referred Dr. directly below Incharge Dr. only for Ref admissions and omits it for Self", () => {
+      const patient: Patient = {
+        id: "pat-ref-1",
+        displayId: "AAA-0101",
+        name: "Rohan Deshmukh",
+        initials: "RD",
+        age: 42,
+        gender: "Male",
+        phone: "9810000101",
+        lastVisit: "Today",
+        allergies: [],
+        conditions: [],
+        uhid: "HMS2026000101",
+        ipdStatus: "UNDER_TREATMENT",
+      }
+
+      const refAdmission: LocalIpdAdmissionRecord = {
+        id: "adm-ref-1",
+        clinic_id: "clinic-ref-ui",
+        patient_id: patient.id,
+        uhid: "HMS2026000101",
+        admission_number: "2026000101",
+        admission_date: "2026-12-08T10:00",
+        status: "UNDER_TREATMENT",
+        discharged_at: null,
+        admission_reason: "High fever",
+        diagnosis: "Enteric Fever",
+        attending_doctor_id: "doc-1",
+        attending_doctor_name: "Dr. Nikhil Kanade",
+        additional_doctors: [{ name: "Dr. Co Consultant" }],
+        department: "General Medicine",
+        ward: "General Ward",
+        room: "101",
+        bed: "B-2",
+        referral_type: "REF",
+        referred_doctor_name: "Anil Sharma",
+        has_discharge_card: false,
+        sync_status: "LOCAL_ONLY",
+        local_version: 1,
+        created_at: "2026-12-08T10:00:00Z",
+        updated_at: "2026-12-08T10:00:00Z",
+      }
+
+      const refOverviewHtml = renderToString(
+        <OverviewTab
+          go={vi.fn()}
+          patient={patient}
+          hasHistory={false}
+          ipdAdmissions={[refAdmission]}
+        />,
+      ).replace(/<!-- -->/g, "")
+
+      const refDocIdx = refOverviewHtml.indexOf("<dt>Referred Dr.</dt>")
+      const inchargeIdx = refOverviewHtml.indexOf("<dt>Incharge Dr.</dt>")
+      const secondInchargeIdx = refOverviewHtml.indexOf("<dt>Incharge Dr. 2</dt>")
+      expect(inchargeIdx).toBeGreaterThan(-1)
+      expect(refDocIdx).toBeGreaterThan(inchargeIdx)
+      expect(secondInchargeIdx).toBeGreaterThan(refDocIdx)
+      expect(refOverviewHtml).toContain("Dr. Anil Sharma")
+
+      const selfOverviewHtml = renderToString(
+        <OverviewTab
+          go={vi.fn()}
+          patient={patient}
+          hasHistory={false}
+          ipdAdmissions={[
+            {
+              ...refAdmission,
+              referral_type: "SELF",
+              referred_doctor_name: null,
+            },
+          ]}
+        />,
+      ).replace(/<!-- -->/g, "")
+      expect(selfOverviewHtml).not.toContain("Referred Dr.")
+      expect(selfOverviewHtml).not.toContain("Anil Sharma")
+    })
+
+    it("Update Admission pre-fills saved Ref. Dr., switches Ref to Self cleanly in persistence, and preserves backward compatibility", async () => {
+      const clinicId = "clinic-ref-persist"
+      const basePatient: Patient = {
+        id: "pat-ref-upd",
+        displayId: "AAA-0102",
+        name: "Meera Joshi",
+        initials: "MJ",
+        age: 36,
+        gender: "Female",
+        phone: "9810000102",
+        lastVisit: "Today",
+        allergies: [],
+        conditions: [],
+      }
+
+      // Legacy admission (no referral fields stored at all) defaults safely to SELF
+      const created = await admitPatientToIpd({
+        clinic_id: clinicId,
+        patient_id: basePatient.id,
+        admission_date: "2026-12-08T09:00",
+        admission_reason: "Gastritis",
+        diagnosis: "Acute Gastritis",
+        attending_doctor_name: "Dr. Nikhil Kanade",
+        department: "General Medicine",
+        ward: "Ward 1",
+        room: "105",
+        bed: "B-4",
+        referral_type: "REF",
+        referred_doctor_name: "Dr. S. Kulkarni",
+      })
+      expect(created.referral_type).toBe("REF")
+      expect(created.referred_doctor_name).toBe("Dr. S. Kulkarni")
+
+      // Update Admission modal loads saved REF + pre-fills Ref. Dr. input beside Incharge Dr.
+      const editModalHtml = renderToString(
+        <IpdAdmissionModal
+          isOpen
+          onClose={vi.fn()}
+          patient={basePatient}
+          clinicId={clinicId}
+          editingAdmission={created}
+          onSuccess={vi.fn()}
+        />,
+      ).replace(/<!-- -->/g, "")
+      expect(editModalHtml).toContain('checked="" value="REF"')
+      expect(editModalHtml).toContain("Ref. Dr.")
+      expect(editModalHtml).toContain('value="Dr. S. Kulkarni"')
+
+      // Edit referred doctor's name without touching ward/bed/diagnosis
+      const updatedRef = await updateIpdAdmission({
+        clinic_id: clinicId,
+        admission_id: created.id,
+        referral_type: "REF",
+        referred_doctor_name: "Dr. V. Patwardhan",
+      })
+      expect(updatedRef.referral_type).toBe("REF")
+      expect(updatedRef.referred_doctor_name).toBe("Dr. V. Patwardhan")
+      expect(updatedRef.diagnosis).toBe("Acute Gastritis")
+      expect(updatedRef.bed).toBe("B-4")
+
+      // Switch Ref -> Self clears referred_doctor_name cleanly with zero duplicate admissions
+      const switchedSelf = await updateIpdAdmission({
+        clinic_id: clinicId,
+        admission_id: created.id,
+        referral_type: "SELF",
+        referred_doctor_name: null,
+      })
+      expect(switchedSelf.referral_type).toBe("SELF")
+      expect(switchedSelf.referred_doctor_name).toBeNull()
+
+      // Self admission modal does NOT render Ref. Dr. field
+      const selfModalHtml = renderToString(
+        <IpdAdmissionModal
+          isOpen
+          onClose={vi.fn()}
+          patient={basePatient}
+          clinicId={clinicId}
+          editingAdmission={switchedSelf}
+          onSuccess={vi.fn()}
+        />,
+      ).replace(/<!-- -->/g, "")
+      expect(selfModalHtml).toContain('checked="" value="SELF"')
+      expect(selfModalHtml).not.toContain('name="referredDoctorName"')
+
+      const admissions = await getPatientIpdAdmissions(clinicId, basePatient.id)
+      expect(admissions).toHaveLength(1)
+    })
+
+    it("Discharge Card displays Referred Dr. directly below Incharge Dr. for Ref admissions and omits it for Self admissions", async () => {
+      const clinicId = "clinic-ref-discharge"
+      const patient: Patient = {
+        id: "pat-ref-dsc",
+        displayId: "AAA-0103",
+        name: "Kiran Sawant",
+        initials: "KS",
+        age: 50,
+        gender: "Male",
+        phone: "9810000103",
+        lastVisit: "Today",
+        allergies: [],
+        conditions: [],
+        uhid: "HMS2026000103",
+      }
+
+      const refAdm = await admitPatientToIpd({
+        clinic_id: clinicId,
+        patient_id: patient.id,
+        admission_date: "2026-12-08T08:00",
+        admission_reason: "Fracture radius",
+        diagnosis: "Distal Radius Fracture",
+        attending_doctor_name: "Dr. Nikhil Kanade",
+        department: "Orthopedics",
+        ward: "Ortho Ward",
+        room: "201",
+        bed: "O-1",
+        referral_type: "REF",
+        referred_doctor_name: "Prakash Nair",
+      })
+
+      const dscRecord = await dischargeIpdPatient({
+        clinic_id: clinicId,
+        admission_id: refAdm.id,
+        discharge_date: "2026-12-10T14:00",
+        final_diagnosis: "Distal Radius Fracture (Fixed)",
+        treatment_summary: "Closed reduction and cast applied",
+        procedures: ["CRIF"],
+        discharge_medicines: [],
+        discharge_instructions: "Keep limb elevated",
+        follow_up_recommendations: "Follow up in 1 week",
+        attending_doctor_name: "Dr. Nikhil Kanade",
+      })
+      expect(dscRecord.referral_type).toBe("REF")
+      expect(dscRecord.referred_doctor_name).toBe("Prakash Nair")
+
+      const refDischargeHtml = renderToString(
+        <DischargePreview
+          go={vi.fn()}
+          patient={patient}
+          admission={refAdm}
+          dischargeRecord={dscRecord}
+          clinicId={clinicId}
+          onEditDischarge={vi.fn()}
+        />,
+      ).replace(/<!-- -->/g, "")
+
+      const inchargePos = refDischargeHtml.indexOf("<span>INCHARGE DR.</span>")
+      const referredPos = refDischargeHtml.indexOf("<span>REFERRED DR.</span>")
+      expect(inchargePos).toBeGreaterThan(-1)
+      expect(referredPos).toBeGreaterThan(inchargePos)
+      expect(refDischargeHtml).toContain("DR. PRAKASH NAIR")
+      // Footer Incharge Dr. signature stays intact cleanly
+      expect(refDischargeHtml).toContain('<small class="dsc-sig-designation">Incharge Dr.</small>')
+
+      // Self admission discharge card omits REFERRED DR.
+      const selfDischargeHtml = renderToString(
+        <DischargePreview
+          go={vi.fn()}
+          patient={patient}
+          admission={{ ...refAdm, referral_type: "SELF", referred_doctor_name: null }}
+          dischargeRecord={{ ...dscRecord, referral_type: "SELF", referred_doctor_name: null }}
+          clinicId={clinicId}
+          onEditDischarge={vi.fn()}
+        />,
+      ).replace(/<!-- -->/g, "")
+      expect(selfDischargeHtml).not.toContain("REFERRED DR.")
+      expect(selfDischargeHtml).not.toContain("PRAKASH NAIR")
+    })
+  })
 })

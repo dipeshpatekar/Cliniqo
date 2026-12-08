@@ -454,7 +454,6 @@ export class PatientService {
     const isObjectId = Types.ObjectId.isValid(patientIdentifier)
     const filter: Record<string, any> = {
       clinicId,
-      status: PatientStatus.ACTIVE,
       ...(isObjectId
         ? {
             $or: [
@@ -469,6 +468,13 @@ export class PatientService {
       const existing = await this.patientModel.findOne(filter).session(session)
       if (!existing) {
         throw new NotFoundException("Patient not found in this clinic")
+      }
+
+      if (existing.status === PatientStatus.ARCHIVED) {
+        return {
+          success: true,
+          message: `Patient ${existing.patientId} is already archived`,
+        }
       }
 
       existing.status = PatientStatus.ARCHIVED

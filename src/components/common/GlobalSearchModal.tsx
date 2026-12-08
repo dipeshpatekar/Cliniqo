@@ -34,6 +34,11 @@ export const GlobalPatientSearch = memo(function GlobalPatientSearch({
   const useDesktopSearch = Boolean(clinicId && isTauriDesktop())
 
   useEffect(() => {
+    if (!useDesktopSearch) return
+    setRemoteResults(null)
+  }, [useDesktopSearch, patients])
+
+  useEffect(() => {
     if (!useDesktopSearch || !clinicId || !isOpen) {
       return
     }
@@ -66,7 +71,7 @@ export const GlobalPatientSearch = memo(function GlobalPatientSearch({
     return () => {
       window.clearTimeout(timer)
     }
-  }, [useDesktopSearch, clinicId, isOpen, query])
+  }, [useDesktopSearch, clinicId, isOpen, query, patients])
 
   // Filter patients by name, ID, or phone (uses SQLite-indexed search when running in Tauri desktop)
   const filteredPatients = useMemo(() => {

@@ -183,6 +183,7 @@ export interface LocalPatientRecord {
 }
 
 export type IpdAdmissionStatus = "ADMITTED" | "UNDER_TREATMENT" | "DISCHARGED"
+export type IpdReferralType = "SELF" | "REF"
 
 export interface IpdAssignedDoctor {
   id?: string | null
@@ -212,6 +213,8 @@ export interface LocalIpdAdmissionRecord {
   room: string
   bed: string
   clinical_notes?: string | null
+  referral_type?: IpdReferralType
+  referred_doctor_name?: string | null
   has_discharge_card: boolean
   discharge_card_id?: string | null
   sync_status: string
@@ -310,6 +313,8 @@ export interface LocalIpdDischargeRecord {
   emergency_contact_number?: string | null
   emergency_warning_message?: string | null
   emergency_warning_signs?: string[]
+  referral_type?: IpdReferralType | null
+  referred_doctor_name?: string | null
   sync_status: string
   local_version: number
   created_at: string
@@ -330,6 +335,8 @@ export interface RegisterIpdPatientArgs extends LocalPatientArgs {
   room: string
   bed: string
   clinical_notes?: string | null
+  referral_type?: IpdReferralType | null
+  referred_doctor_name?: string | null
 }
 
 export interface RegisterIpdPatientResult {
@@ -353,6 +360,8 @@ export interface AdmitPatientToIpdArgs {
   room: string
   bed: string
   clinical_notes?: string | null
+  referral_type?: IpdReferralType | null
+  referred_doctor_name?: string | null
 }
 
 export interface UpdateIpdAdmissionArgs {
@@ -371,6 +380,8 @@ export interface UpdateIpdAdmissionArgs {
   room?: string | null
   bed?: string | null
   clinical_notes?: string | null
+  referral_type?: IpdReferralType | null
+  referred_doctor_name?: string | null
 }
 
 export interface CreateIpdDischargeArgs {
@@ -4242,6 +4253,27 @@ interface BrowserIpdClinicStore {
 
 const memoryIpdStore: Record<string, BrowserIpdClinicStore> = {}
 
+function normalizeBrowserReferral(
+  referralType?: string | null,
+  referredDoctorName?: string | null,
+): { referral_type: IpdReferralType; referred_doctor_name: string | null } {
+  if (
+    typeof referralType === "string" &&
+    referralType.trim().toUpperCase() === "REF" &&
+    typeof referredDoctorName === "string" &&
+    referredDoctorName.trim().length > 0
+  ) {
+    return {
+      referral_type: "REF",
+      referred_doctor_name: referredDoctorName.trim(),
+    }
+  }
+  return {
+    referral_type: "SELF",
+    referred_doctor_name: null,
+  }
+}
+
 function normalizeBrowserAdmission(raw: any): LocalIpdAdmissionRecord {
   const uhid =
     typeof raw?.uhid === "string"
@@ -4249,10 +4281,16 @@ function normalizeBrowserAdmission(raw: any): LocalIpdAdmissionRecord {
       : typeof raw?.udi_id === "string"
         ? raw.udi_id
         : ""
+  const referral = normalizeBrowserReferral(
+    raw?.referral_type,
+    raw?.referred_doctor_name,
+  )
   return {
     ...raw,
     uhid,
     status: raw?.status === "ADMITTED" ? "UNDER_TREATMENT" : raw?.status,
+    referral_type: referral.referral_type,
+    referred_doctor_name: referral.referred_doctor_name,
   }
 }
 
@@ -4596,6 +4634,16 @@ export async function admitPatientToIpd(
     },
   )
 
+  const requestedRefMode =
+    typeof args.referral_type === "string" &&
+    args.referral_type.trim().toUpperCase() === "REF"
+      ? "REF"
+      : "SELF"
+  const requestedRefDoctor = (args.referred_doctor_name || "").trim()
+  if (requestedRefMode === "REF" && !requestedRefDoctor) {
+    throw new Error("Referred doctor name is required when Ref is selected.")
+  }
+
   const now = new Date().toISOString()
   const record: LocalIpdAdmissionRecord = {
     id: `adm-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -4621,6 +4669,8 @@ export async function admitPatientToIpd(
     room: args.room.trim(),
     bed: args.bed.trim(),
     clinical_notes: args.clinical_notes || null,
+    referral_type: requestedRefMode,
+    referred_doctor_name: requestedRefMode === "REF" ? requestedRefDoctor : null,
     has_discharge_card: false,
     discharge_card_id: null,
     sync_status: "LOCAL_ONLY",
@@ -4711,6 +4761,35 @@ export async function updateIpdAdmission(
     nextStatus = args.status
   }
 
+  let nextReferral = normalizeBrowserReferral(
+    current.referral_type,
+    current.referred_doctor_name,
+  )
+  if (args.referral_type !== undefined && args.referral_type !== null) {
+    const mode = String(args.referral_type).trim().toUpperCase()
+    if (mode === "REF") {
+      const candidate =
+        args.referred_doctor_name !== undefined
+          ? (args.referred_doctor_name || "").trim()
+          : (current.referred_doctor_name || "").trim()
+      if (!candidate) {
+        throw new Error("Referred doctor name is required when Ref is selected.")
+      }
+      nextReferral = { referral_type: "REF", referred_doctor_name: candidate }
+    } else {
+      nextReferral = { referral_type: "SELF", referred_doctor_name: null }
+    }
+  } else if (
+    args.referred_doctor_name !== undefined &&
+    nextReferral.referral_type === "REF"
+  ) {
+    const trimmed = (args.referred_doctor_name || "").trim()
+    if (!trimmed) {
+      throw new Error("Referred doctor name is required when Ref is selected.")
+    }
+    nextReferral = { referral_type: "REF", referred_doctor_name: trimmed }
+  }
+
   const updated: LocalIpdAdmissionRecord = {
     ...current,
     status: nextStatus,
@@ -4744,6 +4823,8 @@ export async function updateIpdAdmission(
       args.clinical_notes !== undefined
         ? args.clinical_notes
         : current.clinical_notes,
+    referral_type: nextReferral.referral_type,
+    referred_doctor_name: nextReferral.referred_doctor_name,
     local_version: current.local_version + 1,
     updated_at: new Date().toISOString(),
   }
@@ -4865,6 +4946,14 @@ export async function dischargeIpdPatient(
     emergency_warning_signs: (args.emergency_warning_signs || [])
       .map((s) => s.trim())
       .filter(Boolean),
+    referral_type:
+      adm.referral_type === "REF" && adm.referred_doctor_name?.trim()
+        ? "REF"
+        : "SELF",
+    referred_doctor_name:
+      adm.referral_type === "REF" && adm.referred_doctor_name?.trim()
+        ? adm.referred_doctor_name.trim()
+        : null,
     sync_status: "LOCAL_ONLY",
     local_version: 1,
     created_at: now,

@@ -179,6 +179,7 @@ export const Dashboard = memo(function Dashboard({
   onStartBill,
   onAdmitNewPatient,
   initialQuickActionMode = null,
+  refreshTrigger = 0,
 }: {
   go: (page: Page) => void
   patients: Patient[]
@@ -192,6 +193,7 @@ export const Dashboard = memo(function Dashboard({
   onStartBill?: (patient: Patient) => Promise<void> | void
   onAdmitNewPatient?: () => void
   initialQuickActionMode?: QuickActionSearchMode | null
+  refreshTrigger?: number
 }) {
   const [consultations, setConsultations] = useState<LocalConsultationRecord[]>(
     [],
@@ -238,7 +240,7 @@ export const Dashboard = memo(function Dashboard({
     return () => {
       active = false
     }
-  }, [desktopSession?.clinic_id, todayIso])
+  }, [desktopSession?.clinic_id, todayIso, refreshTrigger, patients.length])
 
   const useDesktopSummary = Boolean(
     isTauriDesktop() && desktopSession?.clinic_id && summary,
@@ -259,14 +261,14 @@ export const Dashboard = memo(function Dashboard({
       return summary.recent_consultations
     }
     return consultations
-      .filter((c) => c.status !== "DRAFT")
+      .filter((c) => c.status !== "DRAFT" && patientLookup.has(c.patient_id))
       .sort((a, b) =>
         (b.consultation_date || b.updated_at).localeCompare(
           a.consultation_date || a.updated_at,
         ),
       )
       .slice(0, 5)
-  }, [useDesktopSummary, summary, consultations])
+  }, [useDesktopSummary, summary, consultations, patientLookup])
 
   const totalPatientsCount =
     useDesktopSummary && summary ? summary.total_patients : patients.length
@@ -278,6 +280,7 @@ export const Dashboard = memo(function Dashboard({
     const finalizedToday = consultations.filter(
       (c) =>
         c.status !== "DRAFT" &&
+        patientLookup.has(c.patient_id) &&
         (c.consultation_date || c.updated_at || "").startsWith(todayIso),
     )
     return finalizedToday.length > 0
@@ -285,7 +288,7 @@ export const Dashboard = memo(function Dashboard({
       : patients.filter((patient) =>
           patient.lastVisit.toLowerCase().startsWith("today"),
         ).length
-  }, [useDesktopSummary, summary, consultations, patients, todayIso])
+  }, [useDesktopSummary, summary, consultations, patients, patientLookup, todayIso])
 
   const allergyRecords = useMemo(() => {
     if (useDesktopSummary && summary) return summary.allergy_records
@@ -398,7 +401,14 @@ export const Dashboard = memo(function Dashboard({
       trimmed ? 140 : 0,
     )
     return () => window.clearTimeout(timer)
-  }, [quickSearchMode, quickSearchQuery, useDesktopSearch, desktopSession?.clinic_id])
+  }, [
+    quickSearchMode,
+    quickSearchQuery,
+    useDesktopSearch,
+    desktopSession?.clinic_id,
+    refreshTrigger,
+    patients.length,
+  ])
 
   const quickSearchPatients = useMemo(() => {
     if (!quickSearchMode) return []

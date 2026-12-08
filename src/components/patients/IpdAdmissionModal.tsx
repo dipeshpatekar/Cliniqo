@@ -5,6 +5,7 @@ import {
   updateIpdAdmission,
   type DesktopSessionContext,
   type IpdAssignedDoctor,
+  type IpdReferralType,
   type LocalIpdAdmissionRecord,
 } from "../../desktop/desktop-bridge"
 import {
@@ -86,8 +87,38 @@ export function IpdAdmissionModal({
   const [clinicalNotes, setClinicalNotes] = useState(
     editingAdmission?.clinical_notes || "",
   )
+  const [referralType, setReferralType] = useState<IpdReferralType>(() =>
+    editingAdmission?.referral_type === "REF" &&
+    Boolean(editingAdmission?.referred_doctor_name?.trim())
+      ? "REF"
+      : "SELF",
+  )
+  const [referredDoctorName, setReferredDoctorName] = useState(
+    editingAdmission?.referred_doctor_name || "",
+  )
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    if (!isOpen) return
+    if (editingAdmission) {
+      setReferralType(
+        editingAdmission.referral_type === "REF" &&
+          Boolean(editingAdmission.referred_doctor_name?.trim())
+          ? "REF"
+          : "SELF",
+      )
+      setReferredDoctorName(editingAdmission.referred_doctor_name || "")
+    } else {
+      setReferralType("SELF")
+      setReferredDoctorName("")
+    }
+  }, [
+    isOpen,
+    editingAdmission?.id,
+    editingAdmission?.referral_type,
+    editingAdmission?.referred_doctor_name,
+  ])
 
   useEffect(() => {
     if (!isOpen || isEditing) return
@@ -126,6 +157,11 @@ export function IpdAdmissionModal({
       return
     }
 
+    if (referralType === "REF" && !referredDoctorName.trim()) {
+      setError("Please enter the Referred Doctor (Ref. Dr.) name.")
+      return
+    }
+
     if (
       !admissionDate.trim() ||
       !admissionReason.trim() ||
@@ -160,6 +196,9 @@ export function IpdAdmissionModal({
           room: room.trim(),
           bed: bed.trim(),
           clinical_notes: clinicalNotes.trim() || null,
+          referral_type: referralType,
+          referred_doctor_name:
+            referralType === "REF" ? referredDoctorName.trim() : null,
         })
         if (result.status !== "DISCHARGED") {
           try {
@@ -200,6 +239,9 @@ export function IpdAdmissionModal({
           room: room.trim(),
           bed: bed.trim(),
           clinical_notes: clinicalNotes.trim() || null,
+          referral_type: referralType,
+          referred_doctor_name:
+            referralType === "REF" ? referredDoctorName.trim() : null,
         })
       }
       onSuccess(result)
@@ -320,26 +362,78 @@ export function IpdAdmissionModal({
             </Field>
           </div>
 
-          <Field label="Incharge Dr." required className="full">
-            <IpdDoctorsSelector
-              primaryDoctorName={attendingDoctorName}
-              desktopSession={desktopSession}
-              disabled={blockedByActive}
-              onPrimaryDoctorChange={(val) => {
-                doctorEditedRef.current = true
-                setAttendingDoctorName(val)
-              }}
-              onSelectPrimaryDoctor={(doc) => {
-                doctorEditedRef.current = true
-                setAttendingDoctorId(doc.id || "")
-                setAttendingDoctorName(doc.name)
-                setAttendingDoctorQualification(doc.qualification || "")
-                setAttendingDoctorRegistration(doc.registrationNumber || "")
-              }}
-              additionalDoctors={additionalDoctors}
-              onAdditionalDoctorsChange={setAdditionalDoctors}
-            />
-          </Field>
+          <div
+            className="full flex items-center gap-6"
+            role="radiogroup"
+            aria-label="IPD Admission Type"
+          >
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+              <input
+                type="radio"
+                name="ipdModalReferralType"
+                value="SELF"
+                checked={referralType === "SELF"}
+                onChange={() => setReferralType("SELF")}
+                disabled={blockedByActive}
+                className="h-4 w-4 accent-teal-600 cursor-pointer"
+              />
+              <span>Self</span>
+            </label>
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+              <input
+                type="radio"
+                name="ipdModalReferralType"
+                value="REF"
+                checked={referralType === "REF"}
+                onChange={() => setReferralType("REF")}
+                disabled={blockedByActive}
+                className="h-4 w-4 accent-teal-600 cursor-pointer"
+              />
+              <span>Ref</span>
+            </label>
+          </div>
+
+          <div
+            className={
+              referralType === "REF"
+                ? "full grid grid-cols-1 sm:grid-cols-2 gap-3 items-start"
+                : "full"
+            }
+          >
+            <Field label="Incharge Dr." required>
+              <IpdDoctorsSelector
+                primaryDoctorName={attendingDoctorName}
+                desktopSession={desktopSession}
+                disabled={blockedByActive}
+                onPrimaryDoctorChange={(val) => {
+                  doctorEditedRef.current = true
+                  setAttendingDoctorName(val)
+                }}
+                onSelectPrimaryDoctor={(doc) => {
+                  doctorEditedRef.current = true
+                  setAttendingDoctorId(doc.id || "")
+                  setAttendingDoctorName(doc.name)
+                  setAttendingDoctorQualification(doc.qualification || "")
+                  setAttendingDoctorRegistration(doc.registrationNumber || "")
+                }}
+                additionalDoctors={additionalDoctors}
+                onAdditionalDoctorsChange={setAdditionalDoctors}
+              />
+            </Field>
+
+            {referralType === "REF" && (
+              <Field label="Ref. Dr." required>
+                <TextInput
+                  name="referredDoctorName"
+                  required
+                  value={referredDoctorName}
+                  onChange={(e) => setReferredDoctorName(e.target.value)}
+                  placeholder="Enter referred doctor name"
+                  disabled={blockedByActive}
+                />
+              </Field>
+            )}
+          </div>
 
           <Field label="Complaints on Admission" required className="full">
             <TextInput

@@ -2031,14 +2031,29 @@ pub async fn delete_local_patient(
         .map_err(|e| e.to_string())?;
 
     let db = Arc::clone(&state.db);
+    let cid_for_db = clinic_id.clone();
+    let pid_for_db = patient_id.clone();
     tokio::task::spawn_blocking(move || {
         let mut conn = db.get_connection();
         let dek = db.get_dek();
-        DbOperations::delete_patient(&mut conn, dek, &clinic_id, &patient_id)
+        DbOperations::delete_patient(&mut conn, dek, &cid_for_db, &pid_for_db)
             .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("Blocking task join error: {e}"))?
+    .map_err(|e| format!("Blocking task join error: {e}"))??;
+
+    // Best-effort immediate cloud push when online; if offline or transient error,
+    // the PATIENT DELETE tombstone remains PENDING in local_sync_outbox for sync retry.
+    crate::sync::worker::push_pending_outbox_once(
+        &state.db,
+        &state.session_mgr,
+        &state.http_client,
+        &clinic_id,
+        3,
+    )
+    .await;
+
+    Ok(())
 }
 
 #[tauri::command]

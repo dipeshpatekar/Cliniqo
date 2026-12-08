@@ -931,6 +931,7 @@ export function ConfirmDialog({
   isDangerous = false,
   confirmVariant,
   isLoading = false,
+  error = null,
   onConfirm,
   onCancel,
 }: {
@@ -946,6 +947,7 @@ export function ConfirmDialog({
   isDangerous?: boolean
   confirmVariant?: "primary" | "secondary" | "danger"
   isLoading?: boolean
+  error?: string | null
   onConfirm: () => void
   onCancel: () => void
 }) {
@@ -965,6 +967,14 @@ export function ConfirmDialog({
         <p className="text-sm text-slate-600 dark:text-slate-300">
           {description}
         </p>
+        {error && (
+          <div
+            role="alert"
+            className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
+          >
+            {error}
+          </div>
+        )}
         <div className="flex flex-wrap justify-end gap-2 pt-2">
           <Button
             type="button"

@@ -1544,4 +1544,62 @@ describe("Patient Components & UX", () => {
       expect(patientFormSrc).toMatch(/const leave\s*=\s*\(\)\s*=>\s*\{\s*go\("patients"\)/)
     })
   })
+
+  describe("Patient Deletion State, Feedback & Persistence Contracts", () => {
+    it("renders deleteFeedback status banner in PatientsPage and hides removed patients immediately", () => {
+      const html = renderToString(
+        <PatientsPage
+          go={vi.fn()}
+          patients={[samplePatients[1]]}
+          deleteFeedback="Record archived from clinic workspace."
+          onOpenPatient={vi.fn()}
+          onStartConsultation={vi.fn()}
+          onCreateBill={vi.fn()}
+          onEditPatient={vi.fn()}
+        />,
+      ).replace(/<!-- -->/g, "")
+
+      expect(html).toContain('role="status"')
+      expect(html).toContain("Record archived from clinic workspace.")
+      expect(html).toContain("Pooja Verma")
+      expect(html).not.toContain("Aarav Sharma")
+    })
+
+    it("guards PatientProfile delete against duplicate submissions and surfaces errors inside ConfirmDialog", () => {
+      const profileSrc = readFileSync(
+        resolve(process.cwd(), "src/components/patients/PatientProfile.tsx"),
+        "utf8",
+      )
+      const confirmDialogSrc = readFileSync(
+        resolve(process.cwd(), "src/components/common/index.tsx"),
+        "utf8",
+      )
+
+      expect(profileSrc).toContain("const [isDeleting, setIsDeleting] = useState(false)")
+      expect(profileSrc).toContain("const [deleteError, setDeleteError] = useState<string | null>(null)")
+      expect(profileSrc).toMatch(/if\s*\(!onDeletePatient\s*\|\|\s*isDeleting\)\s*return/)
+      expect(profileSrc).toContain("error={deleteError}")
+      expect(profileSrc).toMatch(/try\s*\{\s*await onDeletePatient\(patient\.id\)\s*setShowDeleteConfirm\(false\)\s*\}\s*catch\s*\(err\)/)
+      expect(confirmDialogSrc).toContain("error?: string | null")
+      expect(confirmDialogSrc).toContain('role="alert"')
+    })
+
+    it("propagates deleteLocalPatient errors in App.tsx and updates stores/triggers synchronously on success", () => {
+      const appSrc = readFileSync(resolve(process.cwd(), "src/App.tsx"), "utf8")
+      const globalSearchSrc = readFileSync(
+        resolve(process.cwd(), "src/components/common/GlobalSearchModal.tsx"),
+        "utf8",
+      )
+
+      expect(appSrc).toContain("isDeletingPatientRef")
+      expect(appSrc).toContain("setPatientsRefreshTrigger((v) => v + 1)")
+      expect(appSrc).toContain("saveBrowserPatientsStore(")
+      expect(appSrc).toContain("deleteFeedback={patientDeleteFeedback}")
+      // Delete call propagates error and throws if desktop session clinic_id is missing
+      expect(appSrc).toContain("await deleteLocalPatient(desktopSession.clinic_id, patientId)")
+      expect(appSrc).toContain("No active clinic session found. Please log in again before deleting a patient.")
+      // GlobalPatientSearch clears/refreshes remote results when active patients list changes
+      expect(globalSearchSrc).toContain("[useDesktopSearch, patients]")
+    })
+  })
 })

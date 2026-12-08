@@ -520,13 +520,32 @@ export function DischargePreview({
       ownedRecord?.additional_doctors && ownedRecord.additional_doctors.length > 0
         ? ownedRecord.additional_doctors
         : admission.additional_doctors
-    return buildInchargeDoctorEntries(consultantName, rawDoctors)
+    const entries = buildInchargeDoctorEntries(consultantName, rawDoctors)
+    const effectiveReferralType =
+      ownedRecord?.referral_type || admission.referral_type || "SELF"
+    const referredRaw = firstDischargeDisplayValue(
+      ownedRecord?.referred_doctor_name,
+      admission.referred_doctor_name,
+    )
+    if (effectiveReferralType === "REF" && referredRaw) {
+      entries.splice(entries.length > 0 ? 1 : 0, 0, {
+        heading: "Referred Dr.",
+        name: formatDoctorDisplayName(referredRaw),
+      })
+    }
+    return entries
   }, [
     isSamplePreview,
     ownedRecord?.additional_doctors,
+    ownedRecord?.referral_type,
+    ownedRecord?.referred_doctor_name,
     admission.additional_doctors,
+    admission.referral_type,
+    admission.referred_doctor_name,
     consultantName,
   ])
+  const footerInchargeDoctor =
+    inchargeDoctors.find((entry) => entry.heading === "Incharge Dr.") || null
   const firstInchargeDoctor = inchargeDoctors[0] || null
   const secondInchargeDoctor = inchargeDoctors[1] || null
   const thirdInchargeDoctor = inchargeDoctors[2] || null
@@ -1478,8 +1497,8 @@ export function DischargePreview({
                   ) : (
                     <div className="signature discharge-print-sig-left">
                       <strong>
-                        {firstInchargeDoctor
-                          ? firstInchargeDoctor.name
+                        {footerInchargeDoctor
+                          ? footerInchargeDoctor.name
                           : "Incharge Dr."}
                       </strong>
                       <small className="dsc-sig-designation">Incharge Dr.</small>

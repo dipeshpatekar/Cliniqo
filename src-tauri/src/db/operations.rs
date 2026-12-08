@@ -289,7 +289,7 @@ impl DbOperations {
         if let Some(ref hmac_bytes) = phone_hmac {
             let matched_patient: Option<(String, String)> = tx
                 .query_row(
-                    "SELECT id, patient_code FROM local_patients WHERE clinic_id = ?1 AND phone_hmac = ?2 LIMIT 1",
+                    "SELECT id, patient_code FROM local_patients WHERE clinic_id = ?1 AND phone_hmac = ?2 AND is_deleted = 0 LIMIT 1",
                     params![clinic_id, hmac_bytes],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
@@ -540,7 +540,7 @@ impl DbOperations {
         let tx = conn.transaction()?;
 
         let current_local_ver: i32 = match tx.query_row(
-            "SELECT local_version FROM local_patients WHERE clinic_id = ?1 AND id = ?2",
+            "SELECT local_version FROM local_patients WHERE clinic_id = ?1 AND id = ?2 AND is_deleted = 0",
             params![clinic_id, patient_id],
             |row| row.get(0),
         ) {
@@ -567,7 +567,7 @@ impl DbOperations {
                 sync_status = 'LOCAL_ONLY',
                 local_version = ?7,
                 updated_at = CURRENT_TIMESTAMP
-            WHERE clinic_id = ?8 AND id = ?9
+            WHERE clinic_id = ?8 AND id = ?9 AND is_deleted = 0
             "#,
             params![
                 patient_code,
@@ -592,10 +592,13 @@ impl DbOperations {
         Ok(())
     }
 
-    /// Deletes a patient record only when no clinical or IPD history references it.
+    /// Soft-archives (tombstones) a patient record across active queries while preserving
+    /// all linked clinical, billing, and IPD records for audit integrity, and queues a
+    /// non-PII `PATIENT` `DELETE` mutation in `local_sync_outbox` for cloud archival.
+    /// Duplicate deletion requests are idempotent.
     pub fn delete_patient(
         conn: &mut Connection,
-        _dek: &DatabaseEncryptionKey,
+        dek: &DatabaseEncryptionKey,
         clinic_id: &str,
         patient_id: &str,
     ) -> Result<(), DatabaseOpError> {
@@ -606,44 +609,80 @@ impl DbOperations {
 
         let tx = conn.transaction()?;
 
-        let actual_id: String = tx.query_row(
-            "SELECT id FROM local_patients WHERE clinic_id = ?1 AND (id = ?2 OR patient_code = ?2) LIMIT 1",
+        let (actual_id, server_id, patient_code, already_deleted): (
+            String,
+            Option<String>,
+            String,
+            i64,
+        ) = match tx.query_row(
+            "SELECT id, server_id, patient_code, is_deleted FROM local_patients WHERE clinic_id = ?1 AND (id = ?2 OR patient_code = ?2 OR server_id = ?2) LIMIT 1",
             params![clinic_id, patient_id],
-            |row| row.get(0),
-        )?;
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        ) {
+            Ok(found) => found,
+            Err(rusqlite::Error::QueryReturnedNoRows) => {
+                return Err(DatabaseOpError::PatientNotFound(format!(
+                    "Patient '{patient_id}' does not exist in clinic '{clinic_id}'"
+                )));
+            }
+            Err(e) => return Err(DatabaseOpError::Sqlite(e)),
+        };
 
-        let has_linked_history: bool = tx.query_row(
-            r#"
-            SELECT EXISTS (
-                SELECT 1 FROM local_consultations
-                WHERE clinic_id = ?1 AND patient_id = ?2
-                UNION ALL
-                SELECT 1 FROM local_prescriptions
-                WHERE clinic_id = ?1 AND patient_id = ?2
-                UNION ALL
-                SELECT 1 FROM local_invoices_v2
-                WHERE clinic_id = ?1 AND patient_id = ?2
-                UNION ALL
-                SELECT 1 FROM local_ipd_admissions
-                WHERE clinic_id = ?1 AND patient_id = ?2
-                UNION ALL
-                SELECT 1 FROM local_ipd_discharges
-                WHERE clinic_id = ?1 AND patient_id = ?2
-            )
-            "#,
-            params![clinic_id, actual_id],
-            |row| row.get(0),
-        )?;
-        if has_linked_history {
-            return Err(DatabaseOpError::ValidationError(
-                "This patient has linked clinical or IPD history and cannot be deleted. Preserve the patient record to keep its history intact.".to_string(),
-            ));
+        let deleted_at = chrono::Utc::now().to_rfc3339();
+
+        if already_deleted == 0 {
+            tx.execute(
+                r#"
+                UPDATE local_patients
+                SET is_deleted = 1,
+                    deleted_at = COALESCE(deleted_at, ?1),
+                    sync_status = 'PENDING',
+                    local_version = local_version + 1,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE clinic_id = ?2 AND id = ?3
+                "#,
+                params![deleted_at, clinic_id, actual_id],
+            )?;
         }
 
-        tx.execute(
-            "DELETE FROM local_patients WHERE clinic_id = ?1 AND id = ?2",
-            params![clinic_id, actual_id],
-        )?;
+        // Queue a non-PII deletion tombstone if not already queued/synced
+        let existing_outbox: Option<String> = tx
+            .query_row(
+                "SELECT id FROM local_sync_outbox WHERE clinic_id = ?1 AND entity_type = 'PATIENT' AND entity_id = ?2 AND action = 'DELETE' AND sync_status IN ('PENDING', 'IN_FLIGHT', 'SYNCED') LIMIT 1",
+                params![clinic_id, actual_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        if existing_outbox.is_none() {
+            let outbox_id = Uuid::new_v4().to_string();
+            let idempotency_key = format!("patient-delete-{clinic_id}-{actual_id}");
+            let tombstone_payload = serde_json::json!({
+                "patientId": patient_code,
+                "serverId": server_id,
+                "deletedAt": deleted_at,
+            });
+            let payload_bytes = serde_json::to_vec(&tombstone_payload)?;
+            let (enc_payload, nonce) = encrypt_payload(&dek.key, &payload_bytes)?;
+
+            tx.execute(
+                r#"
+                INSERT INTO local_sync_outbox (
+                    id, clinic_id, entity_type, entity_id, action, idempotency_key,
+                    encrypted_payload, nonce, sync_status, retry_count
+                ) VALUES (?1, ?2, 'PATIENT', ?3, 'DELETE', ?4, ?5, ?6, 'PENDING', 0)
+                ON CONFLICT(idempotency_key) DO NOTHING
+                "#,
+                params![
+                    outbox_id,
+                    clinic_id,
+                    actual_id,
+                    idempotency_key,
+                    enc_payload,
+                    nonce
+                ],
+            )?;
+        }
 
         tx.commit()?;
         Ok(())
@@ -754,7 +793,7 @@ impl DbOperations {
                     ORDER BY a.admission_date DESC, a.created_at DESC
                     LIMIT 1) AS active_admission_id
             FROM local_patients p
-            WHERE p.clinic_id = ?1
+            WHERE p.clinic_id = ?1 AND p.is_deleted = 0
             ORDER BY p.created_at DESC, p.id DESC
             "#,
         )?;
@@ -789,7 +828,7 @@ impl DbOperations {
                     ORDER BY a.admission_date DESC, a.created_at DESC
                     LIMIT 1) AS active_admission_id
             FROM local_patients p
-            WHERE p.clinic_id = ?1 AND (p.id = ?2 OR p.patient_code = ?2 OR p.server_id = ?2 OR p.uhid = ?2)
+            WHERE p.clinic_id = ?1 AND p.is_deleted = 0 AND (p.id = ?2 OR p.patient_code = ?2 OR p.server_id = ?2 OR p.uhid = ?2)
             LIMIT 1
         "#;
         let mut stmt = conn.prepare(sql)?;
@@ -942,7 +981,7 @@ impl DbOperations {
         let end_date = args.end_date.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
         let clinic_total: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM local_patients WHERE clinic_id = ?1",
+            "SELECT COUNT(*) FROM local_patients WHERE clinic_id = ?1 AND is_deleted = 0",
             params![clinic_id],
             |r| r.get(0),
         )?;
@@ -976,7 +1015,7 @@ impl DbOperations {
             is_all_gender && !is_name_sort && (raw_query.is_empty() || query_phone_hmac.is_some() || is_code_like || is_uhid_query);
 
         if can_use_sql_pagination {
-            let mut where_clauses = vec!["p.clinic_id = ?1".to_string()];
+            let mut where_clauses = vec!["p.clinic_id = ?1".to_string(), "p.is_deleted = 0".to_string()];
             let mut bind_values: Vec<Value> = vec![Value::from(clinic_id.to_string())];
 
             if let Some(ref hmac) = query_phone_hmac {
@@ -1092,7 +1131,7 @@ impl DbOperations {
         // 1) Push clinic_id + start_date/end_date into SQLite WHERE before decrypting any row.
         // 2) Deserialize only zero-copy borrowed filter fields (name/phone/gender) instead of full demographics.
         // 3) Hydrate full `PatientRecord` structs strictly for the <= limit rows on the requested page.
-        let mut where_clauses = vec!["p.clinic_id = ?1".to_string()];
+        let mut where_clauses = vec!["p.clinic_id = ?1".to_string(), "p.is_deleted = 0".to_string()];
         let mut bind_values: Vec<Value> = vec![Value::from(clinic_id.to_string())];
         Self::build_patient_where_date_clauses(
             start_date,
@@ -1319,7 +1358,7 @@ impl DbOperations {
                    COALESCE(SUM(has_allergy), 0),
                    COALESCE(SUM(condition_count), 0)
             FROM local_patients
-            WHERE clinic_id = ?1
+            WHERE clinic_id = ?1 AND is_deleted = 0
             "#,
             params![clinic_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -1335,10 +1374,16 @@ impl DbOperations {
         let consults_today: i64 = conn.query_row(
             r#"
             SELECT COUNT(*)
-            FROM local_consultations
-            WHERE clinic_id = ?1
-              AND UPPER(status) != 'DRAFT'
-              AND COALESCE(NULLIF(consultation_date, ''), updated_at) LIKE ?2
+            FROM local_consultations c
+            WHERE c.clinic_id = ?1
+              AND UPPER(c.status) != 'DRAFT'
+              AND COALESCE(NULLIF(c.consultation_date, ''), c.updated_at) LIKE ?2
+              AND EXISTS (
+                  SELECT 1 FROM local_patients p
+                  WHERE p.clinic_id = c.clinic_id
+                    AND p.is_deleted = 0
+                    AND (p.id = c.patient_id OR p.patient_code = c.patient_id OR p.server_id = c.patient_id)
+              )
             "#,
             params![clinic_id, today_like],
             |row| row.get(0),
@@ -1352,6 +1397,7 @@ impl DbOperations {
                 SELECT COUNT(*)
                 FROM local_patients
                 WHERE clinic_id = ?1
+                  AND is_deleted = 0
                   AND last_visit_at IS NOT NULL
                   AND last_visit_at LIKE ?2
                 "#,
@@ -1366,6 +1412,7 @@ impl DbOperations {
             FROM local_consultations c
             JOIN local_patients p ON p.id = c.patient_id AND p.clinic_id = c.clinic_id
             WHERE c.clinic_id = ?1
+              AND p.is_deleted = 0
               AND UPPER(c.status) != 'DRAFT'
               AND COALESCE(NULLIF(c.consultation_date, ''), c.updated_at) LIKE ?2
               AND NULLIF(TRIM(COALESCE(p.uhid, '')), '') IS NULL
@@ -1385,6 +1432,7 @@ impl DbOperations {
                 SELECT COUNT(*)
                 FROM local_patients p
                 WHERE p.clinic_id = ?1
+                  AND p.is_deleted = 0
                   AND p.last_visit_at IS NOT NULL
                   AND p.last_visit_at LIKE ?2
                   AND NULLIF(TRIM(COALESCE(p.uhid, '')), '') IS NULL
@@ -1402,10 +1450,17 @@ impl DbOperations {
         let recent_consult_rows = {
             let mut stmt = conn.prepare(
                 r#"
-                SELECT id, patient_id, consultation_date, updated_at, status, encrypted_clinical_data, nonce
-                FROM local_consultations
-                WHERE clinic_id = ?1 AND UPPER(status) != 'DRAFT'
-                ORDER BY consultation_date DESC, created_at DESC
+                SELECT c.id, c.patient_id, c.consultation_date, c.updated_at, c.status, c.encrypted_clinical_data, c.nonce
+                FROM local_consultations c
+                WHERE c.clinic_id = ?1
+                  AND UPPER(c.status) != 'DRAFT'
+                  AND EXISTS (
+                      SELECT 1 FROM local_patients p
+                      WHERE p.clinic_id = c.clinic_id
+                        AND p.is_deleted = 0
+                        AND (p.id = c.patient_id OR p.patient_code = c.patient_id OR p.server_id = c.patient_id)
+                  )
+                ORDER BY c.consultation_date DESC, c.created_at DESC
                 LIMIT 5
                 "#,
             )?;
@@ -1464,7 +1519,7 @@ impl DbOperations {
                         ORDER BY a.admission_date DESC, a.created_at DESC
                         LIMIT 1) AS active_admission_id
                 FROM local_patients p
-                WHERE p.clinic_id = ?1
+                WHERE p.clinic_id = ?1 AND p.is_deleted = 0
                 ORDER BY p.created_at DESC, p.id DESC
                 LIMIT 5
                 "#,
@@ -1477,10 +1532,12 @@ impl DbOperations {
 
         let active_ipd_admissions: i64 = conn.query_row(
             r#"
-            SELECT COUNT(DISTINCT patient_id)
-            FROM local_ipd_admissions
-            WHERE clinic_id = ?1
-              AND status IN ('ADMITTED', 'UNDER_TREATMENT')
+            SELECT COUNT(DISTINCT a.patient_id)
+            FROM local_ipd_admissions a
+            JOIN local_patients p ON p.clinic_id = a.clinic_id AND p.id = a.patient_id
+            WHERE a.clinic_id = ?1
+              AND p.is_deleted = 0
+              AND a.status IN ('ADMITTED', 'UNDER_TREATMENT')
             "#,
             params![clinic_id],
             |row| row.get(0),
@@ -1750,14 +1807,14 @@ impl DbOperations {
 
         let matched: Option<(String, String, Option<String>)> = conn
             .query_row(
-                "SELECT id, patient_code, server_id FROM local_patients WHERE clinic_id = ?1 AND id = ?2 LIMIT 1",
+                "SELECT id, patient_code, server_id FROM local_patients WHERE clinic_id = ?1 AND is_deleted = 0 AND id = ?2 LIMIT 1",
                 params![clinic_id, trimmed],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?
             .or(
                 conn.query_row(
-                    "SELECT id, patient_code, server_id FROM local_patients WHERE clinic_id = ?1 AND patient_code = ?2 LIMIT 1",
+                    "SELECT id, patient_code, server_id FROM local_patients WHERE clinic_id = ?1 AND is_deleted = 0 AND patient_code = ?2 LIMIT 1",
                     params![clinic_id, trimmed],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
@@ -1765,7 +1822,7 @@ impl DbOperations {
             )
             .or(
                 conn.query_row(
-                    "SELECT id, patient_code, server_id FROM local_patients WHERE clinic_id = ?1 AND server_id = ?2 LIMIT 1",
+                    "SELECT id, patient_code, server_id FROM local_patients WHERE clinic_id = ?1 AND is_deleted = 0 AND server_id = ?2 LIMIT 1",
                     params![clinic_id, trimmed],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
@@ -3520,9 +3577,10 @@ impl DbOperations {
     /// Recovers abandoned IN_FLIGHT jobs back to PENDING on application startup,
     /// and cancels any queued clinical mutations so clinical data remains local only.
     pub fn recover_in_flight_jobs(conn: &mut Connection) -> Result<usize, DatabaseOpError> {
-        // Discard any clinical mutations that were previously queued in local_sync_outbox
+        // Discard any clinical CREATE/UPDATE mutations previously queued in local_sync_outbox,
+        // while preserving PATIENT DELETE tombstones so offline deletions sync reliably to cloud.
         let _ = conn.execute(
-            "UPDATE local_sync_outbox SET sync_status = 'CANCELLED', last_error = 'Clinical data cloud sync disabled' WHERE entity_type IN ('PATIENT', 'CONSULTATION', 'PRESCRIPTION', 'PRESCRIPTION_REVISION', 'INVOICE') AND sync_status IN ('PENDING', 'IN_FLIGHT')",
+            "UPDATE local_sync_outbox SET sync_status = 'CANCELLED', last_error = 'Clinical data cloud sync disabled' WHERE (entity_type IN ('CONSULTATION', 'PRESCRIPTION', 'PRESCRIPTION_REVISION', 'INVOICE') OR (entity_type = 'PATIENT' AND action != 'DELETE')) AND sync_status IN ('PENDING', 'IN_FLIGHT')",
             [],
         );
 
@@ -3533,7 +3591,7 @@ impl DbOperations {
         );
 
         let rows = conn.execute(
-            "UPDATE local_sync_outbox SET sync_status = 'PENDING' WHERE sync_status = 'IN_FLIGHT' AND entity_type NOT IN ('PATIENT', 'CONSULTATION', 'PRESCRIPTION', 'PRESCRIPTION_REVISION', 'INVOICE')",
+            "UPDATE local_sync_outbox SET sync_status = 'PENDING' WHERE sync_status = 'IN_FLIGHT' AND (entity_type NOT IN ('PATIENT', 'CONSULTATION', 'PRESCRIPTION', 'PRESCRIPTION_REVISION', 'INVOICE') OR (entity_type = 'PATIENT' AND action = 'DELETE'))",
             [],
         )?;
         if rows > 0 {
@@ -4490,7 +4548,7 @@ impl DbOperations {
                        encrypted_payload, nonce, retry_count
                 FROM local_sync_outbox
                 WHERE clinic_id = ?1 AND sync_status = 'PENDING'
-                  AND entity_type NOT IN ('PATIENT', 'CONSULTATION', 'PRESCRIPTION', 'PRESCRIPTION_REVISION', 'INVOICE')
+                  AND (entity_type NOT IN ('PATIENT', 'CONSULTATION', 'PRESCRIPTION', 'PRESCRIPTION_REVISION', 'INVOICE') OR (entity_type = 'PATIENT' AND action = 'DELETE'))
                 ORDER BY created_at ASC
                 LIMIT ?2
                 "#,
@@ -4916,11 +4974,58 @@ impl DbOperations {
                 highest_seq = item.seq;
             }
 
-            // Clinical records remain local only: do not apply remote changes
+            let is_patient_archive_event = item.entity_type == "PATIENT"
+                && (item.action == "DELETE"
+                    || item
+                        .payload
+                        .get("status")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|s| s.eq_ignore_ascii_case("ARCHIVED")));
+
+            // Clinical records remain local only, except PATIENT archival/deletion events
             if matches!(
                 item.entity_type.as_str(),
-                "PATIENT" | "CONSULTATION" | "PRESCRIPTION" | "PRESCRIPTION_REVISION" | "INVOICE"
-            ) {
+                "CONSULTATION" | "PRESCRIPTION" | "PRESCRIPTION_REVISION" | "INVOICE"
+            ) || (item.entity_type == "PATIENT" && !is_patient_archive_event)
+            {
+                continue;
+            }
+
+            if is_patient_archive_event {
+                let client_ent_id = item.client_entity_id.as_deref().unwrap_or("");
+                let remote_patient_code = item
+                    .payload
+                    .get("patientId")
+                    .or_else(|| item.payload.get("patientCode"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                tx.execute(
+                    r#"
+                    UPDATE local_patients
+                    SET is_deleted = 1,
+                        deleted_at = COALESCE(deleted_at, CURRENT_TIMESTAMP),
+                        sync_status = 'SYNCED',
+                        server_version = MAX(server_version, ?1),
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE clinic_id = ?2
+                      AND (
+                        server_id = ?3
+                        OR (?4 != '' AND id = ?4)
+                        OR (?5 != '' AND patient_code = ?5)
+                      )
+                    "#,
+                    params![
+                        item.version,
+                        clinic_id,
+                        item.entity_id,
+                        client_ent_id,
+                        remote_patient_code
+                    ],
+                )?;
+                tx.execute(
+                    "UPDATE local_sync_outbox SET sync_status = 'SYNCED', synced_at = CURRENT_TIMESTAMP WHERE clinic_id = ?1 AND entity_type = 'PATIENT' AND action = 'DELETE' AND (entity_id = ?2 OR entity_id = ?3) AND sync_status IN ('PENDING', 'IN_FLIGHT')",
+                    params![clinic_id, client_ent_id, item.entity_id],
+                )?;
                 continue;
             }
 
@@ -8145,6 +8250,11 @@ impl DbOperations {
             .map_err(|e| DatabaseOpError::DecryptionFailed(format!("IPD admission {id}: {e}")))?;
         let clinical: IpdAdmissionClinicalData = serde_json::from_slice(&decrypted)?;
 
+        let (referral_type, referred_doctor_name) = Self::extract_normalized_ipd_referral(
+            clinical.referral_type.as_deref(),
+            clinical.referred_doctor_name.as_deref(),
+        );
+
         Ok(IpdAdmissionRecord {
             id,
             clinic_id,
@@ -8166,6 +8276,8 @@ impl DbOperations {
             room: clinical.room,
             bed: clinical.bed,
             clinical_notes: clinical.clinical_notes,
+            referral_type,
+            referred_doctor_name,
             has_discharge_card: discharge_card_id.is_some(),
             discharge_card_id,
             sync_status,
@@ -8199,6 +8311,48 @@ impl DbOperations {
         out
     }
 
+    fn extract_normalized_ipd_referral(
+        referral_type: Option<&str>,
+        referred_doctor_name: Option<&str>,
+    ) -> (String, Option<String>) {
+        if referral_type
+            .map(|s| s.trim().eq_ignore_ascii_case("REF"))
+            .unwrap_or(false)
+        {
+            if let Some(name) = referred_doctor_name.map(str::trim).filter(|s| !s.is_empty()) {
+                return ("REF".to_string(), Some(name.to_string()));
+            }
+        }
+        ("SELF".to_string(), None)
+    }
+
+    fn validate_and_normalize_ipd_referral(
+        referral_type: Option<&str>,
+        referred_doctor_name: Option<&str>,
+    ) -> Result<(String, Option<String>), DatabaseOpError> {
+        let mode = referral_type
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("SELF");
+        if mode.eq_ignore_ascii_case("SELF") {
+            Ok(("SELF".to_string(), None))
+        } else if mode.eq_ignore_ascii_case("REF") {
+            let trimmed = referred_doctor_name
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    DatabaseOpError::ValidationError(
+                        "Referred doctor name is required when Ref is selected.".to_string(),
+                    )
+                })?;
+            Ok(("REF".to_string(), Some(trimmed.to_string())))
+        } else {
+            Err(DatabaseOpError::ValidationError(format!(
+                "Unsupported IPD referral type: {mode}"
+            )))
+        }
+    }
+
     fn create_ipd_admission_in_tx(
         tx: &rusqlite::Transaction,
         dek: &DatabaseEncryptionKey,
@@ -8218,6 +8372,8 @@ impl DbOperations {
         room: &str,
         bed: &str,
         clinical_notes: Option<String>,
+        referral_type: Option<String>,
+        referred_doctor_name: Option<String>,
     ) -> Result<String, DatabaseOpError> {
         Self::validate_ipd_admission_inputs(
             admission_date,
@@ -8227,6 +8383,10 @@ impl DbOperations {
             department,
             ward,
             bed,
+        )?;
+        let (norm_ref_type, norm_ref_doc) = Self::validate_and_normalize_ipd_referral(
+            referral_type.as_deref(),
+            referred_doctor_name.as_deref(),
         )?;
 
         let active_existing: Option<String> = tx
@@ -8290,6 +8450,8 @@ impl DbOperations {
             room: room.trim().to_string(),
             bed: bed.trim().to_string(),
             clinical_notes: clinical_notes.filter(|s| !s.trim().is_empty()),
+            referral_type: Some(norm_ref_type),
+            referred_doctor_name: norm_ref_doc,
         };
 
         let clinical_bytes = serde_json::to_vec(&clinical)?;
@@ -8343,6 +8505,10 @@ impl DbOperations {
             &args.ward,
             &args.bed,
         )?;
+        let (norm_ref_type, norm_ref_doc) = Self::validate_and_normalize_ipd_referral(
+            args.referral_type.as_deref(),
+            args.referred_doctor_name.as_deref(),
+        )?;
 
         let clinic_id = args.clinic_id.trim();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -8353,7 +8519,7 @@ impl DbOperations {
 
         let existing_patient: Option<(String, Option<String>)> = if let Some(ref hmac_bytes) = phone_hmac {
             tx.query_row(
-                "SELECT id, uhid FROM local_patients WHERE clinic_id = ?1 AND phone_hmac = ?2 LIMIT 1",
+                "SELECT id, uhid FROM local_patients WHERE clinic_id = ?1 AND phone_hmac = ?2 AND is_deleted = 0 LIMIT 1",
                 params![clinic_id, hmac_bytes],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -8466,6 +8632,8 @@ impl DbOperations {
             &args.room,
             &args.bed,
             args.clinical_notes,
+            Some(norm_ref_type),
+            norm_ref_doc,
         )?;
 
         tx.commit()?;
@@ -8531,6 +8699,8 @@ impl DbOperations {
             &args.room,
             &args.bed,
             args.clinical_notes,
+            args.referral_type,
+            args.referred_doctor_name,
         )?;
 
         tx.commit()?;
@@ -8722,6 +8892,43 @@ impl DbOperations {
         if let Some(v) = args.clinical_notes {
             clinical.clinical_notes = if v.trim().is_empty() { None } else { Some(v) };
         }
+        if let Some(ref_type_raw) = args.referral_type {
+            let trimmed_mode = ref_type_raw.trim();
+            if trimmed_mode.eq_ignore_ascii_case("REF") {
+                let candidate_doc = args
+                    .referred_doctor_name
+                    .as_deref()
+                    .or(clinical.referred_doctor_name.as_deref());
+                let (norm_type, norm_doc) = Self::validate_and_normalize_ipd_referral(
+                    Some("REF"),
+                    candidate_doc,
+                )?;
+                clinical.referral_type = Some(norm_type);
+                clinical.referred_doctor_name = norm_doc;
+            } else {
+                let (norm_type, _) = Self::validate_and_normalize_ipd_referral(
+                    Some(trimmed_mode),
+                    None,
+                )?;
+                clinical.referral_type = Some(norm_type);
+                clinical.referred_doctor_name = None;
+            }
+        } else if let Some(ref_doc_raw) = args.referred_doctor_name {
+            if clinical
+                .referral_type
+                .as_deref()
+                .map(|s| s.trim().eq_ignore_ascii_case("REF"))
+                .unwrap_or(false)
+            {
+                let trimmed_doc = ref_doc_raw.trim();
+                if trimmed_doc.is_empty() {
+                    return Err(DatabaseOpError::ValidationError(
+                        "Referred doctor name is required when Ref is selected.".to_string(),
+                    ));
+                }
+                clinical.referred_doctor_name = Some(trimmed_doc.to_string());
+            }
+        }
 
         let clinical_bytes = serde_json::to_vec(&clinical)?;
         let (new_enc, new_nonce) = encrypt_payload(&dek.key, &clinical_bytes)?;
@@ -8758,6 +8965,11 @@ impl DbOperations {
         } else {
             args.final_diagnosis.trim().to_string()
         };
+
+        let (snap_ref_type, snap_ref_doc) = Self::extract_normalized_ipd_referral(
+            clinical.referral_type.as_deref(),
+            clinical.referred_doctor_name.as_deref(),
+        );
 
         IpdDischargeData {
             admission_date: admission_date.to_string(),
@@ -8922,6 +9134,8 @@ impl DbOperations {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect(),
+            referral_type: Some(snap_ref_type),
+            referred_doctor_name: snap_ref_doc,
         }
     }
 
@@ -9213,6 +9427,8 @@ impl DbOperations {
             emergency_contact_number: data.emergency_contact_number,
             emergency_warning_message: data.emergency_warning_message,
             emergency_warning_signs: data.emergency_warning_signs,
+            referral_type: data.referral_type,
+            referred_doctor_name: data.referred_doctor_name,
             sync_status,
             local_version,
             created_at,
@@ -10216,15 +10432,17 @@ mod tests {
             assert_eq!(restored[0].age, 37);
             assert_eq!(restored[0].local_version, 2);
 
-            // 5. Delete patient
+            // 5. Delete patient (soft-archives locally and queues non-PII deletion tombstone)
             DbOperations::delete_patient(&mut conn, &dek, clinic_id, &patient_id).unwrap();
 
             let after_delete = DbOperations::get_patients(&conn, &dek, clinic_id).unwrap();
             assert_eq!(after_delete.len(), 0);
 
-            // Verify clinical data does not enqueue sync outbox mutations
             let outbox = DbOperations::get_pending_outbox_batch(&mut conn, &dek, clinic_id, 10).unwrap();
-            assert_eq!(outbox.len(), 0);
+            assert_eq!(outbox.len(), 1);
+            assert_eq!(outbox[0].entity_type, "PATIENT");
+            assert_eq!(outbox[0].action, "DELETE");
+            assert!(outbox[0].payload.get("name").is_none());
         }
 
         let _ = std::fs::remove_file(db_path);
@@ -12406,16 +12624,40 @@ mod tests {
         // Clear create mutation from outbox to isolate delete test
         conn.execute("DELETE FROM local_sync_outbox WHERE clinic_id = ?1", params![clinic_id]).unwrap();
 
-        // 2. Delete patient locally
+        // 2. Delete patient locally (offline-safe tombstone)
         DbOperations::delete_patient(&mut conn, &dek, clinic_id, &pat_id).unwrap();
 
-        // Confirm local patient row is completely gone from SQLite
+        // Confirm local patient is excluded from active SQLite queries
         let local_patients = DbOperations::get_patients(&conn, &dek, clinic_id).unwrap();
         assert_eq!(local_patients.len(), 0);
 
-        // 3. Clinical deletion is local only: no outbox items enqueued
+        // 3. Verify PATIENT DELETE tombstone is queued with preserved cloud server_id
         let batch1 = DbOperations::get_pending_outbox_batch(&mut conn, &dek, clinic_id, 10).unwrap();
-        assert_eq!(batch1.len(), 0);
+        assert_eq!(batch1.len(), 1);
+        assert_eq!(batch1[0].entity_type, "PATIENT");
+        assert_eq!(batch1[0].action, "DELETE");
+        assert_eq!(batch1[0].server_id.as_deref(), Some(cloud_server_id));
+
+        // 4. Simulate transient failure -> revert -> retry -> cloud APPLIED, and idempotent second delete
+        DbOperations::revert_in_flight_to_pending(&conn, &[batch1[0].id.clone()], Some("Offline")).unwrap();
+        let batch2 = DbOperations::get_pending_outbox_batch(&mut conn, &dek, clinic_id, 10).unwrap();
+        assert_eq!(batch2.len(), 1);
+        DbOperations::apply_push_mutation_result(
+            &mut conn,
+            &batch2[0].id,
+            "APPLIED",
+            "PATIENT",
+            &pat_id,
+            Some(cloud_server_id),
+            Some(2),
+            None,
+            None,
+        )
+        .unwrap();
+
+        // Duplicate deletion request must be idempotent and never recreate or fail
+        DbOperations::delete_patient(&mut conn, &dek, clinic_id, &pat_id).unwrap();
+        assert_eq!(DbOperations::get_patients(&conn, &dek, clinic_id).unwrap().len(), 0);
     }
 
     #[test]
@@ -13505,10 +13747,19 @@ mod tests {
         ));
 
         let result = DbOperations::delete_patient(&mut conn, &dek, clinic_id, &patient_id);
-        assert!(matches!(result, Err(DatabaseOpError::ValidationError(_))));
+        assert!(result.is_ok(), "Soft-archival deletion must succeed even with linked consultation history");
         assert!(DbOperations::get_patient_by_identifier(&conn, &dek, clinic_id, &patient_id)
             .unwrap()
-            .is_some());
+            .is_none());
+        assert_eq!(DbOperations::get_patients(&conn, &dek, clinic_id).unwrap().len(), 0);
+        let preserved_consults: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM local_consultations WHERE clinic_id = ?1 AND patient_id = ?2",
+                params![clinic_id, patient_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(preserved_consults, 1, "Linked consultation record must remain intact after patient archival");
     }
 
     #[test]
@@ -14095,6 +14346,8 @@ mod tests {
                 bed: "B-2".to_string(),
                 clinical_notes: None,
                 additional_doctors: Vec::new(),
+                referral_type: None,
+                referred_doctor_name: None,
             },
         )
         .unwrap();
@@ -14118,6 +14371,8 @@ mod tests {
                 bed: "B-3".to_string(),
                 clinical_notes: None,
                 additional_doctors: Vec::new(),
+                referral_type: None,
+                referred_doctor_name: None,
             },
         )
         .unwrap();
@@ -15267,6 +15522,8 @@ mod tests {
                 bed: "B-12".to_string(),
                 clinical_notes: None,
                 additional_doctors: Vec::new(),
+                referral_type: None,
+                referred_doctor_name: None,
             },
         )
         .unwrap_err();
@@ -15296,6 +15553,8 @@ mod tests {
                 bed: "B-12".to_string(),
                 clinical_notes: Some("Monitor 4-hourly temp".to_string()),
                 additional_doctors: Vec::new(),
+                referral_type: None,
+                referred_doctor_name: None,
             },
         )
         .unwrap();
@@ -15347,6 +15606,8 @@ mod tests {
                 bed: "1".to_string(),
                 clinical_notes: None,
                 additional_doctors: Vec::new(),
+                referral_type: None,
+                referred_doctor_name: None,
             },
         )
         .unwrap_err();
@@ -15390,6 +15651,8 @@ mod tests {
                 bed: "B-2".to_string(),
                 clinical_notes: None,
                 additional_doctors: Vec::new(),
+                referral_type: None,
+                referred_doctor_name: None,
             },
         )
         .unwrap_err();
@@ -15641,6 +15904,8 @@ mod tests {
                 bed: "P-1".to_string(),
                 clinical_notes: None,
                 additional_doctors: Vec::new(),
+                referral_type: None,
+                referred_doctor_name: None,
             },
         )
         .unwrap();
@@ -15708,6 +15973,8 @@ mod tests {
                             bed: format!("B-{}", idx + 1),
                             clinical_notes: None,
                             additional_doctors: Vec::new(),
+                            referral_type: None,
+                            referred_doctor_name: None,
                         },
                     )
                     .unwrap()
@@ -16178,5 +16445,753 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries.iter().find(|entry| entry.id == first.id).unwrap().text, "Drink extra fluids");
         assert_eq!(entries.iter().find(|entry| entry.id == second.id).unwrap().text, "Avoid strenuous exercise");
+    }
+
+    #[test]
+    fn test_patient_archival_across_lists_search_dashboard_ipd_sync_and_restart() {
+        let db_path = std::env::temp_dir().join(format!(
+            "cliniqo_delete_archival_e2e_{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let dek = DatabaseEncryptionKey::new([77u8; 32]);
+        let clinic_id = "clinic_e2e_delete";
+        let today = "2026-12-07";
+
+        let (p1_id, p2_id) = {
+            let mut conn = Connection::open(&db_path).unwrap();
+            conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            MigrationRunner::run_migrations(&mut conn, &dek).unwrap();
+
+            let p1_id = DbOperations::insert_patient(
+                &mut conn,
+                &dek,
+                clinic_id,
+                "PC-5001",
+                "Rohan Kulkarni",
+                "9876543210",
+                "MALE",
+                Some("1990-05-12"),
+                36,
+                &["Penicillin".to_string()],
+                &["Hypertension".to_string()],
+                Some("Allergic to penicillin"),
+            )
+            .unwrap();
+
+            let p2_id = DbOperations::insert_patient(
+                &mut conn,
+                &dek,
+                clinic_id,
+                "PC-5002",
+                "Meera Nair",
+                "9876543219",
+                "FEMALE",
+                Some("1994-08-20"),
+                32,
+                &[],
+                &[],
+                None,
+            )
+            .unwrap();
+
+            // Clear initial INSERT outbox rows to isolate delete tombstone assertions later
+            conn.execute("DELETE FROM local_sync_outbox", []).unwrap();
+
+            // Link consultation (finalized), prescription, invoice, IPD admission & discharge to P1
+            let consult_id = DbOperations::insert_consultation(
+                &mut conn,
+                &dek,
+                clinic_id,
+                &p1_id,
+                "doc_e2e",
+                today,
+                "High fever",
+                "Viral pyrexia",
+                None,
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE local_consultations SET status = 'FINALIZED' WHERE clinic_id = ?1 AND id = ?2",
+                params![clinic_id, &consult_id],
+            )
+            .unwrap();
+
+            DbOperations::insert_prescription(
+                &mut conn,
+                &dek,
+                clinic_id,
+                &consult_id,
+                &p1_id,
+                "doc_e2e",
+                "RX-5001",
+                r#"[{"medicineName":"Paracetamol 650mg"}]"#,
+            )
+            .unwrap();
+
+            DbOperations::save_invoice(
+                &mut conn,
+                &dek,
+                "doc_e2e",
+                SaveInvoiceArgs {
+                    id: None,
+                    clinic_id: clinic_id.to_string(),
+                    patient_id: p1_id.clone(),
+                    consultation_id: Some(consult_id.clone()),
+                    invoice_number: "INV-5001".to_string(),
+                    invoice_date: today.to_string(),
+                    status: Some("FINALIZED".to_string()),
+                    payment_status: Some("PAID".to_string()),
+                    amount_paid_paise: Some(50000),
+                    items: vec![InvoiceItem {
+                        category: Some("Consultation".to_string()),
+                        description: "OPD Consultation".to_string(),
+                        quantity: 1,
+                        unit_price_paise: 50000,
+                        total_paise: 50000,
+                    }],
+                    discount_paise: Some(0),
+                    tax_rate_percent: Some(0.0),
+                    notes: None,
+                },
+            )
+            .unwrap();
+
+            let ipd = DbOperations::admit_patient_to_ipd(
+                &mut conn,
+                &dek,
+                AdmitPatientToIpdArgs {
+                    clinic_id: clinic_id.to_string(),
+                    patient_id: p1_id.clone(),
+                    admission_date: format!("{today}T09:00"),
+                    admission_reason: "Observation".to_string(),
+                    diagnosis: "Viral pyrexia".to_string(),
+                    attending_doctor_id: Some("doc_e2e".to_string()),
+                    attending_doctor_name: "Dr. Nikhil".to_string(),
+                    attending_doctor_qualification: None,
+                    attending_doctor_registration: None,
+                    additional_doctors: vec![],
+                    department: "General Medicine".to_string(),
+                    ward: "General Ward".to_string(),
+                    room: "101".to_string(),
+                    bed: "B1".to_string(),
+                    clinical_notes: None,
+                    referral_type: None,
+                    referred_doctor_name: None,
+                },
+            )
+            .unwrap();
+
+            DbOperations::discharge_ipd_patient(
+                &mut conn,
+                &dek,
+                CreateIpdDischargeArgs {
+                    clinic_id: clinic_id.to_string(),
+                    admission_id: ipd.id,
+                    discharge_date: format!("{today}T16:00"),
+                    final_diagnosis: "Recovered".to_string(),
+                    treatment_summary: "Conservative management".to_string(),
+                    procedures: vec![],
+                    discharge_medicines: vec![],
+                    discharge_medicines_text: None,
+                    discharge_instructions: "Hydration".to_string(),
+                    follow_up_recommendations: "After 5 days".to_string(),
+                    attending_doctor_name: None,
+                    attending_doctor_qualification: None,
+                    attending_doctor_registration: None,
+                    additional_doctors: None,
+                    condition_at_discharge: None,
+                    clinical_notes: None,
+                    vitals: None,
+                    systemic_examination: None,
+                    investigations: None,
+                    further_plan: None,
+                    rmo_name: None,
+                    rmo_qualification: None,
+                    consultant_name: None,
+                    consultant_qualification: None,
+                    consultant_registration: None,
+                    nature_of_discharge: None,
+                    secondary_diagnosis: None,
+                    associated_conditions: None,
+                    chief_complaints: vec![],
+                    chief_complaints_text: None,
+                    general_examination_findings: None,
+                    systemic_cvs: None,
+                    systemic_cns: None,
+                    systemic_rs: None,
+                    systemic_pa: None,
+                    systemic_other: None,
+                    radiological_investigations: vec![],
+                    pathological_investigations: vec![],
+                    treatment_plan_medical: None,
+                    treatment_plan_surgical: None,
+                    treatment_plan_other: None,
+                    course_of_hospital: None,
+                    treatment_given_medicines: vec![],
+                    diet_instructions: None,
+                    activity_restrictions: None,
+                    wound_care: None,
+                    follow_up_date: None,
+                    emergency_contact_number: None,
+                    emergency_warning_message: None,
+                    emergency_warning_signs: vec![],
+                },
+            )
+            .unwrap();
+
+            // Pre-delete assertions (when finalized consultations exist, recent_patients is intentionally omitted in favor of recent_consultations)
+            let summary_before =
+                DbOperations::get_dashboard_summary(&conn, &dek, clinic_id, today).unwrap();
+            assert_eq!(summary_before.total_patients, 2);
+            assert_eq!(summary_before.allergy_records, 1);
+            assert_eq!(summary_before.recorded_conditions, 1);
+            assert_eq!(summary_before.seen_today, 1);
+            assert_eq!(summary_before.opd_today, 0);
+            assert_eq!(summary_before.recent_consultations.len(), 1);
+            assert_eq!(summary_before.recent_patients.len(), 0);
+
+            // Execute patient deletion
+            conn.execute("DELETE FROM local_sync_outbox", []).unwrap();
+            DbOperations::delete_patient(&mut conn, &dek, clinic_id, &p1_id).unwrap();
+            // Duplicate delete must be idempotent without queuing a second tombstone
+            DbOperations::delete_patient(&mut conn, &dek, clinic_id, &p1_id).unwrap();
+
+            // Verify immediate lists, lookups, pagination & dashboard
+            let active = DbOperations::get_patients(&conn, &dek, clinic_id).unwrap();
+            assert_eq!(active.len(), 1);
+            assert_eq!(active[0].id, p2_id);
+
+            assert!(DbOperations::get_patient_by_identifier(&conn, &dek, clinic_id, &p1_id)
+                .unwrap()
+                .is_none());
+            assert!(DbOperations::get_patient_by_identifier(&conn, &dek, clinic_id, "PC-5001")
+                .unwrap()
+                .is_none());
+
+            let search_deleted = DbOperations::get_patients_page(
+                &conn,
+                &dek,
+                &PatientsPageQueryArgs {
+                    clinic_id: clinic_id.to_string(),
+                    query: Some("Rohan".to_string()),
+                    gender: None,
+                    care_type: None,
+                    sort: None,
+                    start_date: None,
+                    end_date: None,
+                    limit: Some(25),
+                    offset: Some(0),
+                },
+            )
+            .unwrap();
+            assert_eq!(search_deleted.items.len(), 0);
+            assert_eq!(search_deleted.total, 0);
+            assert_eq!(search_deleted.clinic_total, 1);
+
+            let page_all = DbOperations::get_patients_page(
+                &conn,
+                &dek,
+                &PatientsPageQueryArgs {
+                    clinic_id: clinic_id.to_string(),
+                    query: None,
+                    gender: None,
+                    care_type: None,
+                    sort: None,
+                    start_date: None,
+                    end_date: None,
+                    limit: Some(25),
+                    offset: Some(0),
+                },
+            )
+            .unwrap();
+            assert_eq!(page_all.items.len(), 1);
+            assert_eq!(page_all.items[0].id, p2_id);
+            assert_eq!(page_all.clinic_total, 1);
+
+            let summary_after =
+                DbOperations::get_dashboard_summary(&conn, &dek, clinic_id, today).unwrap();
+            assert_eq!(summary_after.total_patients, 1);
+            assert_eq!(summary_after.allergy_records, 0);
+            assert_eq!(summary_after.recorded_conditions, 0);
+            assert_eq!(summary_after.seen_today, 0);
+            assert_eq!(summary_after.opd_today, 0);
+            assert_eq!(summary_after.recent_consultations.len(), 0);
+            assert_eq!(summary_after.recent_patients.len(), 1);
+            assert_eq!(summary_after.recent_patients[0].id, p2_id);
+
+            // Linked records remain intact for audit/clinical history
+            for table in [
+                "local_consultations",
+                "local_prescriptions",
+                "local_invoices_v2",
+                "local_ipd_admissions",
+                "local_ipd_discharges",
+            ] {
+                let cnt: i64 = conn
+                    .query_row(
+                        &format!("SELECT COUNT(*) FROM {table} WHERE clinic_id = ?1"),
+                        params![clinic_id],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(cnt, 1, "{table} record must remain intact");
+            }
+
+            // Single non-PII PATIENT DELETE outbox tombstone queued
+            let outbox = DbOperations::get_pending_outbox_batch(&mut conn, &dek, clinic_id, 20).unwrap();
+            assert_eq!(outbox.len(), 1);
+            assert_eq!(outbox[0].entity_type, "PATIENT");
+            assert_eq!(outbox[0].action, "DELETE");
+            assert_eq!(outbox[0].entity_id, p1_id);
+            assert_eq!(outbox[0].payload["patientId"], "PC-5001");
+            assert!(outbox[0].payload["deletedAt"].as_str().is_some());
+            assert!(outbox[0].payload.get("name").is_none(), "Outbox delete tombstone must not include PII name");
+            DbOperations::revert_in_flight_to_pending(&conn, &[outbox[0].id.clone()], None).unwrap();
+
+            // Re-registering archived patient's phone number is allowed
+            let reregistered_id = DbOperations::insert_patient(
+                &mut conn,
+                &dek,
+                clinic_id,
+                "PC-5003",
+                "New Patient Same Phone",
+                "9876543210",
+                "MALE",
+                None,
+                29,
+                &[],
+                &[],
+                None,
+            )
+            .unwrap();
+            assert_ne!(reregistered_id, p1_id);
+            DbOperations::delete_patient(&mut conn, &dek, clinic_id, &reregistered_id).unwrap();
+
+            (p1_id, p2_id)
+        };
+
+        // Re-open database on disk to verify persistence across app restart & pull anti-resurrection
+        {
+            let mut conn = Connection::open(&db_path).unwrap();
+            conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+
+            let active = DbOperations::get_patients(&conn, &dek, clinic_id).unwrap();
+            assert_eq!(active.len(), 1);
+            assert_eq!(active[0].id, p2_id);
+
+            let summary_restart =
+                DbOperations::get_dashboard_summary(&conn, &dek, clinic_id, today).unwrap();
+            assert_eq!(summary_restart.total_patients, 1);
+            assert_eq!(summary_restart.recent_patients.len(), 1);
+
+            // Stale remote UPDATE must not resurrect locally deleted P1
+            DbOperations::apply_pull_feed_items(
+                &mut conn,
+                &dek,
+                clinic_id,
+                &[SyncFeedChangeItem {
+                    seq: 11,
+                    entity_type: "PATIENT".to_string(),
+                    entity_id: "srv-p1".to_string(),
+                    client_entity_id: Some(p1_id.clone()),
+                    action: "UPDATE".to_string(),
+                    version: 9,
+                    payload: serde_json::json!({
+                        "patientCode": "PC-5001",
+                        "name": "Rohan Kulkarni",
+                        "phone": "9876543210",
+                        "gender": "MALE",
+                        "age": 36
+                    }),
+                    committed_at: "2026-12-07T10:00:00Z".to_string(),
+                    actor_doctor_id: "doc_other".to_string(),
+                }],
+                10,
+                false,
+            )
+            .unwrap();
+
+            let after_stale_update = DbOperations::get_patients(&conn, &dek, clinic_id).unwrap();
+            assert_eq!(after_stale_update.len(), 1);
+            assert_eq!(after_stale_update[0].id, p2_id);
+
+            // Remote DELETE for P2 archives P2 cleanly without error
+            DbOperations::apply_pull_feed_items(
+                &mut conn,
+                &dek,
+                clinic_id,
+                &[SyncFeedChangeItem {
+                    seq: 12,
+                    entity_type: "PATIENT".to_string(),
+                    entity_id: "srv-p2".to_string(),
+                    client_entity_id: Some(p2_id.clone()),
+                    action: "DELETE".to_string(),
+                    version: 3,
+                    payload: serde_json::json!({
+                        "patientCode": "PC-5002",
+                        "isDeleted": true
+                    }),
+                    committed_at: "2026-12-07T10:05:00Z".to_string(),
+                    actor_doctor_id: "doc_other".to_string(),
+                }],
+                11,
+                false,
+            )
+            .unwrap();
+
+            assert_eq!(DbOperations::get_patients(&conn, &dek, clinic_id).unwrap().len(), 0);
+        }
+
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn test_ipd_referral_self_ref_update_discharge_backward_compat_and_restart() {
+        let db_path = std::env::temp_dir().join(format!(
+            "cliniqo_ipd_referral_e2e_{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let dek = DatabaseEncryptionKey::new([0x5Au8; 32]);
+        let clinic_id = "clinic_ipd_ref";
+
+        let (self_adm_id, ref_adm_id, legacy_adm_id, ref_patient_id) = {
+            let mut conn = Connection::open(&db_path).unwrap();
+            conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            MigrationRunner::run_migrations(&mut conn, &dek).unwrap();
+
+            // 1. Default / Self admission stores SELF and no referred_doctor_name
+            let self_res = DbOperations::register_ipd_patient(
+                &mut conn,
+                &dek,
+                RegisterIpdPatientArgs {
+                    clinic_id: clinic_id.to_string(),
+                    patient_code: "AAA-0001".to_string(),
+                    name: "Self IPD Patient".to_string(),
+                    phone: "9810000001".to_string(),
+                    gender: "Male".to_string(),
+                    date_of_birth: None,
+                    age: 40,
+                    allergies: vec![],
+                    conditions: vec![],
+                    sensitive_notes: None,
+                    client_mutation_id: None,
+                    admission_date: "2026-12-08T09:00".to_string(),
+                    admission_reason: "High fever".to_string(),
+                    diagnosis: "Viral Fever".to_string(),
+                    attending_doctor_id: Some("doc_1".to_string()),
+                    attending_doctor_name: "Dr. Nikhil".to_string(),
+                    attending_doctor_qualification: None,
+                    attending_doctor_registration: None,
+                    additional_doctors: vec![],
+                    department: "General Medicine".to_string(),
+                    ward: "Ward A".to_string(),
+                    room: "101".to_string(),
+                    bed: "B-1".to_string(),
+                    clinical_notes: None,
+                    referral_type: None,
+                    referred_doctor_name: Some("Ignored When Self".to_string()),
+                },
+            )
+            .unwrap();
+            assert_eq!(self_res.admission.referral_type, "SELF");
+            assert_eq!(self_res.admission.referred_doctor_name, None);
+
+            // 2. Ref admission with blank referred_doctor_name must fail validation
+            let missing_ref_err = DbOperations::register_ipd_patient(
+                &mut conn,
+                &dek,
+                RegisterIpdPatientArgs {
+                    clinic_id: clinic_id.to_string(),
+                    patient_code: "AAA-0002".to_string(),
+                    name: "Missing Ref Doctor".to_string(),
+                    phone: "9810000002".to_string(),
+                    gender: "Female".to_string(),
+                    date_of_birth: None,
+                    age: 30,
+                    allergies: vec![],
+                    conditions: vec![],
+                    sensitive_notes: None,
+                    client_mutation_id: None,
+                    admission_date: "2026-12-08T09:30".to_string(),
+                    admission_reason: "Abdominal pain".to_string(),
+                    diagnosis: "Appendicitis".to_string(),
+                    attending_doctor_id: None,
+                    attending_doctor_name: "Dr. Nikhil".to_string(),
+                    attending_doctor_qualification: None,
+                    attending_doctor_registration: None,
+                    additional_doctors: vec![],
+                    department: "Surgery".to_string(),
+                    ward: "Surgical".to_string(),
+                    room: "202".to_string(),
+                    bed: "S-1".to_string(),
+                    clinical_notes: None,
+                    referral_type: Some("REF".to_string()),
+                    referred_doctor_name: Some("   ".to_string()),
+                },
+            )
+            .unwrap_err();
+            assert!(matches!(missing_ref_err, DatabaseOpError::ValidationError(_)));
+
+            // 3. New IPD admission with Ref selected and referred doctor name
+            let ref_res = DbOperations::register_ipd_patient(
+                &mut conn,
+                &dek,
+                RegisterIpdPatientArgs {
+                    clinic_id: clinic_id.to_string(),
+                    patient_code: "AAA-0003".to_string(),
+                    name: "Referred IPD Patient".to_string(),
+                    phone: "9810000003".to_string(),
+                    gender: "Female".to_string(),
+                    date_of_birth: None,
+                    age: 35,
+                    allergies: vec![],
+                    conditions: vec![],
+                    sensitive_notes: None,
+                    client_mutation_id: None,
+                    admission_date: "2026-12-08T10:00".to_string(),
+                    admission_reason: "Chest tightness".to_string(),
+                    diagnosis: "Angina".to_string(),
+                    attending_doctor_id: Some("doc_1".to_string()),
+                    attending_doctor_name: "Dr. Nikhil".to_string(),
+                    attending_doctor_qualification: None,
+                    attending_doctor_registration: None,
+                    additional_doctors: vec![],
+                    department: "Cardiology".to_string(),
+                    ward: "ICU".to_string(),
+                    room: "301".to_string(),
+                    bed: "ICU-1".to_string(),
+                    clinical_notes: Some("Cardiac monitoring".to_string()),
+                    referral_type: Some("REF".to_string()),
+                    referred_doctor_name: Some("  Dr. A. Kulkarni  ".to_string()),
+                },
+            )
+            .unwrap();
+            assert_eq!(ref_res.admission.referral_type, "REF");
+            assert_eq!(
+                ref_res.admission.referred_doctor_name.as_deref(),
+                Some("Dr. A. Kulkarni")
+            );
+
+            // 4. Update Admission: edit referred doctor name without altering unrelated fields or creating duplicates
+            let edited = DbOperations::update_ipd_admission(
+                &mut conn,
+                &dek,
+                crate::db::schema::UpdateIpdAdmissionArgs {
+                    clinic_id: clinic_id.to_string(),
+                    admission_id: ref_res.admission.id.clone(),
+                    status: None,
+                    admission_reason: None,
+                    diagnosis: None,
+                    attending_doctor_id: None,
+                    attending_doctor_name: None,
+                    attending_doctor_qualification: None,
+                    attending_doctor_registration: None,
+                    additional_doctors: None,
+                    department: None,
+                    ward: None,
+                    room: None,
+                    bed: None,
+                    clinical_notes: None,
+                    referral_type: Some("REF".to_string()),
+                    referred_doctor_name: Some("Dr. R. Mehta".to_string()),
+                },
+            )
+            .unwrap();
+            assert_eq!(edited.referral_type, "REF");
+            assert_eq!(edited.referred_doctor_name.as_deref(), Some("Dr. R. Mehta"));
+            assert_eq!(edited.department, "Cardiology");
+            assert_eq!(edited.ward, "ICU");
+            assert_eq!(edited.bed, "ICU-1");
+            assert_eq!(edited.clinical_notes.as_deref(), Some("Cardiac monitoring"));
+            assert_eq!(
+                DbOperations::get_patient_ipd_admissions(&conn, &dek, clinic_id, &ref_res.patient.id)
+                    .unwrap()
+                    .len(),
+                1
+            );
+
+            // 5. Switch Ref -> Self clears referred_doctor_name without touching unrelated details
+            let switched_to_self = DbOperations::update_ipd_admission(
+                &mut conn,
+                &dek,
+                crate::db::schema::UpdateIpdAdmissionArgs {
+                    clinic_id: clinic_id.to_string(),
+                    admission_id: ref_res.admission.id.clone(),
+                    status: None,
+                    admission_reason: None,
+                    diagnosis: None,
+                    attending_doctor_id: None,
+                    attending_doctor_name: None,
+                    attending_doctor_qualification: None,
+                    attending_doctor_registration: None,
+                    additional_doctors: None,
+                    department: None,
+                    ward: None,
+                    room: None,
+                    bed: None,
+                    clinical_notes: None,
+                    referral_type: Some("SELF".to_string()),
+                    referred_doctor_name: None,
+                },
+            )
+            .unwrap();
+            assert_eq!(switched_to_self.referral_type, "SELF");
+            assert_eq!(switched_to_self.referred_doctor_name, None);
+            assert_eq!(switched_to_self.diagnosis, "Angina");
+
+            // 6. Switch back Self -> Ref before discharge and verify Discharge Card snapshot
+            DbOperations::update_ipd_admission(
+                &mut conn,
+                &dek,
+                crate::db::schema::UpdateIpdAdmissionArgs {
+                    clinic_id: clinic_id.to_string(),
+                    admission_id: ref_res.admission.id.clone(),
+                    status: None,
+                    admission_reason: None,
+                    diagnosis: None,
+                    attending_doctor_id: None,
+                    attending_doctor_name: None,
+                    attending_doctor_qualification: None,
+                    attending_doctor_registration: None,
+                    additional_doctors: None,
+                    department: None,
+                    ward: None,
+                    room: None,
+                    bed: None,
+                    clinical_notes: None,
+                    referral_type: Some("REF".to_string()),
+                    referred_doctor_name: Some("Suresh Joshi".to_string()),
+                },
+            )
+            .unwrap();
+
+            let discharged = DbOperations::discharge_ipd_patient(
+                &mut conn,
+                &dek,
+                CreateIpdDischargeArgs {
+                    clinic_id: clinic_id.to_string(),
+                    admission_id: ref_res.admission.id.clone(),
+                    discharge_date: "2026-12-10T11:00".to_string(),
+                    final_diagnosis: "Stable Angina".to_string(),
+                    treatment_summary: "Managed conservatively".to_string(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(discharged.referral_type.as_deref(), Some("REF"));
+            assert_eq!(discharged.referred_doctor_name.as_deref(), Some("Suresh Joshi"));
+
+            // 7. Backward compatibility: legacy encrypted admission JSON without referral fields defaults to SELF
+            let legacy_pid = DbOperations::insert_patient(
+                &mut conn,
+                &dek,
+                clinic_id,
+                "AAA-0004",
+                "Legacy Patient",
+                "9810000004",
+                "Male",
+                None,
+                50,
+                &[],
+                &[],
+                None,
+            )
+            .unwrap();
+            let legacy_adm = DbOperations::admit_patient_to_ipd(
+                &mut conn,
+                &dek,
+                AdmitPatientToIpdArgs {
+                    clinic_id: clinic_id.to_string(),
+                    patient_id: legacy_pid,
+                    admission_date: "2026-12-01T08:00".to_string(),
+                    admission_reason: "Legacy admission".to_string(),
+                    diagnosis: "Legacy diagnosis".to_string(),
+                    attending_doctor_id: None,
+                    attending_doctor_name: "Dr. Nikhil".to_string(),
+                    attending_doctor_qualification: None,
+                    attending_doctor_registration: None,
+                    additional_doctors: vec![],
+                    department: "Medicine".to_string(),
+                    ward: "General".to_string(),
+                    room: "102".to_string(),
+                    bed: "B-4".to_string(),
+                    clinical_notes: None,
+                    referral_type: None,
+                    referred_doctor_name: None,
+                },
+            )
+            .unwrap();
+            let legacy_payload_json = serde_json::json!({
+                "admission_reason": "Legacy admission",
+                "diagnosis": "Legacy diagnosis",
+                "attending_doctor_name": "Dr. Nikhil",
+                "department": "Medicine",
+                "ward": "General",
+                "room": "102",
+                "bed": "B-4"
+            });
+            let (enc_legacy, nonce_legacy) = crate::crypto::encrypt_payload(
+                &dek.key,
+                legacy_payload_json.to_string().as_bytes(),
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE local_ipd_admissions SET encrypted_clinical_data = ?1, nonce = ?2 WHERE clinic_id = ?3 AND id = ?4",
+                params![enc_legacy, nonce_legacy, clinic_id, &legacy_adm.id],
+            )
+            .unwrap();
+            let hydrated_legacy = DbOperations::get_ipd_admission_by_id(&conn, &dek, clinic_id, &legacy_adm.id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(hydrated_legacy.referral_type, "SELF");
+            assert_eq!(hydrated_legacy.referred_doctor_name, None);
+
+            // Offline isolation: no IPD outbox rows written
+            let outbox_cnt: i64 = conn
+                .query_row("SELECT COUNT(*) FROM local_sync_outbox", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(outbox_cnt, 0);
+
+            (
+                self_res.admission.id,
+                ref_res.admission.id,
+                legacy_adm.id,
+                ref_res.patient.id,
+            )
+        };
+
+        // 8. Re-open SQLite DB from disk to verify restart persistence
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            let reloaded_self = DbOperations::get_ipd_admission_by_id(&conn, &dek, clinic_id, &self_adm_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(reloaded_self.referral_type, "SELF");
+            assert_eq!(reloaded_self.referred_doctor_name, None);
+
+            let reloaded_ref = DbOperations::get_ipd_admission_by_id(&conn, &dek, clinic_id, &ref_adm_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(reloaded_ref.referral_type, "REF");
+            assert_eq!(reloaded_ref.referred_doctor_name.as_deref(), Some("Suresh Joshi"));
+
+            let reloaded_disc = DbOperations::get_ipd_discharge_by_admission(&conn, &dek, clinic_id, &ref_adm_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(reloaded_disc.referral_type.as_deref(), Some("REF"));
+            assert_eq!(reloaded_disc.referred_doctor_name.as_deref(), Some("Suresh Joshi"));
+
+            let reloaded_legacy = DbOperations::get_ipd_admission_by_id(&conn, &dek, clinic_id, &legacy_adm_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(reloaded_legacy.referral_type, "SELF");
+            assert_eq!(reloaded_legacy.referred_doctor_name, None);
+
+            let all_ref_patient =
+                DbOperations::get_patient_ipd_admissions(&conn, &dek, clinic_id, &ref_patient_id).unwrap();
+            assert_eq!(all_ref_patient.len(), 1);
+        }
+
+        let _ = std::fs::remove_file(&db_path);
     }
 }

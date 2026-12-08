@@ -509,7 +509,7 @@ export function SyncSettings({ onOpenConflictModal }: SyncSettingsProps) {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
       {/* SECTION: Encrypted Backup & Restore */}
       <section className="settings-section">
         <div className="settings-title with-status">
@@ -519,10 +519,10 @@ export function SyncSettings({ onOpenConflictModal }: SyncSettingsProps) {
           <StatusPill tone="success">AES-256-GCM ENCRYPTED</StatusPill>
         </div>
 
-        <div className="space-y-4">
+        <div className="space-y-3.5">
           <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/40">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
+              <div className="min-w-0">
                 <strong className="block text-sm font-semibold text-slate-800 dark:text-slate-100">
                   Export Encrypted Backup (.clxbk)
                 </strong>
@@ -533,6 +533,7 @@ export function SyncSettings({ onOpenConflictModal }: SyncSettingsProps) {
                 onClick={handleExportBackup}
                 loading={isExporting}
                 icon={Download}
+                className="shrink-0 w-full sm:w-auto sm:min-w-[188px]"
               >
                 Export Backup Now
               </Button>
@@ -544,7 +545,7 @@ export function SyncSettings({ onOpenConflictModal }: SyncSettingsProps) {
                   type="checkbox"
                   checked={usePassphrase}
                   onChange={(e) => setUsePassphrase(e.target.checked)}
-                  className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                  className="h-4 w-4 shrink-0 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
                 />
                 Protect with custom passphrase (recommended for migration to another machine)
               </label>
@@ -594,13 +595,13 @@ export function SyncSettings({ onOpenConflictModal }: SyncSettingsProps) {
 
           <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/40">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
+              <div className="min-w-0">
                 <strong className="block text-sm font-semibold text-slate-800 dark:text-slate-100">
                   Restore Encrypted Backup
                 </strong>
               </div>
 
-              <div>
+              <div className="shrink-0 w-full sm:w-auto">
                 <input
                   type="file"
                   ref={fileInputRef}
@@ -613,6 +614,7 @@ export function SyncSettings({ onOpenConflictModal }: SyncSettingsProps) {
                   onClick={() => fileInputRef.current?.click()}
                   loading={isRestoring}
                   icon={Upload}
+                  className="w-full sm:w-auto sm:min-w-[188px]"
                 >
                   Select Backup File
                 </Button>
@@ -644,24 +646,25 @@ export function SyncSettings({ onOpenConflictModal }: SyncSettingsProps) {
 
           {isTauriDesktop() && (
             <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/40 space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-start gap-2.5">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                <div className="flex items-start gap-2 min-w-0 flex-1">
                   <HardDrive size={18} className="mt-0.5 text-teal-600 shrink-0" />
-                  <div>
-                    <strong className="block text-sm font-semibold text-slate-800 dark:text-slate-100">
+                  <div className="min-w-0">
+                    <strong className="block text-sm font-semibold text-slate-800 dark:text-slate-100 leading-snug">
                       Automatic Local Backups &amp; Rotation
                     </strong>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 leading-snug">
                       Saved strictly on this PC in Documents/Cliniqo/Backups. Never uploaded to cloud.
                     </p>
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 shrink-0 lg:justify-end">
                   <Button
                     size="sm"
                     variant="secondary"
                     onClick={handleRunAutoBackupNow}
                     loading={isRunningAutoBackup}
+                    className="whitespace-nowrap"
                   >
                     Run Auto-Backup Now
                   </Button>
@@ -671,60 +674,67 @@ export function SyncSettings({ onOpenConflictModal }: SyncSettingsProps) {
                     onClick={handleRunDatabaseDiagnostics}
                     loading={isRunningDiagnostics}
                     icon={ShieldCheck}
+                    className="whitespace-nowrap"
                   >
                     Verify DB Integrity
                   </Button>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-200 dark:border-slate-800/80 text-xs">
-                <label className="flex items-center gap-2 text-slate-700 dark:text-slate-200 cursor-pointer">
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 pt-3 border-t border-slate-200 dark:border-slate-800/80 text-xs">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 font-medium cursor-pointer leading-snug shrink-0">
                   <input
                     type="checkbox"
                     checked={autoBackupStatus?.config.enabled ?? true}
                     onChange={(e) => handleToggleAutoBackup(e.target.checked)}
-                    className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                    className="h-4 w-4 shrink-0 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
                   />
-                  Enable automatic local backups
+                  <span className="whitespace-nowrap">Enable automatic local backups</span>
                 </label>
 
-                <label className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
-                  <span>Frequency:</span>
-                  <select
-                    aria-label="Auto-backup frequency"
-                    value={autoBackupStatus?.config.interval_hours ?? 24}
-                    onChange={(e) =>
-                      handleUpdateAutoBackupConfig({
-                        interval_hours: Number(e.target.value),
-                      })
-                    }
-                    className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
-                  >
-                    <option value={6}>Every 6 hours</option>
-                    <option value={12}>Every 12 hours</option>
-                    <option value={24}>Every 24 hours</option>
-                    <option value={168}>Weekly</option>
-                  </select>
-                </label>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                  <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-200 shrink-0">
+                    <span className="whitespace-nowrap font-medium text-slate-600 dark:text-slate-300">
+                      Frequency:
+                    </span>
+                    <select
+                      aria-label="Auto-backup frequency"
+                      value={autoBackupStatus?.config.interval_hours ?? 24}
+                      onChange={(e) =>
+                        handleUpdateAutoBackupConfig({
+                          interval_hours: Number(e.target.value),
+                        })
+                      }
+                      className="h-8 w-[132px] pl-2.5 !pr-7 ![background-position:right_8px_center] text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500"
+                    >
+                      <option value={6}>Every 6 hours</option>
+                      <option value={12}>Every 12 hours</option>
+                      <option value={24}>Every 24 hours</option>
+                      <option value={168}>Weekly</option>
+                    </select>
+                  </label>
 
-                <label className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
-                  <span>Keep recent:</span>
-                  <select
-                    aria-label="Auto-backup retention"
-                    value={autoBackupStatus?.config.max_retained ?? 7}
-                    onChange={(e) =>
-                      handleUpdateAutoBackupConfig({
-                        max_retained: Number(e.target.value),
-                      })
-                    }
-                    className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
-                  >
-                    <option value={3}>3 backups</option>
-                    <option value={7}>7 backups</option>
-                    <option value={14}>14 backups</option>
-                    <option value={30}>30 backups</option>
-                  </select>
-                </label>
+                  <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-200 shrink-0">
+                    <span className="whitespace-nowrap font-medium text-slate-600 dark:text-slate-300">
+                      Keep recent:
+                    </span>
+                    <select
+                      aria-label="Auto-backup retention"
+                      value={autoBackupStatus?.config.max_retained ?? 7}
+                      onChange={(e) =>
+                        handleUpdateAutoBackupConfig({
+                          max_retained: Number(e.target.value),
+                        })
+                      }
+                      className="h-8 w-[108px] pl-2.5 !pr-7 ![background-position:right_8px_center] text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500"
+                    >
+                      <option value={3}>3 backups</option>
+                      <option value={7}>7 backups</option>
+                      <option value={14}>14 backups</option>
+                      <option value={30}>30 backups</option>
+                    </select>
+                  </label>
+                </div>
               </div>
 
               {autoBackupStatus && (
@@ -790,9 +800,9 @@ export function SyncSettings({ onOpenConflictModal }: SyncSettingsProps) {
           <StatusPill tone="info">STABLE CHANNEL</StatusPill>
         </div>
 
-        <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/40 space-y-4">
+        <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/40 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
+            <div className="min-w-0">
               <strong className="block text-sm font-semibold text-slate-800 dark:text-slate-100">
                 Cliniqo Desktop Version {appVersion}
               </strong>
@@ -803,6 +813,7 @@ export function SyncSettings({ onOpenConflictModal }: SyncSettingsProps) {
               onClick={handleCheckUpdate}
               loading={isCheckingUpdate}
               icon={RefreshCw}
+              className="shrink-0 w-full sm:w-auto sm:min-w-[188px]"
             >
               Check for Updates
             </Button>

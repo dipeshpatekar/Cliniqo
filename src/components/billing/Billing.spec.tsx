@@ -145,24 +145,24 @@ describe("Billing Components & UX", () => {
   })
 
   describe("Invoice Data Contract & Version Alignment (Issues 21-24 & Release Prep)", () => {
-    it("ensures version 1.1.2 is synchronized across config files", async () => {
+    it("ensures version 1.1.3 is synchronized across config files", async () => {
       const fs = await import("node:fs")
       const path = await import("node:path")
 
       // package.json
       const pkgPath = path.resolve(process.cwd(), "package.json")
       const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"))
-      expect(pkg.version).toBe("1.1.2")
+      expect(pkg.version).toBe("1.1.3")
 
       // src-tauri/Cargo.toml
       const cargoPath = path.resolve(process.cwd(), "src-tauri/Cargo.toml")
       const cargoContent = fs.readFileSync(cargoPath, "utf-8")
-      expect(cargoContent).toMatch(/version\s*=\s*"1\.1\.2"/)
+      expect(cargoContent).toMatch(/version\s*=\s*"1\.1\.3"/)
 
       // src-tauri/tauri.conf.json
       const tauriPath = path.resolve(process.cwd(), "src-tauri/tauri.conf.json")
       const tauriConf = JSON.parse(fs.readFileSync(tauriPath, "utf-8"))
-      expect(tauriConf.version).toBe("1.1.2")
+      expect(tauriConf.version).toBe("1.1.3")
     })
 
     it("ensures onFinalized in App.tsx updates return page without duplicate navigation", () => {
@@ -595,6 +595,45 @@ describe("Billing Components & UX", () => {
           ;(globalThis as { window?: unknown }).window = prevWindow
         }
       }
+    })
+  })
+
+  describe("Create Bill Typography & Readability", () => {
+    it("matches charge row Amount (₹) font size to Unit Rate input and scales BillSummary labels, inputs, and Grand Total in light and dark mode", () => {
+      const css = readFileSync(resolve(process.cwd(), "src/index.css"), "utf8")
+
+      // Charge row Amount (₹) matches --font-size-input (same as Unit Rate input) with right-aligned tabular nums
+      expect(css).toMatch(
+        /\.bill-item-row>strong\s*\{[^}]*font-size:\s*var\(--font-size-input\);[^}]*text-align:\s*right;/,
+      )
+      expect(css).toMatch(
+        /\.money-input input\s*\{[^}]*font-size:\s*var\(--font-size-input\);/,
+      )
+
+      // Bottom billing summary scales all labels, inputs, values, and Grand Total cleanly
+      expect(css).toMatch(
+        /\.bill-summary>div,\s*\.bill-summary>label\s*\{[^}]*font-size:\s*var\(--font-size-body-sm\);/,
+      )
+      expect(css).toMatch(
+        /\.bill-summary strong\s*\{[^}]*font-size:\s*var\(--font-size-input\);/,
+      )
+      expect(css).toMatch(
+        /\.bill-summary \.money-input input\s*\{[^}]*font-size:\s*var\(--font-size-input\);/,
+      )
+      expect(css).toMatch(
+        /\.bill-summary \.bill-total\s*\{[^}]*font-size:\s*var\(--font-size-body\);/,
+      )
+      expect(css).toMatch(
+        /\.bill-summary \.bill-total strong\s*\{[^}]*color:\s*var\(--primary-dark\);[^}]*font-size:\s*22px;/,
+      )
+
+      // Dark mode keeps transparent Grand Total row and readable teal Grand Total text
+      expect(css).toMatch(
+        /\.dark \.bill-summary \.bill-total\s*\{[^}]*background:\s*transparent !important;/,
+      )
+      expect(css).toMatch(
+        /\.dark \.billing-page \.bill-summary \.bill-total strong\s*\{[^}]*color:\s*#2DD4BF !important;/,
+      )
     })
   })
 })

@@ -104,6 +104,116 @@ struct SyncPullResponseDto {
     changes: Vec<SyncFeedChangeItem>,
 }
 
+pub(crate) async fn push_pending_outbox_once(
+    db: &Arc<DatabaseManager>,
+    session_mgr: &Arc<SessionManager>,
+    client: &reqwest::Client,
+    clinic_id: &str,
+    timeout_secs: u64,
+) {
+    let Some(access_token) = session_mgr.get_access_token() else {
+        return;
+    };
+    let Ok(base_url) = crate::config::get_trusted_backend_url() else {
+        return;
+    };
+
+    let pending_batch = {
+        let mut conn = db.get_connection();
+        let dek = db.get_dek();
+        DbOperations::get_pending_outbox_batch(&mut conn, dek, clinic_id, 25)
+    };
+
+    let Ok(batch) = pending_batch else {
+        return;
+    };
+    let syncable_batch: Vec<_> = batch
+        .into_iter()
+        .filter(|b| {
+            !matches!(
+                b.entity_type.as_str(),
+                "PATIENT" | "CONSULTATION" | "PRESCRIPTION" | "PRESCRIPTION_REVISION" | "INVOICE"
+            ) || (b.entity_type == "PATIENT" && b.action == "DELETE")
+        })
+        .collect();
+
+    if syncable_batch.is_empty() {
+        return;
+    }
+
+    let batch_ids: Vec<String> = syncable_batch.iter().map(|b| b.id.clone()).collect();
+    let mutation_items: Vec<SyncMutationItem> = syncable_batch
+        .iter()
+        .map(|b| SyncMutationItem {
+            outbox_id: b.id.clone(),
+            entity_type: b.entity_type.clone(),
+            action: b.action.clone(),
+            idempotency_key: b.idempotency_key.clone(),
+            entity_id: b.entity_id.clone(),
+            server_id: b.server_id.clone(),
+            client_version: b.client_version,
+            payload: b.payload.clone(),
+        })
+        .collect();
+
+    let push_url = format!("{base_url}/sync/push");
+    let push_res = client
+        .post(&push_url)
+        .timeout(Duration::from_secs(timeout_secs))
+        .bearer_auth(&access_token)
+        .header("x-clinic-id", clinic_id)
+        .json(&SyncPushRequest {
+            mutations: &mutation_items,
+        })
+        .send()
+        .await;
+
+    match push_res {
+        Ok(resp) if resp.status().is_success() => {
+            if let Ok(push_data) = resp.json::<SyncPushResponseDto>().await {
+                let mut conn = db.get_connection();
+                for r in push_data.results {
+                    let _ = DbOperations::apply_push_mutation_result(
+                        &mut conn,
+                        &r.outbox_id,
+                        &r.status,
+                        &r.entity_type,
+                        &r.entity_id,
+                        r.server_id.as_deref(),
+                        r.server_version,
+                        r.error.as_deref(),
+                        r.conflict_details.as_ref(),
+                    );
+                }
+            } else {
+                let conn = db.get_connection();
+                let _ = DbOperations::revert_in_flight_to_pending(
+                    &conn,
+                    &batch_ids,
+                    Some("Invalid push response body from server"),
+                );
+            }
+        }
+        Ok(resp) => {
+            let status_code = resp.status();
+            let conn = db.get_connection();
+            let _ = DbOperations::revert_in_flight_to_pending(
+                &conn,
+                &batch_ids,
+                Some(&format!("Sync push rejected with HTTP {status_code}")),
+            );
+        }
+        Err(e) => {
+            let conn = db.get_connection();
+            let _ = DbOperations::revert_in_flight_to_pending(
+                &conn,
+                &batch_ids,
+                Some(&format!("Sync push network error: {e}")),
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Sync Worker Handle
 // ---------------------------------------------------------------------------
@@ -356,7 +466,16 @@ async fn run_sync_loop(
             Ok(batch) => {
                 let non_clinical_batch: Vec<_> = batch
                     .into_iter()
-                    .filter(|b| !matches!(b.entity_type.as_str(), "PATIENT" | "CONSULTATION" | "PRESCRIPTION" | "PRESCRIPTION_REVISION" | "INVOICE"))
+                    .filter(|b| {
+                        !matches!(
+                            b.entity_type.as_str(),
+                            "PATIENT"
+                                | "CONSULTATION"
+                                | "PRESCRIPTION"
+                                | "PRESCRIPTION_REVISION"
+                                | "INVOICE"
+                        ) || (b.entity_type == "PATIENT" && b.action == "DELETE")
+                    })
                     .collect();
 
                 if !non_clinical_batch.is_empty() {
@@ -1072,5 +1191,162 @@ mod tests {
         let summary = DbOperations::get_outbox_summary(&conn, clinic_id).unwrap();
         assert_eq!(summary.pending_count, 1);
         assert_eq!(summary.in_flight_count, 0);
+    }
+
+    #[tokio::test]
+    async fn test_sync_worker_pushes_patient_delete_tombstone_after_offline_retry() {
+        use rusqlite::params;
+        use std::sync::{Arc as StdArc, Mutex as StdMutex};
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "cliniqo_patient_delete_sync_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Arc::new(DatabaseManager::init(&temp_dir).unwrap());
+        let key_mgr = Arc::new(KeyManager::new(&temp_dir));
+        let dek = key_mgr.get_or_create_dek().unwrap();
+        let session_mgr = Arc::new(SessionManager::with_default_public_key().unwrap());
+        let coordinator = Arc::new(RefreshCoordinator::new());
+        let clinic_id = "clinic_sync_delete_pt";
+
+        session_mgr.set_test_session(clinic_id, "doc_sync_del", "valid_token");
+
+        let patient_id = {
+            let mut conn = db.get_connection();
+            let pid = DbOperations::insert_patient(
+                &mut conn,
+                &dek,
+                clinic_id,
+                "PC-7701",
+                "Offline Deleted Patient",
+                "9812345678",
+                "FEMALE",
+                None,
+                34,
+                &[],
+                &[],
+                None,
+            )
+            .unwrap();
+            // Clear CREATE outbox item so only DELETE tombstone is pushed
+            conn.execute("DELETE FROM local_sync_outbox", []).unwrap();
+            DbOperations::delete_patient(&mut conn, &dek, clinic_id, &pid).unwrap();
+            pid
+        };
+
+        // Step 1: Offline / backend 500 keeps patient soft-deleted and tombstone PENDING
+        let (offline_url, offline_srv) = setup_mock_server(|_method, _path, _body| {
+            (503, r#"{"error":"Offline"}"#.to_string())
+        })
+        .await;
+
+        let handle_offline = SyncWorkerHandle::new();
+        handle_offline
+            .start_with_backend_url(
+                clinic_id.to_string(),
+                db.clone(),
+                session_mgr.clone(),
+                key_mgr.clone(),
+                coordinator.clone(),
+                Some(offline_url),
+            )
+            .await;
+
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        handle_offline.stop().await;
+        offline_srv.abort();
+
+        {
+            let conn = db.get_connection();
+            assert_eq!(DbOperations::get_patients(&conn, &dek, clinic_id).unwrap().len(), 0);
+            let summary = DbOperations::get_outbox_summary(&conn, clinic_id).unwrap();
+            assert_eq!(summary.pending_count, 1);
+        }
+
+        // Step 2: Reconnect — worker pushes PATIENT DELETE tombstone and marks SYNCED
+        let pushed_bodies: StdArc<StdMutex<Vec<serde_json::Value>>> =
+            StdArc::new(StdMutex::new(Vec::new()));
+        let pushed_capture = pushed_bodies.clone();
+        let expected_entity_id = patient_id.clone();
+
+        let (online_url, online_srv) = setup_mock_server(move |method, path, body| {
+            if method == "POST" && path == "/sync/push" {
+                let parsed: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                let mut results = Vec::new();
+                if let Some(mutations) = parsed.get("mutations").and_then(|v| v.as_array()) {
+                    pushed_capture.lock().unwrap().push(parsed.clone());
+                    for m in mutations {
+                        results.push(serde_json::json!({
+                            "outboxId": m["outboxId"],
+                            "status": "APPLIED",
+                            "entityType": m["entityType"],
+                            "entityId": expected_entity_id,
+                            "serverId": "srv_pt_7701",
+                            "serverVersion": 2
+                        }));
+                    }
+                }
+                (
+                    200,
+                    serde_json::json!({
+                        "processedAt": "2026-12-07T10:00:00Z",
+                        "clinicId": clinic_id,
+                        "results": results
+                    })
+                    .to_string(),
+                )
+            } else {
+                (
+                    200,
+                    serde_json::json!({
+                        "clinicId": clinic_id,
+                        "sinceSeq": 0,
+                        "currentSeq": 1,
+                        "hasMore": false,
+                        "changes": []
+                    })
+                    .to_string(),
+                )
+            }
+        })
+        .await;
+
+        let handle_online = SyncWorkerHandle::new();
+        handle_online
+            .start_with_backend_url(
+                clinic_id.to_string(),
+                db.clone(),
+                session_mgr.clone(),
+                key_mgr.clone(),
+                coordinator.clone(),
+                Some(online_url),
+            )
+            .await;
+
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        handle_online.stop().await;
+        online_srv.abort();
+
+        let captured = pushed_bodies.lock().unwrap();
+        assert!(!captured.is_empty(), "Expected POST /api/sync/push with PATIENT DELETE mutation");
+        let first_mutation = &captured[0]["mutations"][0];
+        assert_eq!(first_mutation["entityType"], "PATIENT");
+        assert_eq!(first_mutation["action"], "DELETE");
+        assert_eq!(first_mutation["payload"]["patientId"], "PC-7701");
+        assert!(first_mutation["payload"]["deletedAt"].is_string());
+        assert!(first_mutation["payload"].get("name").is_none());
+
+        let conn = db.get_connection();
+        let summary = DbOperations::get_outbox_summary(&conn, clinic_id).unwrap();
+        assert_eq!(summary.pending_count, 0);
+        let (is_deleted, sync_status): (i64, String) = conn
+            .query_row(
+                "SELECT is_deleted, sync_status FROM local_patients WHERE clinic_id = ?1 AND id = ?2",
+                params![clinic_id, patient_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(is_deleted, 1);
+        assert_eq!(sync_status, "SYNCED");
     }
 }

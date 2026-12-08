@@ -8,7 +8,10 @@ import {
   SyncActionType,
   SyncEntityType,
 } from "./schemas/sync-change-feed.schema.js"
-import { PatientGender } from "../patient/schemas/patient.schema.js"
+import {
+  PatientGender,
+  PatientStatus,
+} from "../patient/schemas/patient.schema.js"
 import type { PatientDocument } from "../patient/schemas/patient.schema.js"
 import type { SyncChangeFeedDocument } from "./schemas/sync-change-feed.schema.js"
 import type { ClinicSyncCounterDocument } from "./schemas/clinic-sync-counter.schema.js"
@@ -540,6 +543,117 @@ describe("SyncService Patient Gender Normalization & Sync Boundary", () => {
         ],
         expect.anything(),
       )
+    })
+
+    it("archives a patient on DELETE via payload.patientId fallback and appends DELETE change feed entry", async () => {
+      const archivedTarget: MockPatientDocument = {
+        _id: new Types.ObjectId(),
+        clinicId,
+        patientId: "PC-1088",
+        name: "Archive Target",
+        status: PatientStatus.ACTIVE,
+        version: 2,
+        save: vi.fn().mockResolvedValue(true),
+        toObject: () => ({
+          _id: archivedTarget._id,
+          clinicId,
+          patientId: "PC-1088",
+          status: archivedTarget.status,
+          version: archivedTarget.version,
+        }),
+      }
+      mockPatientModel.findOne.mockImplementation(
+        (filter: { _id?: Types.ObjectId; patientId?: string }) => {
+          if (filter.patientId === "PC-1088") {
+            return Promise.resolve(archivedTarget)
+          }
+          return Promise.resolve(null)
+        },
+      )
+
+      const dto: SyncPushDto = {
+        mutations: [
+          {
+            outboxId: "outbox-del-patient-1",
+            entityType: SyncEntityType.PATIENT,
+            action: SyncActionType.DELETE,
+            idempotencyKey: "patient-delete-clinic-client-uuid",
+            entityId: "local-uuid-not-mongo-id",
+            clientVersion: 3,
+            payload: {
+              patientId: "PC-1088",
+              patientCode: "PC-1088",
+              isDeleted: true,
+            },
+          },
+        ],
+      }
+
+      const res = await service.push(clinicId, doctorId, dto)
+      expect(res.results[0].status).toBe("APPLIED")
+      expect(archivedTarget.status).toBe(PatientStatus.ARCHIVED)
+      expect(archivedTarget.save).toHaveBeenCalledTimes(1)
+      expect((mockChangeFeedModel as { create: Mock }).create).toHaveBeenCalledWith(
+        [
+          expect.objectContaining({
+            entityType: SyncEntityType.PATIENT,
+            action: SyncActionType.DELETE,
+          }),
+        ],
+        expect.anything(),
+      )
+    })
+
+    it("treats duplicate DELETE on an already ARCHIVED patient as idempotent APPLIED and rejects stale UPDATE", async () => {
+      const alreadyArchived: MockPatientDocument = {
+        _id: patientId,
+        clinicId,
+        patientId: "P-1048",
+        status: PatientStatus.ARCHIVED,
+        version: 5,
+        save: vi.fn().mockResolvedValue(true),
+        toObject: () => ({
+          _id: patientId,
+          clinicId,
+          patientId: "P-1048",
+          status: PatientStatus.ARCHIVED,
+          version: 5,
+        }),
+      }
+      mockPatientModel.findOne.mockResolvedValue(alreadyArchived)
+
+      const dupDelete = await service.push(clinicId, doctorId, {
+        mutations: [
+          {
+            outboxId: "outbox-del-dup-1",
+            entityType: SyncEntityType.PATIENT,
+            action: SyncActionType.DELETE,
+            idempotencyKey: "idem-del-dup-1",
+            entityId: patientId.toHexString(),
+            clientVersion: 6,
+            payload: { patientCode: "P-1048", isDeleted: true },
+          },
+        ],
+      })
+      expect(dupDelete.results[0].status).toBe("APPLIED")
+      expect(alreadyArchived.save).not.toHaveBeenCalled()
+
+      const staleUpdate = await service.push(clinicId, doctorId, {
+        mutations: [
+          {
+            outboxId: "outbox-upd-archived-1",
+            entityType: SyncEntityType.PATIENT,
+            action: SyncActionType.UPDATE,
+            idempotencyKey: "idem-upd-archived-1",
+            entityId: patientId.toHexString(),
+            clientVersion: 6,
+            payload: { name: "Should Not Resurrect" },
+          },
+        ],
+      })
+      expect(staleUpdate.results[0].status).toBe("REJECTED")
+      expect(staleUpdate.results[0].error).toContain("archived")
+      expect(alreadyArchived.save).not.toHaveBeenCalled()
     })
   })
 })

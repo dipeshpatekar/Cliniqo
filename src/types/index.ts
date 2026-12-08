@@ -1,7 +1,10 @@
 import type {
   IpdAdmissionStatus,
+  IpdReferralType,
   LocalPatientRecord,
 } from "../desktop/desktop-bridge"
+
+export type { IpdReferralType }
 
 export type Page = "login" | "register" | "setup" | "dashboard" | "patients" | "patient-form" | "patient-profile" | "discharge" | "discharge-preview" | "consultation" | "preview" | "bill-form" | "bill-preview" | "settings"
 
@@ -26,6 +29,8 @@ export type IpdAdmissionInput = {
   room: string
   bed: string
   clinicalNotes?: string
+  referralType?: IpdReferralType
+  referredDoctorName?: string
 }
 
 export type Patient = {

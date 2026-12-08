@@ -152,4 +152,39 @@ describe("Cliniqo Auto-Updater Two-Phase UI & Prescription Revision Draft Isolat
     expect(reviseBlock![0]).not.toContain("saveLocalConsultation(")
     expect(reviseBlock![0]).not.toContain("saveLocalConsultationDraft(")
   })
+
+  it("SyncSettings maintains balanced horizontal Auto-Backup controls and aligned action buttons", () => {
+    // Enable simulated desktop environment so Automatic Local Backups & Rotation renders in SSR
+    ;(globalThis.window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+    const html = renderToString(<SyncSettings />)
+
+    expect(html).toContain("Export Backup Now")
+    expect(html).toContain("Select Backup File")
+    expect(html).toContain("Automatic Local Backups &amp; Rotation")
+    expect(html).toContain("Run Auto-Backup Now")
+    expect(html).toContain("Verify DB Integrity")
+    expect(html).toContain("Enable automatic local backups")
+    expect(html).toContain("Auto-backup frequency")
+    expect(html).toContain("Auto-backup retention")
+    expect(html).toContain("Check for Updates")
+
+    const syncSettingsSource = fs.readFileSync(
+      path.resolve("src/components/settings/SyncSettings.tsx"),
+      "utf8",
+    )
+    // Section divider avoids excessive double padding whitespace between Backup and Updates sections
+    expect(syncSettingsSource).toContain("divide-y divide-slate-200/80")
+    // Primary/secondary card action buttons align identically with consistent width & shrink behavior
+    const matchedActionWidths = syncSettingsSource.match(/sm:min-w-\[188px\]/g) || []
+    expect(matchedActionWidths.length).toBe(3)
+    // Auto-backup controls row uses balanced flex-wrap (not cramped grid-cols-3) with uniform h-8 selects
+    expect(syncSettingsSource).not.toContain("sm:grid-cols-3")
+    expect(syncSettingsSource).toContain(
+      "flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5",
+    )
+    const uniformSelectHeights = syncSettingsSource.match(/className="h-8 w-\[/g) || []
+    expect(uniformSelectHeights.length).toBe(2)
+
+    delete (globalThis.window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+  })
 })

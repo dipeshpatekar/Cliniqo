@@ -453,4 +453,69 @@ describe("PatientService & Sequence Isolation (Unit)", () => {
       expect(res.matches).toHaveLength(0)
     })
   })
+
+  describe("archivePatient", () => {
+    it("archives an active patient and writes audit log", async () => {
+      const patientDoc = {
+        _id: new Types.ObjectId(),
+        clinicId,
+        patientId: "P-9001",
+        status: PatientStatus.ACTIVE,
+        updatedBy: undefined as Types.ObjectId | undefined,
+        save: vi.fn().mockResolvedValue(undefined),
+      }
+      mockPatientModel.findOne.mockReturnValueOnce({
+        session: vi.fn().mockResolvedValue(patientDoc),
+      })
+
+      const res = await service.archivePatient(clinicId, "P-9001", doctorId)
+
+      expect(res.success).toBe(true)
+      expect(patientDoc.status).toBe(PatientStatus.ARCHIVED)
+      expect(patientDoc.updatedBy).toEqual(doctorId)
+      expect(patientDoc.save).toHaveBeenCalledTimes(1)
+      expect(mockAuditLogModel.create).toHaveBeenCalledWith(
+        [
+          expect.objectContaining({
+            clinicId,
+            actorDoctorId: doctorId,
+            action: ClinicAuditAction.PATIENT_ARCHIVED,
+          }),
+        ],
+        expect.anything(),
+      )
+    })
+
+    it("returns success idempotently when patient is already archived", async () => {
+      const archivedDoc = {
+        _id: new Types.ObjectId(),
+        clinicId,
+        patientId: "P-9002",
+        status: PatientStatus.ARCHIVED,
+        save: vi.fn(),
+      }
+      mockPatientModel.findOne.mockReturnValueOnce({
+        session: vi.fn().mockResolvedValue(archivedDoc),
+      })
+
+      const res = await service.archivePatient(clinicId, "P-9002", doctorId)
+
+      expect(res).toEqual({
+        success: true,
+        message: "Patient P-9002 is already archived",
+      })
+      expect(archivedDoc.save).not.toHaveBeenCalled()
+      expect(mockAuditLogModel.create).not.toHaveBeenCalled()
+    })
+
+    it("throws NotFoundException when patient does not exist", async () => {
+      mockPatientModel.findOne.mockReturnValueOnce({
+        session: vi.fn().mockResolvedValue(null),
+      })
+
+      await expect(
+        service.archivePatient(clinicId, "MISSING-999", doctorId),
+      ).rejects.toThrow(NotFoundException)
+    })
+  })
 })

@@ -14,6 +14,7 @@ import {
 import { AppHeader } from "../layout"
 import type {
   IpdAdmissionInput,
+  IpdReferralType,
   Page,
   Patient,
   PatientCareType,
@@ -129,6 +130,8 @@ export function PatientForm({
   const [room, setRoom] = useState("")
   const [bed, setBed] = useState("")
   const [ipdClinicalNotes, setIpdClinicalNotes] = useState("")
+  const [ipdReferralType, setIpdReferralType] = useState<IpdReferralType>("SELF")
+  const [referredDoctorName, setReferredDoctorName] = useState("")
   const [name, setName] = useState(patient?.name || "")
   const [phone, setPhone] = useState(patient?.phone || "")
   const [dirty, setDirty] = useState(false)
@@ -426,12 +429,17 @@ export function PatientForm({
     const isIpdNewRegistration = !patient && careType === "IPD"
     const ipdDoctorInvalid =
       isIpdNewRegistration && !isValidDoctorName(attendingDoctorName)
+    const ipdReferralDoctorMissing =
+      isIpdNewRegistration &&
+      ipdReferralType === "REF" &&
+      !referredDoctorName.trim()
     const ipdValidationMissing =
       isIpdNewRegistration &&
       (!admissionDate.trim() ||
         !admissionReason.trim() ||
         !ipdDiagnosis.trim() ||
         ipdDoctorInvalid ||
+        ipdReferralDoctorMissing ||
         !department.trim() ||
         !ward.trim() ||
         !bed.trim())
@@ -488,6 +496,9 @@ export function PatientForm({
           room: room.trim(),
           bed: bed.trim(),
           clinicalNotes: ipdClinicalNotes.trim() || undefined,
+          referralType: ipdReferralType,
+          referredDoctorName:
+            ipdReferralType === "REF" ? referredDoctorName.trim() : undefined,
         }
         : undefined
 
@@ -1132,10 +1143,45 @@ export function PatientForm({
           {!editing && careType === "IPD" && (
             <FormSection icon={BedDouble} title="IPD Admission Details">
               <div className="form-grid ipd-admission-grid">
+                <div
+                  className="full flex items-center gap-6"
+                  role="radiogroup"
+                  aria-label="IPD Admission Type"
+                >
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="ipdReferralType"
+                      value="SELF"
+                      checked={ipdReferralType === "SELF"}
+                      onChange={() => {
+                        markDirty()
+                        setIpdReferralType("SELF")
+                      }}
+                      className="h-4 w-4 accent-teal-600 cursor-pointer"
+                    />
+                    <span>Self</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="ipdReferralType"
+                      value="REF"
+                      checked={ipdReferralType === "REF"}
+                      onChange={() => {
+                        markDirty()
+                        setIpdReferralType("REF")
+                      }}
+                      className="h-4 w-4 accent-teal-600 cursor-pointer"
+                    />
+                    <span>Ref</span>
+                  </label>
+                </div>
+
                 <Field
                   label="Incharge Dr."
                   required
-                  className="ipd-col-5"
+                  className="ipd-col-6"
                   error={
                     submitted && !isValidDoctorName(attendingDoctorName)
                       ? "Valid attending doctor name is required"
@@ -1168,10 +1214,36 @@ export function PatientForm({
                   />
                 </Field>
 
+                {ipdReferralType === "REF" ? (
+                  <Field
+                    label="Ref. Dr."
+                    required
+                    className="ipd-col-6"
+                    error={
+                      submitted && !referredDoctorName.trim()
+                        ? "Referred doctor name is required"
+                        : undefined
+                    }
+                  >
+                    <TextInput
+                      name="referredDoctorName"
+                      required
+                      value={referredDoctorName}
+                      onChange={(e) => {
+                        markDirty()
+                        setReferredDoctorName(e.target.value)
+                      }}
+                      placeholder="Enter referred doctor name"
+                    />
+                  </Field>
+                ) : (
+                  <div className="ipd-col-6 hidden sm:block" aria-hidden="true" />
+                )}
+
                 <Field
                   label="Department"
                   required
-                  className="ipd-col-3"
+                  className="ipd-col-6"
                   error={
                     submitted && !department.trim()
                       ? "Department is required"
@@ -1190,7 +1262,7 @@ export function PatientForm({
                 <Field
                   label="Admission Date & Time"
                   required
-                  className="ipd-col-4"
+                  className="ipd-col-6"
                   error={
                     submitted && !admissionDate.trim()
                       ? "Admission date & time is required"

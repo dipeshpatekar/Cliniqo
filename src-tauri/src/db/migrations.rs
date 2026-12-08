@@ -11,6 +11,7 @@ use super::schema::{
     MIGRATION_V13_SQL, MIGRATION_V14_SQL, MIGRATION_V15_TRIGGERS_SQL, MIGRATION_V16_SQL,
     MIGRATION_V17_INDEXES_AND_TRIGGERS_SQL, MIGRATION_V18_SQL, MIGRATION_V18_TRIGGERS_SQL,
     MIGRATION_V19_SQL, MIGRATION_V20_SQL, MIGRATION_V21_SQL, MIGRATION_V22_SQL,
+    MIGRATION_V23_SQL,
 };
 
 #[derive(Error, Debug)]
@@ -27,7 +28,7 @@ pub enum MigrationError {
     #[error("Migration transaction failed: {0}")]
     TransactionError(String),
 
-    #[error("Unsupported schema version: database is at version {0}, but this client only supports up to version 22. Please update the application.")]
+    #[error("Unsupported schema version: database is at version {0}, but this client only supports up to version 23. Please update the application.")]
     UnsupportedSchemaVersion(i32),
 }
 
@@ -79,7 +80,7 @@ impl MigrationRunner {
             )
             .unwrap_or(0);
 
-        if max_version > 22 {
+        if max_version > 23 {
             return Err(MigrationError::UnsupportedSchemaVersion(max_version));
         }
 
@@ -429,6 +430,20 @@ impl MigrationRunner {
             log::info!("Migration v22 applied successfully. Linked patient history is protected.");
         }
 
+        let v23_applied: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 23)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+
+        if !v23_applied {
+            log::info!("Applying local offline SQLite migration v23 (Patient archival tombstone columns)...");
+            Self::migrate_to_v23(conn)?;
+            log::info!("Migration v23 applied successfully. Patient soft-delete tombstones active.");
+        }
+
         Ok(())
     }
 
@@ -449,6 +464,43 @@ impl MigrationRunner {
         tx.execute(
             "INSERT INTO schema_migrations (version, name, checksum) VALUES (?1, ?2, ?3)",
             params![22, "restrict_patient_delete_with_history", "v22_patient_history_restrict"],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn migrate_to_v23(conn: &mut Connection) -> Result<(), MigrationError> {
+        let tx = conn.transaction()?;
+        let mut has_is_deleted = false;
+        let mut has_deleted_at = false;
+        {
+            let mut stmt = tx.prepare("PRAGMA table_info(local_patients)")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let col_name: String = row.get(1)?;
+                if col_name == "is_deleted" {
+                    has_is_deleted = true;
+                } else if col_name == "deleted_at" {
+                    has_deleted_at = true;
+                }
+            }
+        }
+        if !has_is_deleted {
+            tx.execute(
+                "ALTER TABLE local_patients ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1))",
+                [],
+            )?;
+        }
+        if !has_deleted_at {
+            tx.execute(
+                "ALTER TABLE local_patients ADD COLUMN deleted_at TEXT NULL",
+                [],
+            )?;
+        }
+        tx.execute_batch(MIGRATION_V23_SQL)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, checksum) VALUES (?1, ?2, ?3)",
+            params![23, "patient_soft_delete_tombstones", "v23_patient_soft_delete"],
         )?;
         tx.commit()?;
         Ok(())
@@ -1906,7 +1958,7 @@ mod tests {
         let max_ver: i32 = conn
             .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(max_ver, 22);
+        assert_eq!(max_ver, 23);
         let v14_recorded: bool = conn
             .query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 14)", [], |r| r.get(0))
             .unwrap();
@@ -2256,6 +2308,8 @@ mod tests {
                 bed: "1".to_string(),
                 clinical_notes: None,
                 additional_doctors: Vec::new(),
+                referral_type: None,
+                referred_doctor_name: None,
             },
         )
         .unwrap();

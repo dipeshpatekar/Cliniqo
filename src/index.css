@@ -3574,7 +3574,7 @@ tbody tr:active {
 .bill-items-head,
 .bill-item-row {
   display: grid;
-  grid-template-columns: minmax(220px, 1fr) 72px 120px 105px 34px;
+  grid-template-columns: minmax(220px, 1fr) 72px 128px minmax(118px, auto) 34px;
   gap: 9px;
   align-items: center;
 }
@@ -3594,8 +3594,12 @@ tbody tr:active {
 }
 
 .bill-item-row>strong {
-  font-size: 12px;
+  font-size: var(--font-size-input);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-input);
+  font-variant-numeric: tabular-nums;
   text-align: right;
+  white-space: nowrap;
 }
 
 .bill-item-row>.icon-btn {
@@ -3628,13 +3632,16 @@ tbody tr:active {
   outline: 0;
   background: transparent;
   color: var(--ink);
-  font-size: 12px;
+  font-size: var(--font-size-input);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--line-height-input);
+  font-variant-numeric: tabular-nums;
 }
 
 .bill-summary {
-  width: 300px;
+  width: min(100%, 380px);
   margin: 20px 0 0 auto;
-  padding-top: 14px;
+  padding-top: 16px;
   border-top: 1px solid var(--line);
   display: flex;
   flex-direction: column;
@@ -3643,34 +3650,51 @@ tbody tr:active {
 
 .bill-summary>div,
 .bill-summary>label {
-  min-height: 34px;
+  min-height: 36px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 18px;
-  color: var(--muted);
-  font-size: 11px;
+  color: var(--text-secondary);
+  font-size: var(--font-size-body-sm);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--line-height-body-sm);
 }
 
 .bill-summary .money-input {
-  width: 120px;
-  min-height: 34px;
+  width: 140px;
+  min-height: 38px;
+}
+
+.bill-summary .money-input input {
+  font-size: var(--font-size-input);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--line-height-input);
+  font-variant-numeric: tabular-nums;
 }
 
 .bill-summary strong {
   color: var(--ink);
+  font-size: var(--font-size-input);
+  font-weight: var(--font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
 }
 
 .bill-summary .bill-total {
-  padding-top: 10px;
+  padding-top: 12px;
+  margin-top: 2px;
   border-top: 1px solid var(--line);
   color: var(--ink);
-  font-weight: 600;
+  font-size: var(--font-size-body);
+  font-weight: var(--font-weight-semibold);
 }
 
 .bill-summary .bill-total strong {
   color: var(--primary-dark);
-  font-size: 19px;
+  font-size: 22px;
+  font-weight: var(--font-weight-bold);
 }
 
 .profile-page {
@@ -6162,6 +6186,22 @@ tbody tr:active {
   .doctor-details span
 ) {
   color: #AAB6B8 !important;
+}
+
+.dark .bill-summary > div,
+.dark .bill-summary > label {
+  color: var(--text-secondary);
+}
+
+.dark .bill-summary .bill-total {
+  background: transparent !important;
+  box-shadow: none !important;
+  border-top-color: var(--line) !important;
+  color: #F1F5F5 !important;
+}
+
+.dark .billing-page .bill-summary .bill-total strong {
+  color: #2DD4BF !important;
 }
 
 /* Callouts, Strips & Information Panels (#2B3235) */

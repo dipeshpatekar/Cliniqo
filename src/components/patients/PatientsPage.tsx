@@ -44,11 +44,12 @@ export interface PatientsPageProps {
   patients: Patient[]
   desktopSession?: DesktopSessionContext | null
   refreshTrigger?: number
+  deleteFeedback?: string | null
   onOpenPatient: (patient: Patient) => void
   onStartConsultation: (patient: Patient) => void
   onCreateBill: (patient: Patient) => void
   onEditPatient: (patient: Patient) => void
-  onDeletePatient?: (patientId: string) => void
+  onDeletePatient?: (patientId: string) => Promise<void> | void
 }
 
 function parsePatientCreationDate(patient: Patient): number {
@@ -250,6 +251,7 @@ export const PatientsPage = memo(function PatientsPage({
   patients,
   desktopSession,
   refreshTrigger = 0,
+  deleteFeedback = null,
   onOpenPatient,
   onStartConsultation,
   onCreateBill,
@@ -643,6 +645,14 @@ export const PatientsPage = memo(function PatientsPage({
         )}
 
         <section className="table-panel">
+          {deleteFeedback && (
+            <div className="success-banner" role="status" aria-live="polite">
+              <div>
+                <strong>Patient deleted</strong>
+                <p>{deleteFeedback}</p>
+              </div>
+            </div>
+          )}
           {pageError ? (
             <div className="empty-state" role="alert">
               <AlertCircle size={28} />

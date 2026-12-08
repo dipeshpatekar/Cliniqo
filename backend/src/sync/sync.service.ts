@@ -684,6 +684,15 @@ export class SyncService {
           error: "Patient record not found on server.",
         }
       }
+      if (patient.status === PatientStatus.ARCHIVED) {
+        return {
+          outboxId: mutation.outboxId,
+          status: "REJECTED",
+          entityType: mutation.entityType,
+          entityId: mutation.entityId,
+          error: "Patient record has been archived and cannot be updated.",
+        }
+      }
 
       // Concurrency check: does client version match server version?
       if (mutation.clientVersion < patient.version) {
@@ -823,6 +832,17 @@ export class SyncService {
           entityId: mutation.entityId,
           serverId: mutation.serverId || mutation.entityId,
           serverVersion: mutation.clientVersion || 1,
+        }
+      }
+
+      if (patient.status === PatientStatus.ARCHIVED) {
+        return {
+          outboxId: mutation.outboxId,
+          status: "APPLIED",
+          entityType: mutation.entityType,
+          entityId: mutation.entityId,
+          serverId: patient._id.toString(),
+          serverVersion: patient.version,
         }
       }
 
@@ -2090,11 +2110,28 @@ export class SyncService {
       if (p) return p
     }
 
-    return this.patientModel.findOne(
+    const byEntityId = await this.patientModel.findOne(
       { clinicId, patientId: mutation.entityId },
       null,
       { session },
     )
+    if (byEntityId) return byEntityId
+
+    const payloadPatientId =
+      typeof mutation.payload?.patientId === "string"
+        ? mutation.payload.patientId.trim()
+        : typeof mutation.payload?.patientCode === "string"
+          ? mutation.payload.patientCode.trim()
+          : ""
+    if (payloadPatientId) {
+      return this.patientModel.findOne(
+        { clinicId, patientId: payloadPatientId },
+        null,
+        { session },
+      )
+    }
+
+    return null
   }
 
   private async findConsultation(

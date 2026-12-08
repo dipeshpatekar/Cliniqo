@@ -113,6 +113,7 @@ export function PatientProfile({
   }
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
   const [consultations, setConsultations] = useState<LocalConsultationRecord[]>(
     initialConsultations || [],
   )
@@ -346,13 +347,19 @@ export function PatientProfile({
   const publicPatientId = getPublicPatientId(patient)
 
   const handleDelete = async () => {
-    if (!onDeletePatient) return
+    if (!onDeletePatient || isDeleting) return
     setIsDeleting(true)
+    setDeleteError(null)
     try {
       await onDeletePatient(patient.id)
       setShowDeleteConfirm(false)
     } catch (err) {
       console.error("Failed to delete patient:", err)
+      setDeleteError(
+        err instanceof Error
+          ? err.message
+          : "Unable to delete patient. Please try again.",
+      )
     } finally {
       setIsDeleting(false)
     }
@@ -488,6 +495,7 @@ export function PatientProfile({
                     className="w-full px-3 py-2 rounded-lg text-left flex items-center gap-2.5 text-rose-600 dark:text-rose-400 hover:bg-slate-50 dark:hover:bg-slate-700/60 transition-colors cursor-pointer group"
                     onClick={() => {
                       setShowMoreActions(false)
+                      setDeleteError(null)
                       setShowDeleteConfirm(true)
                     }}
                   >
@@ -775,13 +783,17 @@ export function PatientProfile({
       <ConfirmDialog
         isOpen={showDeleteConfirm}
         title={`Delete patient ${patient.name}?`}
-        description={`Are you sure you want to delete patient ${patient.name} (${publicPatientId})? This will permanently delete local records for this patient.`}
+        description={`Are you sure you want to delete patient ${patient.name} (${publicPatientId})? The patient will be removed from active clinic lists and searches while linked clinical audit history remains preserved.`}
         confirmText="Delete patient"
         cancelText="Cancel"
         isDangerous
         isLoading={isDeleting}
+        error={deleteError}
         onConfirm={handleDelete}
-        onCancel={() => setShowDeleteConfirm(false)}
+        onCancel={() => {
+          setDeleteError(null)
+          setShowDeleteConfirm(false)
+        }}
       />
 
       {showAdmitModal && (

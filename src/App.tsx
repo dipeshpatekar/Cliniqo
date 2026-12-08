@@ -537,6 +537,8 @@ export default function App({
     useState<PatientCareType>("OPD")
   const [patientSaveFeedback, setPatientSaveFeedback] =
     useState<"added" | "updated" | null>(null)
+  const [patientDeleteFeedback, setPatientDeleteFeedback] =
+    useState<string | null>(null)
 
   useEffect(() => {
     if (!patientSaveFeedback) return
@@ -545,6 +547,14 @@ export default function App({
     }, 3100)
     return () => window.clearTimeout(timer)
   }, [patientSaveFeedback])
+
+  useEffect(() => {
+    if (!patientDeleteFeedback) return
+    const timer = window.setTimeout(() => {
+      setPatientDeleteFeedback(null)
+    }, 3600)
+    return () => window.clearTimeout(timer)
+  }, [patientDeleteFeedback])
   const [settingsKey, setSettingsKey] = useState(0)
   const [settingsInitialTab, setSettingsInitialTab] = useState("Doctor profile")
   const [activeDraftConsultationId, setActiveDraftConsultationId] =
@@ -1020,6 +1030,7 @@ export default function App({
   const [targetConflictId, setTargetConflictId] = useState<string | null>(null)
   const [conflictsCount, setConflictsCount] = useState(0)
   const [patientsRefreshTrigger, setPatientsRefreshTrigger] = useState(0)
+  const isDeletingPatientRef = useRef(false)
 
   const refreshInitialPatientSlice = useCallback(
     async (clinicId: string, selectFirst = false) => {
@@ -2988,6 +2999,11 @@ export default function App({
             room: ipdAdmission.room,
             bed: ipdAdmission.bed,
             clinical_notes: ipdAdmission.clinicalNotes || null,
+            referral_type: ipdAdmission.referralType || "SELF",
+            referred_doctor_name:
+              ipdAdmission.referralType === "REF"
+                ? ipdAdmission.referredDoctorName?.trim() || null
+                : null,
           })
           effectivePatient = {
             ...mapLocalRecordToPatient(regIpdRes.patient),
@@ -3049,6 +3065,11 @@ export default function App({
                 room: ipdAdmission.room,
                 bed: ipdAdmission.bed,
                 clinical_notes: ipdAdmission.clinicalNotes || null,
+                referral_type: ipdAdmission.referralType || "SELF",
+                referred_doctor_name:
+                  ipdAdmission.referralType === "REF"
+                    ? ipdAdmission.referredDoctorName?.trim() || null
+                    : null,
               })
               effectivePatient = {
                 ...effectivePatient,
@@ -3117,6 +3138,11 @@ export default function App({
           room: ipdAdmission.room,
           bed: ipdAdmission.bed,
           clinical_notes: ipdAdmission.clinicalNotes || null,
+          referral_type: ipdAdmission.referralType || "SELF",
+          referred_doctor_name:
+            ipdAdmission.referralType === "REF"
+              ? ipdAdmission.referredDoctorName?.trim() || null
+              : null,
         })
         effectivePatient = {
           ...effectivePatient,
@@ -3198,25 +3224,80 @@ export default function App({
   }
 
   const deletePatient = async (patientId: string) => {
-    if (isTauriDesktop() && desktopSession?.clinic_id) {
-      try {
+    if (isDeletingPatientRef.current) return
+    isDeletingPatientRef.current = true
+    try {
+      const targetPatient = patientRecords.find(
+        (p) =>
+          p.id === patientId ||
+          p.patientCode === patientId ||
+          p.displayId === patientId,
+      )
+      const matchesTarget = (p: Patient) =>
+        p.id === patientId ||
+        p.patientCode === patientId ||
+        p.displayId === patientId ||
+        (targetPatient ? p.id === targetPatient.id : false)
+
+      if (isTauriDesktop()) {
+        if (!desktopSession?.clinic_id) {
+          throw new Error(
+            "No active clinic session found. Please log in again before deleting a patient.",
+          )
+        }
         await deleteLocalPatient(desktopSession.clinic_id, patientId)
-        setPatientsRefreshTrigger((v) => v + 1)
-      } catch (err) {
-        console.error(
-          "[Cliniqo Desktop] Failed to delete patient from SQLite:",
-          err,
+      }
+
+      const remaining = patientRecords.filter((p) => !matchesTarget(p))
+      setPatientRecords(remaining)
+
+      if (!isTauriDesktop()) {
+        saveBrowserPatientsStore(
+          desktopSession?.clinic_id || "default",
+          remaining,
         )
       }
-    }
-    setPatientRecords((records) => records.filter((p) => p.id !== patientId))
-    if (selectedPatient?.id === patientId) {
-      const remaining = patientRecords.filter((p) => p.id !== patientId)
-      if (remaining.length > 0) {
-        setSelectedPatient(remaining[0])
+
+      if (matchesTarget(selectedPatient)) {
+        setSelectedPatient(
+          remaining[0] || {
+            id: "PT-INIT",
+            name: "No patient selected",
+            initials: "--",
+            age: 0,
+            gender: "Other",
+            phone: "",
+            lastVisit: "No visits yet",
+            allergies: [],
+            conditions: [],
+          },
+        )
+        setActiveDraftConsultationId(null)
+        setViewingHistoricalPrescription(null)
+        setCommittedFinalizedPreview(null)
+        setActiveConsultationPrescriptionRecord(null)
       }
+      if (editingPatient && matchesTarget(editingPatient)) {
+        setEditingPatient(null)
+      }
+
+      if (isTauriDesktop() && desktopSession?.clinic_id) {
+        await refreshInitialPatientSlice(
+          desktopSession.clinic_id,
+          remaining.length === 0,
+        ).catch(() => {})
+      }
+
+      setPatientsRefreshTrigger((v) => v + 1)
+      setPatientDeleteFeedback(
+        targetPatient?.name
+          ? `${targetPatient.name} was removed from active patient lists.`
+          : "Patient was removed from active patient lists.",
+      )
+      go("patients")
+    } finally {
+      isDeletingPatientRef.current = false
     }
-    go("patients")
   }
 
   const handleLoginSuccess = async (session: DesktopSessionContext) => {
@@ -3699,6 +3780,7 @@ export default function App({
         patients={patientRecords}
         onOpenPatient={openPatient}
         desktopSession={desktopSession}
+        refreshTrigger={patientsRefreshTrigger}
         onStartDischarge={startDischargeFromQuickAction}
         onStartBill={startBill}
         onAdmitNewPatient={() => openNewPatientForm("IPD")}
@@ -3711,6 +3793,7 @@ export default function App({
         patients={patientRecords}
         desktopSession={desktopSession}
         refreshTrigger={patientsRefreshTrigger}
+        deleteFeedback={patientDeleteFeedback}
         onOpenPatient={openPatient}
         onStartConsultation={startConsultation}
         onCreateBill={startBill}

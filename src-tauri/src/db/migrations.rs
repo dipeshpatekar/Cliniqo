@@ -28,7 +28,7 @@ pub enum MigrationError {
     #[error("Migration transaction failed: {0}")]
     TransactionError(String),
 
-    #[error("Unsupported schema version: database is at version {0}, but this client only supports up to version 23. Please update the application.")]
+    #[error("Unsupported schema version: database is at version {0}, but this client only supports up to version 24. Please update the application.")]
     UnsupportedSchemaVersion(i32),
 }
 
@@ -80,7 +80,7 @@ impl MigrationRunner {
             )
             .unwrap_or(0);
 
-        if max_version > 23 {
+        if max_version > 24 {
             return Err(MigrationError::UnsupportedSchemaVersion(max_version));
         }
 
@@ -444,6 +444,20 @@ impl MigrationRunner {
             log::info!("Migration v23 applied successfully. Patient soft-delete tombstones active.");
         }
 
+        let v24_applied: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 24)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+
+        if !v24_applied {
+            log::info!("Applying local offline SQLite migration v24 (Reusable advice remains local-only)...");
+            Self::migrate_to_v24(conn)?;
+            log::info!("Migration v24 applied successfully. Reusable advice sync metadata was localized without changing saved content.");
+        }
+
         Ok(())
     }
 
@@ -501,6 +515,28 @@ impl MigrationRunner {
         tx.execute(
             "INSERT INTO schema_migrations (version, name, checksum) VALUES (?1, ?2, ?3)",
             params![23, "patient_soft_delete_tombstones", "v23_patient_soft_delete"],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn migrate_to_v24(conn: &mut Connection) -> Result<(), MigrationError> {
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE local_advice_instructions SET sync_status = 'LOCAL_ONLY' WHERE sync_status != 'LOCAL_ONLY'",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE local_sync_outbox SET sync_status = 'CANCELLED', last_error = 'Reusable advice is local-only' WHERE entity_type = 'ADVICE_INSTRUCTION' AND sync_status NOT IN ('CANCELLED', 'SYNCED')",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE local_sync_conflicts SET status = 'RESOLVED', resolution_strategy = 'USE_LOCAL', resolved_at = CURRENT_TIMESTAMP WHERE entity_type = 'ADVICE_INSTRUCTION' AND status = 'OPEN'",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, checksum) VALUES (?1, ?2, ?3)",
+            params![24, "reusable_advice_local_only", "v24_local_only_advice"],
         )?;
         tx.commit()?;
         Ok(())
@@ -1958,7 +1994,7 @@ mod tests {
         let max_ver: i32 = conn
             .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(max_ver, 23);
+        assert_eq!(max_ver, 24);
         let v14_recorded: bool = conn
             .query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 14)", [], |r| r.get(0))
             .unwrap();

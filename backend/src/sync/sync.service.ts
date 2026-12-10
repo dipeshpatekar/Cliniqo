@@ -142,19 +142,19 @@ export class SyncService {
       .find({
         clinicId,
         seq: { $gt: sinceSeq },
+        entityType: { $ne: SyncEntityType.ADVICE_INSTRUCTION },
       })
       .sort({ seq: 1 })
-      .limit(limit)
+      .limit(limit + 1)
       .lean()
 
     const counter = await this.counterModel.findOne({ clinicId })
     const currentSeq = counter?.lastSeq ?? 0
 
-    const highestRetrievedSeq =
-      changes.length > 0 ? changes[changes.length - 1].seq : sinceSeq
-    const hasMore = highestRetrievedSeq < currentSeq
+    const hasMore = changes.length > limit
+    const syncableChanges = changes.slice(0, limit)
 
-    const feedItems: SyncFeedItem[] = changes.map((c) => ({
+    const feedItems: SyncFeedItem[] = syncableChanges.map((c) => ({
       seq: c.seq,
       entityType: c.entityType,
       entityId: c.entityId,
@@ -180,6 +180,16 @@ export class SyncService {
     doctorId: Types.ObjectId,
     mutation: SyncMutationDto,
   ): Promise<SyncMutationResult> {
+    if (mutation.entityType === SyncEntityType.ADVICE_INSTRUCTION) {
+      return {
+        outboxId: mutation.outboxId,
+        status: "REJECTED",
+        entityType: mutation.entityType,
+        entityId: mutation.entityId,
+        error: "Reusable advice is stored locally and is not synchronized.",
+      }
+    }
+
     const payloadFingerprint = crypto
       .createHash("sha256")
       .update(JSON.stringify(mutation.payload))

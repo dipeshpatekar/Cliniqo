@@ -285,9 +285,12 @@ export function DischargePage({
     ownedInitialDischarge?.condition_at_discharge || "Improved",
   )
 
-  // 1. Diagnosis (Primary Diagnosis only)
+  // 1. Diagnosis
   const [finalDiagnosis, setFinalDiagnosis] = useState(
     ownedInitialDischarge?.final_diagnosis || admission.diagnosis || "",
+  )
+  const [provisionalDiagnosis, setProvisionalDiagnosis] = useState(
+    ownedInitialDischarge?.provisional_diagnosis || "",
   )
 
   // 2. Chief Complaints (single multiline text entry)
@@ -522,6 +525,7 @@ export function DischargePage({
     }
     setDischargeStatus(rec.condition_at_discharge || "Improved")
     setFinalDiagnosis(rec.final_diagnosis || "")
+    setProvisionalDiagnosis(rec.provisional_diagnosis || "")
 
     if (rec.chief_complaints_text) {
       setChiefComplaintsText(rec.chief_complaints_text)
@@ -663,6 +667,8 @@ export function DischargePage({
             if (parsed.dischargeStatus) setDischargeStatus(parsed.dischargeStatus)
             if (typeof parsed.finalDiagnosis === "string")
               setFinalDiagnosis(parsed.finalDiagnosis)
+            if (typeof parsed.provisionalDiagnosis === "string")
+              setProvisionalDiagnosis(parsed.provisionalDiagnosis)
             if (typeof parsed.chiefComplaintsText === "string")
               setChiefComplaintsText(parsed.chiefComplaintsText)
             else if (Array.isArray(parsed.chiefComplaints))
@@ -781,6 +787,7 @@ export function DischargePage({
           customNatureOther,
           dischargeStatus,
           finalDiagnosis,
+          provisionalDiagnosis,
           chiefComplaintsText,
           vitals,
           generalExamFindings,
@@ -825,6 +832,7 @@ export function DischargePage({
     customNatureOther,
     dischargeStatus,
     finalDiagnosis,
+    provisionalDiagnosis,
     chiefComplaintsText,
     vitals,
     generalExamFindings,
@@ -919,6 +927,7 @@ export function DischargePage({
       admission_id: admission.id,
       discharge_date: dischargeDate.trim(),
       final_diagnosis: finalDiagnosis.trim(),
+      provisional_diagnosis: provisionalDiagnosis.trim() || null,
       treatment_summary: treatmentGivenText.trim(),
       procedures: [],
       discharge_medicines: structuredDischargeMeds,
@@ -1278,31 +1287,11 @@ export function DischargePage({
             </div>
           </section>
 
-          {/* Row: 1. Diagnosis (left) and 2. Chief Complaints (right) */}
-          <div className="dsc-two-col-row">
-          {/* 1. Diagnosis */}
+          {/* Row: 1. Chief Complaints (left) and 2. Diagnosis (right) */}
+          <div className="dsc-two-col-row dsc-diagnosis-complaints-row">
+            {/* 1. Chief Complaints on Admission (Single multiline text box) */}
             <ClinicalSection
               stepNumber={1}
-              icon={Stethoscope}
-              title="Diagnosis"
-            >
-              <div className="form-grid full">
-                <Field label="Diagnosis" required className="full">
-                  <TextArea
-                    name="finalDiagnosis"
-                    required
-                    rows={3}
-                    value={finalDiagnosis}
-                    onChange={(e) => setFinalDiagnosis(e.target.value)}
-                    placeholder="Enter diagnosis"
-                  />
-                </Field>
-              </div>
-            </ClinicalSection>
-
-            {/* 2. Chief Complaints on Admission (Single multiline text box) */}
-            <ClinicalSection
-              stepNumber={2}
               icon={ClipboardList}
               title="Chief Complaints"
             >
@@ -1315,6 +1304,35 @@ export function DischargePage({
                   placeholder="Enter chief complaints on admission (press Enter for new lines)"
                 />
               </Field>
+            </ClinicalSection>
+
+            {/* 2. Diagnosis */}
+            <ClinicalSection
+              stepNumber={2}
+              icon={Stethoscope}
+              title="Diagnosis"
+            >
+              <div className="form-grid full">
+                <Field label="Provisional Diagnosis" className="full">
+                  <TextArea
+                    name="provisionalDiagnosis"
+                    rows={3}
+                    value={provisionalDiagnosis}
+                    onChange={(e) => setProvisionalDiagnosis(e.target.value)}
+                    placeholder="Enter provisional diagnosis"
+                  />
+                </Field>
+                <Field label="Diagnosis" required className="full">
+                  <TextArea
+                    name="finalDiagnosis"
+                    required
+                    rows={3}
+                    value={finalDiagnosis}
+                    onChange={(e) => setFinalDiagnosis(e.target.value)}
+                    placeholder="Enter diagnosis"
+                  />
+                </Field>
+              </div>
             </ClinicalSection>
           </div>
 
@@ -1672,6 +1690,8 @@ export function DischargePage({
                   addButtonLabel="Add Medicine"
                   addButtonPlacement="top-left"
                   addButtonVariant="primary"
+                  showBottomAddButton
+                  bottomAddButtonVariant="secondary"
                   emptyText="No discharge medicines added yet."
                 />
                 {dischargeMedicines.length === 0 &&

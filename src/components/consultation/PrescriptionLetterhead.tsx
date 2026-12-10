@@ -24,6 +24,7 @@ export interface PrescriptionLetterheadProps {
   coDoctorRegistrationOverride?: string | null
   coDoctorsOverride?: Array<{ name: string; qualification?: string }> | null
   formatDoctorPrefix?: boolean
+  uppercaseDoctorName?: boolean
   collapseHiddenElements?: boolean
 }
 
@@ -44,16 +45,22 @@ export function PrescriptionLetterhead({
   coDoctorRegistrationOverride,
   coDoctorsOverride,
   formatDoctorPrefix = false,
+  uppercaseDoctorName = false,
   collapseHiddenElements = false,
 }: PrescriptionLetterheadProps) {
-  const rawDoctorName =
+  const explicitDoctorName =
     doctorNameOverride?.trim() ||
-    doctorProfile?.full_name ||
-    desktopSession?.doctor_name ||
-    "Doctor"
-  const displayedDoctorName = formatDoctorPrefix
-    ? formatDoctorDisplayName(rawDoctorName)
-    : rawDoctorName
+    doctorProfile?.full_name?.trim() ||
+    desktopSession?.doctor_name?.trim() ||
+    ""
+  const rawDoctorName = explicitDoctorName || "Doctor"
+  const prefixedDoctorName =
+    formatDoctorPrefix && explicitDoctorName
+      ? formatDoctorDisplayName(rawDoctorName)
+      : rawDoctorName
+  const displayedDoctorName = uppercaseDoctorName
+    ? prefixedDoctorName.toUpperCase()
+    : prefixedDoctorName
   const displayedQualification =
     doctorQualificationOverride?.trim() ||
     doctorProfile?.qualification ||

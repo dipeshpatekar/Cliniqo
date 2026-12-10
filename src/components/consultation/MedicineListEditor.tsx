@@ -48,6 +48,8 @@ export interface MedicineListEditorProps {
   emptyText?: string
   addButtonPlacement?: "bottom-center" | "top-left"
   addButtonVariant?: "secondary" | "primary"
+  showBottomAddButton?: boolean
+  bottomAddButtonVariant?: "secondary" | "primary"
 }
 
 export function MedicineListEditor({
@@ -61,6 +63,8 @@ export function MedicineListEditor({
   emptyText = "No medicines added",
   addButtonPlacement = "bottom-center",
   addButtonVariant = "secondary",
+  showBottomAddButton = false,
+  bottomAddButtonVariant,
 }: MedicineListEditorProps) {
   const effectiveLibrary = clinicalLibrary || defaultClinicalLibrary
   const [localFormulary, setLocalFormulary] = useState<LocalFormularyItemRecord[]>([])
@@ -756,12 +760,12 @@ export function MedicineListEditor({
         </div>
       )}
 
-      {addButtonPlacement !== "top-left" && (
+      {(addButtonPlacement !== "top-left" || showBottomAddButton) && (
         <div className="add-medicine-divider-wrap flex justify-center items-center">
           <Button
             type="button"
             size="sm"
-            variant={addButtonVariant}
+            variant={bottomAddButtonVariant ?? addButtonVariant}
             icon={Plus}
             onClick={addMedicine}
             className="consultation-add-medicine-between"

@@ -11189,6 +11189,27 @@ body {
   align-items: start;
 }
 
+.dsc-diagnosis-complaints-row {
+  align-items: stretch;
+}
+
+.dsc-diagnosis-complaints-row > .dsc-section-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.dsc-diagnosis-complaints-row > .dsc-section-card .dsc-section-body {
+  flex: 1;
+}
+
+.dsc-diagnosis-complaints-row > .dsc-section-card:nth-child(1) .field {
+  height: 100%;
+}
+
+.dsc-diagnosis-complaints-row > .dsc-section-card:nth-child(1) textarea {
+  flex: 1;
+}
+
 @media (max-width: 860px) {
   .dsc-two-col-row {
     grid-template-columns: 1fr;
@@ -11469,6 +11490,10 @@ body {
   margin-bottom: 10px;
 }
 
+.dsc-meds-subsection .dsc-med-editor > .add-medicine-divider-wrap {
+  margin-top: 14px;
+}
+
 .dsc-med-empty-compact {
   display: flex;
   flex-direction: row;
@@ -11624,7 +11649,8 @@ body {
   background: #ffffff !important;
 }
 
-.dsc-path-table tr {
+.dsc-path-table tr,
+.dsc-path-table tbody.dsc-path-row-group {
   break-inside: avoid;
   page-break-inside: avoid;
 }
@@ -11664,6 +11690,12 @@ body {
   font-size: 12px !important;
   font-weight: 500;
   line-height: 1.4;
+}
+
+.dsc-path-table tr.dsc-path-val-row td.dsc-path-cell-empty {
+  border: none !important;
+  background: transparent !important;
+  padding: 0 !important;
 }
 
 .dsc-path-findings {
@@ -11754,14 +11786,22 @@ body {
 .dsc-clinical-flow {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px 0 8px;
+  gap: 8px;
+  padding: 10px 0 6px;
 }
 
 .dsc-section-block {
-  padding-bottom: 4px;
+  padding-bottom: 2px;
+}
+
+.dsc-section-block-atomic {
   break-inside: avoid;
   page-break-inside: avoid;
+}
+
+.dsc-med-table-wrap > p {
+  break-after: avoid;
+  page-break-after: avoid;
 }
 
 .dsc-section-heading {
@@ -11886,12 +11926,23 @@ body {
   .dsc-patient-box,
   .dsc-patient-box-top,
   .dsc-patient-box-stay,
-  .dsc-section-block,
+  .dsc-section-block-atomic,
+  .dsc-path-table tbody.dsc-path-row-group,
   .dsc-inv-entry,
   .dsc-emergency-box,
   .discharge-print-footer-push {
     break-inside: avoid !important;
     page-break-inside: avoid !important;
+  }
+
+  .dsc-section-block {
+    break-inside: auto !important;
+    page-break-inside: auto !important;
+  }
+
+  .dsc-med-table-wrap > p {
+    break-after: avoid !important;
+    page-break-after: avoid !important;
   }
 
   .dsc-patient-row {

@@ -23,6 +23,7 @@ import {
   admitPatientToIpd,
   dischargeIpdPatient,
   getBrowserActiveIpdCount,
+  getIpdDischargeCard,
   getPatientIpdAdmissions,
   loadBrowserPatientsStore,
   saveBrowserPatientsStore,
@@ -611,12 +612,12 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
     expect(pageHtml).toContain('type="time"')
     expect(pageHtml).toContain('aria-label="Discharge Date"')
     expect(pageHtml).toContain('aria-label="Discharge Time"')
-    expect(pageHtml).toContain("1. Diagnosis")
+    expect(pageHtml).toContain("1. Chief Complaints")
+    expect(pageHtml).toContain("2. Diagnosis")
     expect(pageHtml).toContain('class="input textarea" name="finalDiagnosis"')
     expect(pageHtml).toContain("Diagnosis")
     expect(pageHtml).not.toContain("Primary Diagnosis")
-    expect((pageHtml.match(/class="dsc-two-col-row"/g) || []).length).toBe(2)
-    expect(pageHtml).toContain("2. Chief Complaints")
+    expect((pageHtml.match(/class="dsc-two-col-row/g) || []).length).toBe(2)
     expect(pageHtml).toContain("3. General / Local Examination")
     expect(pageHtml).toContain("4. Systemic Examination")
     expect(pageHtml).toContain("5. Radiological Investigations")
@@ -844,7 +845,7 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
     expect(previewHtml).toContain("ASHABAI THOKAL")
     expect(previewHtml).toContain("A/P NAYFAD")
     expect(previewHtml).toContain(edited.uhid)
-    expect(previewHtml).toContain('<small class="dsc-sig-designation">Incharge Dr.</small>')
+    expect(previewHtml).toContain('<small class="dsc-sig-designation">INCHARGE DR.</small>')
     expect(previewHtml).toContain('<small class="dsc-sig-designation">RMO</small>')
     expect(previewHtml).toContain("91460 62047")
     expect(previewHtml).toContain("Medical Management")
@@ -983,11 +984,11 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
     ).replace(/<!-- -->/g, "")
 
     // Verify the signature section contains Consultant (left) and RMO (right) with designations
-    expect(previewHtml).toContain(sessionDoctorName)
+    expect(previewHtml).toContain(sessionDoctorName.toUpperCase())
     expect(previewHtml).toContain("dsc-sig-designation")
     expect(previewHtml).toContain('<small class="dsc-sig-designation">RMO</small>')
-    expect(previewHtml).toContain('<small class="dsc-sig-designation">Incharge Dr.</small>')
-    expect(previewHtml).toContain("Dr. Dilip Bambale")
+    expect(previewHtml).toContain('<small class="dsc-sig-designation">INCHARGE DR.</small>')
+    expect(previewHtml).toContain("DR. DILIP BAMBALE")
     expect(previewHtml).toContain("Page 1 of 1")
 
     // Verify DischargePage form automatically populates RMO with the authenticated doctor's name
@@ -1248,9 +1249,9 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
     expect(samplePreviewHtml).toContain("SAMPLE 0001")
     expect(samplePreviewHtml).toContain("SAM2026000001")
     expect(samplePreviewHtml).toContain("202600001")
-    expect(samplePreviewHtml).toContain("Sample Consultant")
-    expect(samplePreviewHtml).toContain('<small class="dsc-sig-designation">Incharge Dr.</small>')
-    expect(samplePreviewHtml).toContain("<strong>Doctor</strong>")
+    expect(samplePreviewHtml).toContain("SAMPLE CONSULTANT")
+    expect(samplePreviewHtml).toContain('<small class="dsc-sig-designation">INCHARGE DR.</small>')
+    expect(samplePreviewHtml).toContain("<strong>DOCTOR</strong>")
     expect(samplePreviewHtml).toContain('<small class="dsc-sig-designation">RMO</small>')
     expect(samplePreviewHtml).toContain("Page 1 of 1")
     expect(samplePreviewHtml).not.toContain("Page 2 of")
@@ -1947,11 +1948,14 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
       dischargeHtml.indexOf("</section>", dischargeHtml.indexOf('<section class="dsc-patient-info">')) +
         "</section>".length,
     )
-    expect(dischargePatientInfoHtml).toContain("<span>INCHARGE DR.</span><strong>DR. ARVIND JOSHI</strong>")
-    expect(dischargePatientInfoHtml).toContain("<span>INCHARGE DR. 2</span><strong>DR. NEHA KULKARNI</strong>")
-    expect(dischargePatientInfoHtml).toContain("<span>INCHARGE DR. 3</span><strong>DR. VIKRAM PATEL</strong>")
+    expect(dischargePatientInfoHtml).not.toContain("INCHARGE DR.")
+    expect(dischargePatientInfoHtml).not.toContain("DR. ARVIND JOSHI")
+    expect(dischargePatientInfoHtml).not.toContain("DR. NEHA KULKARNI")
+    expect(dischargePatientInfoHtml).not.toContain("DR. VIKRAM PATEL")
     expect(dischargePatientInfoHtml).toContain("<span>PHONE</span>")
-    expect(dischargeHtml).toContain("Dr. Arvind Joshi")
+    expect(dischargeHtml).toContain("DR. ARVIND JOSHI")
+    expect(dischargeHtml).toContain("DR. NEHA KULKARNI")
+    expect(dischargeHtml).toContain("DR. VIKRAM PATEL")
   })
 
   it("renders Discharge Card banner on page 1 only by default, and repeats on subsequent pages when enabled in settings", () => {
@@ -2278,14 +2282,20 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
     expect(actualHtml).toContain('class="prescription-paper discharge-print-paper"')
     expect(sampleHtml).toContain('class="discharge-print-sheets is-preview"')
     expect(sampleHtml).toContain('class="prescription-paper discharge-print-paper"')
-    expect(actualHtml).toContain("<span>INCHARGE DR.</span><strong>DR. CHANDRASHEKHAR VENKATARAMAN</strong>")
-    expect(actualHtml).toContain("<span>INCHARGE DR. 2</span><strong>DR. PADMAVATHI KRISHNAMURTHY</strong>")
-    expect(actualHtml).toContain("<span>INCHARGE DR. 3</span><strong>DR. SUBRAMANIAN BALASUBRAMANIAN</strong>")
+    const actualPatientInfoStart = actualHtml.indexOf('<section class="dsc-patient-info">')
+    const actualPatientInfoEnd = actualHtml.indexOf("</section>", actualPatientInfoStart)
+    const actualPatientInfo = actualHtml.slice(actualPatientInfoStart, actualPatientInfoEnd)
+    expect(actualPatientInfo).not.toContain("CHANDRASHEKHAR VENKATARAMAN")
+    expect(actualPatientInfo).not.toContain("PADMAVATHI KRISHNAMURTHY")
+    expect(actualPatientInfo).not.toContain("SUBRAMANIAN BALASUBRAMANIAN")
+    expect(actualHtml).toContain("DR. CHANDRASHEKHAR VENKATARAMAN")
+    expect(actualHtml).toContain("DR. PADMAVATHI KRISHNAMURTHY")
+    expect(actualHtml).toContain("DR. SUBRAMANIAN BALASUBRAMANIAN")
     expect(actualHtml).not.toContain("INCHARGE DR. 4")
-    expect(actualHtml).toContain('<small class="dsc-sig-designation">Incharge Dr.</small>')
+    expect(actualHtml).toContain('<small class="dsc-sig-designation">INCHARGE DR.</small>')
     expect(actualHtml).toContain('<small class="dsc-sig-designation">RMO</small>')
-    expect(sampleHtml).toContain("<span>INCHARGE DR.</span><strong>SAMPLE CONSULTANT</strong>")
-    expect(sampleHtml).toContain('<small class="dsc-sig-designation">Incharge Dr.</small>')
+    expect(sampleHtml).toContain("<strong>SAMPLE CONSULTANT</strong>")
+    expect(sampleHtml).toContain('<small class="dsc-sig-designation">INCHARGE DR.</small>')
     expect(actualHtml).toContain("Page 1 of ")
 
     const fs = await import("fs")
@@ -2415,9 +2425,15 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
         onEditDischarge={vi.fn()}
       />,
     ).replace(/<!-- -->/g, "")
-    expect(dscPreviewHtml).toContain("<span>INCHARGE DR.</span><strong>DR. GARGI MORE</strong>")
-    expect(dscPreviewHtml).toContain("<span>INCHARGE DR. 2</span><strong>DR. AACHAL RAKEDE</strong>")
-    expect(dscPreviewHtml).toContain("<span>INCHARGE DR. 3</span><strong>DR. KRANTI METKAR</strong>")
+    const dscPatientInfoStart = dscPreviewHtml.indexOf('<section class="dsc-patient-info">')
+    const dscPatientInfoEnd = dscPreviewHtml.indexOf("</section>", dscPatientInfoStart)
+    const dscPatientInfo = dscPreviewHtml.slice(dscPatientInfoStart, dscPatientInfoEnd)
+    expect(dscPatientInfo).not.toContain("DR. GARGI MORE")
+    expect(dscPatientInfo).not.toContain("DR. AACHAL RAKEDE")
+    expect(dscPatientInfo).not.toContain("DR. KRANTI METKAR")
+    expect(dscPreviewHtml).toContain("DR. GARGI MORE")
+    expect(dscPreviewHtml).toContain("DR. AACHAL RAKEDE")
+    expect(dscPreviewHtml).toContain("DR. KRANTI METKAR")
 
     // Legacy IPD-only fallback still resolves admission doctor when patient has no OPD doctor or consultation
     const legacyPatient: Patient = {
@@ -2752,13 +2768,13 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
         />,
       ).replace(/<!-- -->/g, "")
 
-      const inchargePos = refDischargeHtml.indexOf("<span>INCHARGE DR.</span>")
-      const referredPos = refDischargeHtml.indexOf("<span>REFERRED DR.</span>")
+      const inchargePos = refDischargeHtml.indexOf("INCHARGE DR.</small>")
+      const referredPos = refDischargeHtml.indexOf("REFERRED DR.</small>")
       expect(inchargePos).toBeGreaterThan(-1)
       expect(referredPos).toBeGreaterThan(inchargePos)
       expect(refDischargeHtml).toContain("DR. PRAKASH NAIR")
       // Footer Incharge Dr. signature stays intact cleanly
-      expect(refDischargeHtml).toContain('<small class="dsc-sig-designation">Incharge Dr.</small>')
+      expect(refDischargeHtml).toContain('<small class="dsc-sig-designation">INCHARGE DR.</small>')
 
       // Self admission discharge card omits REFERRED DR.
       const selfDischargeHtml = renderToString(
@@ -2773,6 +2789,126 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
       ).replace(/<!-- -->/g, "")
       expect(selfDischargeHtml).not.toContain("REFERRED DR.")
       expect(selfDischargeHtml).not.toContain("PRAKASH NAIR")
+    })
+
+    it("supports Provisional Diagnosis form field, separate save/update/reload, and conditional display in Discharge Card", async () => {
+      const clinicId = `clinic-prov-${Date.now()}`
+      const patient: Patient = {
+        id: "pat-prov-1",
+        displayId: "P-PROV-1",
+        name: "Kavita Deshpande",
+        initials: "KD",
+        age: 39,
+        gender: "Female",
+        phone: "9876543210",
+        lastVisit: "Today",
+        allergies: [],
+        conditions: [],
+        uhid: "HMS2026000199",
+      }
+      const adm = await admitPatientToIpd({
+        clinic_id: clinicId,
+        patient_id: patient.id,
+        admission_date: "2026-12-08T10:00",
+        admission_reason: "Abdominal pain",
+        diagnosis: "Acute Cholecystitis",
+        attending_doctor_name: "Dr. Nilima Kanade",
+        department: "Surgery",
+        ward: "Ward A",
+        room: "102",
+        bed: "B-1",
+      })
+
+      // Provisional Diagnosis appears before Diagnosis in the Diagnosis card
+      const formHtml = renderToString(
+        <DischargePage
+          go={vi.fn()}
+          patient={patient}
+          admission={adm}
+          clinicId={clinicId}
+          onFinalized={vi.fn()}
+        />,
+      )
+      const diagFieldIdx = formHtml.indexOf('name="finalDiagnosis"')
+      const provFieldIdx = formHtml.indexOf('name="provisionalDiagnosis"')
+      expect(diagFieldIdx).toBeGreaterThan(-1)
+      expect(provFieldIdx).toBeGreaterThan(-1)
+      expect(provFieldIdx).toBeLessThan(diagFieldIdx)
+
+      // Save both fields independently without merging or overwriting Diagnosis
+      const saved = await dischargeIpdPatient({
+        clinic_id: clinicId,
+        admission_id: adm.id,
+        discharge_date: "2026-12-10T12:00",
+        final_diagnosis: "Calculous Cholecystitis (Confirmed)",
+        provisional_diagnosis: "Suspected Biliary Colic",
+        treatment_summary: "Laparoscopic cholecystectomy",
+        procedures: [],
+        discharge_medicines: [],
+        discharge_instructions: "Soft low-fat diet",
+        follow_up_recommendations: "Review after 7 days",
+        attending_doctor_name: "Dr. Nilima Kanade",
+      })
+      expect(saved.final_diagnosis).toBe("Calculous Cholecystitis (Confirmed)")
+      expect(saved.provisional_diagnosis).toBe("Suspected Biliary Colic")
+
+      // Reload when editing preserves Provisional Diagnosis value cleanly
+      const reloaded = await getIpdDischargeCard(clinicId, adm.id)
+      expect(reloaded?.provisional_diagnosis).toBe("Suspected Biliary Colic")
+      const editHtml = renderToString(
+        <DischargePage
+          go={vi.fn()}
+          patient={patient}
+          admission={{ ...adm, status: "DISCHARGED", discharge_card_id: saved.id }}
+          initialDischarge={reloaded}
+          clinicId={clinicId}
+          onFinalized={vi.fn()}
+        />,
+      )
+      expect(editHtml).toContain("Suspected Biliary Colic")
+      expect(editHtml).toContain("Calculous Cholecystitis (Confirmed)")
+
+      // Updating Provisional Diagnosis updates it cleanly without overwriting Final Diagnosis
+      const updated = await updateIpdDischargeCard({
+        clinic_id: clinicId,
+        admission_id: adm.id,
+        discharge_date: "2026-12-10T12:00",
+        final_diagnosis: "Calculous Cholecystitis (Confirmed)",
+        provisional_diagnosis: "Acute Biliary Pancreatitis Ruled Out",
+        treatment_summary: "Laparoscopic cholecystectomy",
+        procedures: [],
+        discharge_medicines: [],
+        discharge_instructions: "Soft low-fat diet",
+        follow_up_recommendations: "Review after 7 days",
+      })
+      expect(updated.final_diagnosis).toBe("Calculous Cholecystitis (Confirmed)")
+      expect(updated.provisional_diagnosis).toBe("Acute Biliary Pancreatitis Ruled Out")
+
+      // Clearing Provisional Diagnosis omits it from DischargePreview
+      const cleared = await updateIpdDischargeCard({
+        clinic_id: clinicId,
+        admission_id: adm.id,
+        discharge_date: "2026-12-10T12:00",
+        final_diagnosis: "Calculous Cholecystitis (Confirmed)",
+        provisional_diagnosis: null,
+        treatment_summary: "Laparoscopic cholecystectomy",
+        procedures: [],
+        discharge_medicines: [],
+        discharge_instructions: "Soft low-fat diet",
+        follow_up_recommendations: "Review after 7 days",
+      })
+      const clearedPreview = renderToString(
+        <DischargePreview
+          go={vi.fn()}
+          patient={patient}
+          admission={adm}
+          dischargeRecord={cleared}
+          clinicId={clinicId}
+          onEditDischarge={vi.fn()}
+        />,
+      )
+      expect(clearedPreview).toContain("Calculous Cholecystitis (Confirmed)")
+      expect(clearedPreview).not.toContain("Provisional Diagnosis")
     })
   })
 })

@@ -1217,6 +1217,8 @@ pub struct IpdDischargeData {
     pub admission_date: String,
     pub discharge_date: String,
     pub final_diagnosis: String,
+    #[serde(default)]
+    pub provisional_diagnosis: Option<String>,
     pub treatment_summary: String,
     #[serde(default)]
     pub procedures: Vec<String>,
@@ -1333,6 +1335,8 @@ pub struct IpdDischargeRecord {
     pub admission_date: String,
     pub discharge_date: String,
     pub final_diagnosis: String,
+    #[serde(default)]
+    pub provisional_diagnosis: Option<String>,
     pub treatment_summary: String,
     pub procedures: Vec<String>,
     pub discharge_medicines: Vec<IpdDischargeMedicine>,
@@ -1523,6 +1527,8 @@ pub struct CreateIpdDischargeArgs {
     pub admission_id: String,
     pub discharge_date: String,
     pub final_diagnosis: String,
+    #[serde(default)]
+    pub provisional_diagnosis: Option<String>,
     pub treatment_summary: String,
     #[serde(default)]
     pub procedures: Vec<String>,

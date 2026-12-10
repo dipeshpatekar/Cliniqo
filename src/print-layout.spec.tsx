@@ -791,21 +791,21 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
       "DISCHARGE TYPE",
       "PATIENT NAME · AGE · GENDER",
       "UHID",
-      "INCHARGE DR.",
       "PHONE",
       "ADMISSION DATE",
       "ADDRESS",
       "DISCHARGE DATE",
     ])
     expect(patientInfoHtml).toContain("HMS2026000001")
-    expect(patientInfoHtml).toContain("DR. ASHA CONSULTANT")
+    expect(patientInfoHtml).not.toContain("DR. ASHA CONSULTANT")
+    expect(patientInfoHtml).not.toContain("INCHARGE DR.")
     expect(patientInfoHtml).not.toContain("RMO")
     expect(patientInfoHtml).not.toContain("DR. DIPESH PATEKAR")
     expect(patientInfoHtml).not.toContain("INCHARGE DR. 2")
     expect(patientInfoHtml).toContain("30/11/2026, 04:30 PM")
-    expect(patientInfoHtml.match(/class="dsc-meta-row"/g)).toHaveLength(10)
+    expect(patientInfoHtml.match(/class="dsc-meta-row"/g)).toHaveLength(9)
     expect(patientInfoHtml).not.toContain("dsc-meta-empty-cell")
-    expect(html).toContain("Dr. Dipesh Patekar")
+    expect(html).toContain("DR. DIPESH PATEKAR")
     expect(html).toContain('<small class="dsc-sig-designation">RMO</small>')
 
     const renderPatientInfo = (
@@ -863,9 +863,9 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
       { consultant_name: "Dr. Assigned Consultant", rmo_name: "N/A" },
       "—",
     )
-    expect(consultantWithoutRmo.patientInfo).toContain("INCHARGE DR.")
-    expect(consultantWithoutRmo.patientInfo).toContain("DR. ASSIGNED CONSULTANT")
-    expect(consultantWithoutRmo.html).toContain("Dr. Assigned Consultant")
+    expect(consultantWithoutRmo.patientInfo).not.toContain("INCHARGE DR.")
+    expect(consultantWithoutRmo.patientInfo).not.toContain("DR. ASSIGNED CONSULTANT")
+    expect(consultantWithoutRmo.html).toContain("DR. ASSIGNED CONSULTANT")
     expect(consultantWithoutRmo.patientInfo).not.toContain("RMO")
 
     const consultantWithRmo = renderPatientInfo(
@@ -873,11 +873,11 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
       {},
       { consultant_name: "Dr. Assigned Consultant", rmo_name: "Dr. Owner" },
     )
-    expect(consultantWithRmo.patientInfo).toContain("INCHARGE DR.")
-    expect(consultantWithRmo.patientInfo).toContain("DR. ASSIGNED CONSULTANT")
+    expect(consultantWithRmo.patientInfo).not.toContain("INCHARGE DR.")
+    expect(consultantWithRmo.patientInfo).not.toContain("DR. ASSIGNED CONSULTANT")
     expect(consultantWithRmo.patientInfo).not.toContain("DR. OWNER")
     expect(consultantWithRmo.patientInfo).not.toContain("RMO")
-    expect(consultantWithRmo.html).toContain("Dr. Owner")
+    expect(consultantWithRmo.html).toContain("DR. OWNER")
 
     const missingOptionalFields = renderPatientInfo(
       {
@@ -934,13 +934,14 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
     const sameDoctorInfoStart = sameDoctorHtml.indexOf('<section class="dsc-patient-info">')
     const sameDoctorInfoEnd = sameDoctorHtml.indexOf("</section>", sameDoctorInfoStart) + "</section>".length
     const sameDoctorInfoHtml = sameDoctorHtml.slice(sameDoctorInfoStart, sameDoctorInfoEnd)
-    expect(sameDoctorInfoHtml).toContain("INCHARGE DR.")
-    expect(sameDoctorInfoHtml).toContain("DR. ASHA CONSULTANT")
+    expect(sameDoctorInfoHtml).not.toContain("INCHARGE DR.")
+    expect(sameDoctorInfoHtml).not.toContain("DR. ASHA CONSULTANT")
+    expect(sameDoctorHtml).toContain("DR. ASHA CONSULTANT")
     expect(sameDoctorInfoHtml).not.toContain("RMO")
 
     const res = generatePdf(html, "scenario_9_discharge_multipage")
     if (!res) return
-    expect(res.pages).toBe(3)
+    expect(res.pages).toBe(2)
   })
 
   it("Scenario 10: Optional patient fields stay hidden and the prescription uses the clinic owner", () => {
@@ -1604,6 +1605,239 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
       } else {
         ;(globalThis as { window?: unknown }).window = prevWindow
       }
+    }
+  })
+
+  it("Scenario 19: Discharge Card displays all doctor names in UPPERCASE, Provisional Diagnosis only when populated, and hides empty sections cleanly", () => {
+    const admission = {
+      id: "IPD-19",
+      clinic_id: "clinic-test-1",
+      patient_id: dummyPatient.id,
+      admission_number: "202600019",
+      admission_date: "2026-12-08T09:00",
+      uhid: "HMS2026000019",
+      status: "DISCHARGED",
+      diagnosis: "Acute Enteric Fever",
+      admission_reason: "n/a",
+      attending_doctor_name: "Dr. Nilima Kanade",
+      additional_doctors: [{ name: "Dr. Kalyani Patekar" }],
+      referral_type: "REF",
+      referred_doctor_name: "Dr. Prakash Nair",
+    }
+
+    const withProvHtml = renderToString(
+      <DischargePreview
+        go={() => {}}
+        patient={dummyPatient}
+        admission={admission as any}
+        dischargeRecord={{
+          id: "DSC-19",
+          clinic_id: "clinic-test-1",
+          patient_id: dummyPatient.id,
+          admission_id: admission.id,
+          admission_date: admission.admission_date,
+          discharge_date: "2026-12-10T11:30",
+          admission_number: admission.admission_number,
+          consultant_name: "Dr. Nilima Kanade",
+          additional_doctors: [{ name: "Dr. Kalyani Patekar" }],
+          referral_type: "REF",
+          referred_doctor_name: "Dr. Prakash Nair",
+          rmo_name: "Dr. Dipesh Patekar",
+          nature_of_discharge: "Discharged",
+          condition_at_discharge: "",
+          final_diagnosis: "Acute Enteric Fever",
+          provisional_diagnosis: "Suspected Typhoid / Viral Pyrexia",
+          treatment_summary: "",
+          procedures: [],
+          discharge_medicines: [],
+          discharge_instructions: "",
+          follow_up_recommendations: "",
+          radiological_investigations: [],
+          pathological_investigations: [],
+          created_at: "2026-12-10T11:30:00.000Z",
+          updated_at: "2026-12-10T11:30:00.000Z",
+        } as any}
+        clinicId="clinic-test-1"
+        desktopSession={dummySession}
+        bannerImage={null}
+        signatureImage={null}
+        isSamplePreview={false}
+        onEditDischarge={() => {}}
+      />,
+    ).replace(/<!-- -->/g, "")
+
+    // Consultant roles stay out of the patient information header and remain in the footer.
+    expect(withProvHtml).toContain("DR. NILIMA KANADE")
+    expect(withProvHtml).toContain("DR. KALYANI PATEKAR")
+    expect(withProvHtml).toContain("DR. PRAKASH NAIR")
+    expect(withProvHtml).toContain("DR. DIPESH PATEKAR")
+    const patientInfoStart = withProvHtml.indexOf('<section class="dsc-patient-info">')
+    const patientInfoEnd = withProvHtml.indexOf("</section>", patientInfoStart)
+    const patientInfoHtml = withProvHtml.slice(patientInfoStart, patientInfoEnd)
+    expect(patientInfoHtml).not.toContain("DR. NILIMA KANADE")
+    expect(patientInfoHtml).not.toContain("DR. KALYANI PATEKAR")
+    expect(patientInfoHtml).not.toContain("DR. PRAKASH NAIR")
+    expect(withProvHtml).toContain("<strong>DR. DIPESH PATEKAR</strong>")
+    expect(withProvHtml).toContain('<strong>DR. DIPESH PATEKAR</strong><span>Registered Medical Practitioner</span>')
+    expect(withProvHtml).not.toContain("Dr. Nilima Kanade")
+    expect(withProvHtml).not.toContain("Dr. Kalyani Patekar")
+    expect(withProvHtml).not.toContain("Dr. Prakash Nair")
+    expect(withProvHtml).not.toContain("Dr. Dipesh Patekar")
+
+    // Provisional Diagnosis rendered below Diagnosis
+    const diagPos = withProvHtml.indexOf("Diagnosis :")
+    const provPos = withProvHtml.indexOf("Provisional Diagnosis :")
+    expect(diagPos).toBeGreaterThan(-1)
+    expect(provPos).toBeGreaterThan(diagPos)
+    expect(withProvHtml).toContain("Suspected Typhoid / Viral Pyrexia")
+
+    // Empty optional sections & placeholder complaints ("n/a") are hidden cleanly
+    expect(withProvHtml).not.toContain("Chief Complaints on Admission :")
+    expect(withProvHtml).not.toContain("General/Local Examination :")
+    expect(withProvHtml).not.toContain("Systemic Examination :")
+    expect(withProvHtml).not.toContain("Radiological Investigations :")
+    expect(withProvHtml).not.toContain("Pathological Investigations :")
+    expect(withProvHtml).not.toContain("Plan of Treatment :")
+    expect(withProvHtml).not.toContain("Course of Hospital :")
+    expect(withProvHtml).not.toContain("Treatment Given :")
+    expect(withProvHtml).not.toContain("Discharge Advice")
+
+    const withProvPdf = generatePdf(withProvHtml, "scenario_19_with_provisional_and_empty_omitted")
+    if (withProvPdf) expect(withProvPdf.pages).toBe(1)
+
+    // Empty Provisional Diagnosis stays hidden
+    const withoutProvHtml = renderToString(
+      <DischargePreview
+        go={() => {}}
+        patient={dummyPatient}
+        admission={admission as any}
+        dischargeRecord={{
+          id: "DSC-19B",
+          clinic_id: "clinic-test-1",
+          patient_id: dummyPatient.id,
+          admission_id: admission.id,
+          admission_date: admission.admission_date,
+          discharge_date: "2026-12-10T11:30",
+          admission_number: admission.admission_number,
+          consultant_name: "Dr. Nilima Kanade",
+          rmo_name: "Dr. Dipesh Patekar",
+          nature_of_discharge: "Discharged",
+          final_diagnosis: "Acute Enteric Fever",
+          provisional_diagnosis: "",
+          treatment_summary: "",
+          procedures: [],
+          discharge_medicines: [],
+          discharge_instructions: "",
+          follow_up_recommendations: "",
+          created_at: "2026-12-10T11:30:00.000Z",
+          updated_at: "2026-12-10T11:30:00.000Z",
+        } as any}
+        clinicId="clinic-test-1"
+        desktopSession={dummySession}
+        bannerImage={null}
+        signatureImage={null}
+        isSamplePreview={false}
+        onEditDischarge={() => {}}
+      />,
+    ).replace(/<!-- -->/g, "")
+    expect(withoutProvHtml).toContain("Acute Enteric Fever")
+    expect(withoutProvHtml).not.toContain("Provisional Diagnosis")
+  })
+
+  it("Scenario 20: Pathological Investigations and Medicine on Discharge split row-by-row across PDF pages with repeated headers and zero orphan tables", () => {
+    const admission = {
+      id: "IPD-20",
+      clinic_id: "clinic-test-1",
+      patient_id: dummyPatient.id,
+      admission_number: "202600020",
+      admission_date: "2026-12-01T09:00",
+      uhid: "HMS2026000020",
+      status: "DISCHARGED",
+      diagnosis: "Multi-organ febrile illness under evaluation",
+      admission_reason: "High grade fever and body ache",
+      attending_doctor_name: "Dr. Asha Consultant",
+    }
+
+    // Fill top of page 1 partially, then 15 Pathological Investigations (3 rows of 5) + 14 Discharge Medicines
+    const html = renderToString(
+      <DischargePreview
+        go={() => {}}
+        patient={dummyPatient}
+        admission={admission as any}
+        dischargeRecord={{
+          id: "DSC-20",
+          clinic_id: "clinic-test-1",
+          patient_id: dummyPatient.id,
+          admission_id: admission.id,
+          admission_date: admission.admission_date,
+          discharge_date: "2026-12-09T16:00",
+          admission_number: admission.admission_number,
+          consultant_name: "Dr. Asha Consultant",
+          rmo_name: "Dr. Dipesh Patekar",
+          nature_of_discharge: "Discharged",
+          condition_at_discharge: "Improved",
+          final_diagnosis: "Multi-organ febrile illness resolved",
+          provisional_diagnosis: "Suspected Dengue / Enteric Co-infection",
+          chief_complaints_text: "High grade fever x 6 days\nGeneralized weakness\nMild epigastric discomfort",
+          vitals: { systolic: "124", diastolic: "80", heart_rate: "82", spo2: "98", temperature: "98.6" },
+          general_examination_findings: "Conscious, oriented, hydration maintained.",
+          pathological_investigations: Array.from({ length: 15 }, (_, idx) => ({
+            date: `2026-12-${String(1 + Math.floor(idx / 5)).padStart(2, "0")}`,
+            name: `Panel Test ${idx + 1}`,
+            findings: `HB ${(11.2 + idx * 0.1).toFixed(1)}, WBC ${6200 + idx * 120}, PLT ${180000 + idx * 1000}`,
+          })),
+          discharge_medicines: Array.from({ length: 14 }, (_, idx) => ({
+            id: idx + 1,
+            name: `Medication ${idx + 1}`,
+            formulation: "Tablet",
+            strength: "500 mg",
+            dose: "1 tablet",
+            route: "Oral",
+            frequency: "1-0-1",
+            duration: "7 days",
+            food: "After food",
+            directions: "With lukewarm water",
+          })),
+          treatment_summary: "IV fluids, antipyretics, empirical antibiotics and supportive monitoring.",
+          diet_instructions: "Soft balanced diet with adequate hydration.",
+          follow_up_date: "2026-12-16",
+          follow_up_recommendations: "OPD review with repeat CBC.",
+          discharge_instructions: "Report fever or bleeding manifestations immediately.",
+          created_at: "2026-12-09T16:00:00.000Z",
+          updated_at: "2026-12-09T16:00:00.000Z",
+        } as any}
+        clinicId="clinic-test-1"
+        desktopSession={dummySession}
+        bannerImage={null}
+        signatureImage={null}
+        isSamplePreview={false}
+        onEditDischarge={() => {}}
+      />,
+    ).replace(/<!-- -->/g, "")
+
+    // Pathological Investigations starts on Page 1 (preceding row uses remaining page 1 space!)
+    // and continues cleanly on Page 2 with repeated heading
+    const page1Start = html.indexOf('id="printable-discharge-page-1"')
+    const page2Start = html.indexOf('id="printable-discharge-page-2"')
+    expect(page1Start).toBeGreaterThan(-1)
+    expect(page2Start).toBeGreaterThan(page1Start)
+    const page1Html = html.slice(page1Start, page2Start)
+    expect(page1Html).toContain("Pathological Investigations :")
+    expect(page1Html).toContain("Panel Test 1")
+    expect(html).toContain("Pathological Investigations (Contd.) :")
+    expect(html).toContain("Panel Test 15")
+
+    // Medicine on Discharge spans cleanly across pages with repeated <thead> columns
+    expect(html).toContain("MEDICINE ON DISCHARGE :")
+    expect(html).toContain("MEDICINE ON DISCHARGE (CONTD.) :")
+    const medTableHeaderCount = (html.match(/<th>DOSE &amp; FREQUENCY<\/th>/g) || []).length
+    expect(medTableHeaderCount).toBeGreaterThanOrEqual(2)
+    expect(html).toContain("Medication 14")
+
+    const logicalPages = (html.match(/id="printable-discharge-page-\d+"/g) || []).length
+    const pdfRes = generatePdf(html, "scenario_20_discharge_tables_pagination")
+    if (pdfRes) {
+      expect(pdfRes.pages).toBe(logicalPages)
     }
   })
 })

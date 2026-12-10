@@ -204,9 +204,10 @@ jobs:
             src-tauri/target/**/bundle/nsis/Cliniqo_*_x64-setup.exe.sig
             src-tauri/target/**/bundle/nsis/latest.json
           fail_on_unmatched_files: true
+          body_path: docs/releases/v1.1.4.md
           draft: false
           prerelease: false
-          generate_release_notes: true
+          generate_release_notes: false
 
 # ---------------------------------------------------------------------------
 # MANUAL VS CI TEST DISTINCTION:

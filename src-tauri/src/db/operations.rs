@@ -3299,43 +3299,8 @@ impl DbOperations {
         Ok(records)
     }
 
-    fn enqueue_advice_instruction_mutation(
-        tx: &rusqlite::Transaction<'_>,
-        dek: &DatabaseEncryptionKey,
-        clinic_id: &str,
-        id: &str,
-        action: &str,
-        text: &str,
-        is_deleted: bool,
-    ) -> Result<(), DatabaseOpError> {
-        let payload = json!({ "text": text, "isDeleted": is_deleted });
-        let payload_bytes = serde_json::to_vec(&payload)?;
-        let (encrypted_payload, nonce) = encrypt_payload(&dek.key, &payload_bytes)?;
-        let existing_pending_id: Option<String> = tx
-            .query_row(
-                "SELECT id FROM local_sync_outbox WHERE clinic_id = ?1 AND entity_type = 'ADVICE_INSTRUCTION' AND entity_id = ?2 AND sync_status = 'PENDING' ORDER BY created_at DESC LIMIT 1",
-                params![clinic_id, id],
-                |row| row.get(0),
-            )
-            .optional()?;
-
-        if let Some(outbox_id) = existing_pending_id {
-            tx.execute(
-                "UPDATE local_sync_outbox SET action = ?1, idempotency_key = ?2, encrypted_payload = ?3, nonce = ?4, retry_count = 0, last_error = NULL, created_at = CURRENT_TIMESTAMP WHERE id = ?5",
-                params![action, Uuid::new_v4().to_string(), encrypted_payload, nonce, outbox_id],
-            )?;
-        } else {
-            tx.execute(
-                "INSERT INTO local_sync_outbox (id, clinic_id, entity_type, entity_id, action, idempotency_key, encrypted_payload, nonce, sync_status) VALUES (?1, ?2, 'ADVICE_INSTRUCTION', ?3, ?4, ?5, ?6, ?7, 'PENDING')",
-                params![Uuid::new_v4().to_string(), clinic_id, id, action, Uuid::new_v4().to_string(), encrypted_payload, nonce],
-            )?;
-        }
-
-        Ok(())
-    }
-
     /// Stores reusable clinic advice independently from patient consultation records.
-    /// Advice text and pending sync payloads are encrypted at rest with the local DEK.
+    /// Advice text is encrypted at rest with the local DEK and is never queued for cloud sync.
     pub fn save_advice_instruction(
         conn: &mut Connection,
         dek: &DatabaseEncryptionKey,
@@ -3430,12 +3395,10 @@ impl DbOperations {
             };
 
         let (encrypted_text, text_nonce) = encrypt_payload(&dek.key, text.as_bytes())?;
-        let action = if existing.is_some() { "UPDATE" } else { "CREATE" };
         tx.execute(
-            "INSERT INTO local_advice_instructions (id, clinic_id, server_id, encrypted_text, nonce, is_deleted, sync_status, server_version, local_version) VALUES (?1, ?2, ?3, ?4, ?5, 0, 'PENDING', ?6, ?7) ON CONFLICT(id) DO UPDATE SET server_id = excluded.server_id, encrypted_text = excluded.encrypted_text, nonce = excluded.nonce, is_deleted = 0, sync_status = 'PENDING', server_version = excluded.server_version, local_version = excluded.local_version, updated_at = CURRENT_TIMESTAMP",
+            "INSERT INTO local_advice_instructions (id, clinic_id, server_id, encrypted_text, nonce, is_deleted, sync_status, server_version, local_version) VALUES (?1, ?2, ?3, ?4, ?5, 0, 'LOCAL_ONLY', ?6, ?7) ON CONFLICT(id) DO UPDATE SET server_id = excluded.server_id, encrypted_text = excluded.encrypted_text, nonce = excluded.nonce, is_deleted = 0, sync_status = 'LOCAL_ONLY', server_version = excluded.server_version, local_version = excluded.local_version, updated_at = CURRENT_TIMESTAMP",
             params![id, clinic_id, server_id, encrypted_text, text_nonce, server_version, local_version],
         )?;
-        Self::enqueue_advice_instruction_mutation(&tx, dek, clinic_id, &id, action, text, false)?;
         tx.commit()?;
 
         let mut records = Self::get_advice_instructions(conn, dek, clinic_id)?;
@@ -3492,7 +3455,7 @@ impl DbOperations {
             .collect()
     }
 
-    /// Soft-deletes a reusable library item and queues a clinic-scoped cloud tombstone.
+    /// Soft-deletes a reusable local library item.
     pub fn delete_advice_instruction(
         conn: &mut Connection,
         dek: &DatabaseEncryptionKey,
@@ -3520,10 +3483,9 @@ impl DbOperations {
             .map_err(|err| DatabaseOpError::DecryptionFailed(err.to_string()))?;
         let (encrypted_text, text_nonce) = encrypt_payload(&dek.key, text.as_bytes())?;
         tx.execute(
-            "UPDATE local_advice_instructions SET encrypted_text = ?1, nonce = ?2, is_deleted = 1, sync_status = 'PENDING', local_version = ?3, updated_at = CURRENT_TIMESTAMP WHERE clinic_id = ?4 AND id = ?5",
+            "UPDATE local_advice_instructions SET encrypted_text = ?1, nonce = ?2, is_deleted = 1, sync_status = 'LOCAL_ONLY', local_version = ?3, updated_at = CURRENT_TIMESTAMP WHERE clinic_id = ?4 AND id = ?5",
             params![encrypted_text, text_nonce, local_version + 1, clinic_id, id],
         )?;
-        Self::enqueue_advice_instruction_mutation(&tx, dek, clinic_id, id, "DELETE", &text, true)?;
         tx.commit()?;
         Ok(())
     }
@@ -3583,15 +3545,23 @@ impl DbOperations {
             "UPDATE local_sync_outbox SET sync_status = 'CANCELLED', last_error = 'Clinical data cloud sync disabled' WHERE (entity_type IN ('CONSULTATION', 'PRESCRIPTION', 'PRESCRIPTION_REVISION', 'INVOICE') OR (entity_type = 'PATIENT' AND action != 'DELETE')) AND sync_status IN ('PENDING', 'IN_FLIGHT')",
             [],
         );
+        let _ = conn.execute(
+            "UPDATE local_sync_outbox SET sync_status = 'CANCELLED', last_error = 'Reusable advice is local-only' WHERE entity_type = 'ADVICE_INSTRUCTION' AND sync_status NOT IN ('CANCELLED', 'SYNCED')",
+            [],
+        );
+        let _ = conn.execute(
+            "UPDATE local_advice_instructions SET sync_status = 'LOCAL_ONLY' WHERE sync_status != 'LOCAL_ONLY'",
+            [],
+        );
 
         // Auto-resolve any legacy clinical sync conflicts to clear stale conflict counts
         let _ = conn.execute(
-            "UPDATE local_sync_conflicts SET status = 'RESOLVED', resolution_strategy = 'USE_LOCAL', resolved_at = CURRENT_TIMESTAMP WHERE entity_type IN ('PATIENT', 'CONSULTATION', 'PRESCRIPTION', 'PRESCRIPTION_REVISION', 'INVOICE') AND status = 'OPEN'",
+            "UPDATE local_sync_conflicts SET status = 'RESOLVED', resolution_strategy = 'USE_LOCAL', resolved_at = CURRENT_TIMESTAMP WHERE (entity_type IN ('PATIENT', 'CONSULTATION', 'PRESCRIPTION', 'PRESCRIPTION_REVISION', 'INVOICE') OR entity_type = 'ADVICE_INSTRUCTION') AND status = 'OPEN'",
             [],
         );
 
         let rows = conn.execute(
-            "UPDATE local_sync_outbox SET sync_status = 'PENDING' WHERE sync_status = 'IN_FLIGHT' AND (entity_type NOT IN ('PATIENT', 'CONSULTATION', 'PRESCRIPTION', 'PRESCRIPTION_REVISION', 'INVOICE') OR (entity_type = 'PATIENT' AND action = 'DELETE'))",
+            "UPDATE local_sync_outbox SET sync_status = 'PENDING' WHERE sync_status = 'IN_FLIGHT' AND entity_type != 'ADVICE_INSTRUCTION' AND (entity_type NOT IN ('PATIENT', 'CONSULTATION', 'PRESCRIPTION', 'PRESCRIPTION_REVISION', 'INVOICE') OR (entity_type = 'PATIENT' AND action = 'DELETE'))",
             [],
         )?;
         if rows > 0 {
@@ -4548,6 +4518,7 @@ impl DbOperations {
                        encrypted_payload, nonce, retry_count
                 FROM local_sync_outbox
                 WHERE clinic_id = ?1 AND sync_status = 'PENDING'
+                  AND entity_type != 'ADVICE_INSTRUCTION'
                   AND (entity_type NOT IN ('PATIENT', 'CONSULTATION', 'PRESCRIPTION', 'PRESCRIPTION_REVISION', 'INVOICE') OR (entity_type = 'PATIENT' AND action = 'DELETE'))
                 ORDER BY created_at ASC
                 LIMIT ?2
@@ -4757,6 +4728,19 @@ impl DbOperations {
         conflict_details: Option<&serde_json::Value>,
     ) -> Result<(), DatabaseOpError> {
         let tx = conn.transaction()?;
+
+        if entity_type == "ADVICE_INSTRUCTION" {
+            tx.execute(
+                "UPDATE local_sync_outbox SET sync_status = 'CANCELLED', last_error = 'Reusable advice is local-only' WHERE id = ?1",
+                params![outbox_id],
+            )?;
+            tx.execute(
+                "UPDATE local_advice_instructions SET sync_status = 'LOCAL_ONLY' WHERE id = ?1",
+                params![entity_id],
+            )?;
+            tx.commit()?;
+            return Ok(());
+        }
 
         match status {
             "APPLIED" => {
@@ -4983,7 +4967,7 @@ impl DbOperations {
                         .is_some_and(|s| s.eq_ignore_ascii_case("ARCHIVED")));
 
             // Clinical records remain local only, except PATIENT archival/deletion events
-            if matches!(
+            if item.entity_type == "ADVICE_INSTRUCTION" || matches!(
                 item.entity_type.as_str(),
                 "CONSULTATION" | "PRESCRIPTION" | "PRESCRIPTION_REVISION" | "INVOICE"
             ) || (item.entity_type == "PATIENT" && !is_patient_archive_event)
@@ -8975,6 +8959,10 @@ impl DbOperations {
             admission_date: admission_date.to_string(),
             discharge_date: discharge_date.to_string(),
             final_diagnosis: effective_final_diagnosis,
+            provisional_diagnosis: args
+                .provisional_diagnosis
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
             treatment_summary: args.treatment_summary.trim().to_string(),
             procedures: args.procedures,
             discharge_medicines: args.discharge_medicines,
@@ -9377,6 +9365,7 @@ impl DbOperations {
             admission_date: data.admission_date,
             discharge_date,
             final_diagnosis: data.final_diagnosis,
+            provisional_diagnosis: data.provisional_diagnosis,
             treatment_summary: data.treatment_summary,
             procedures: data.procedures,
             discharge_medicines: data.discharge_medicines,
@@ -16246,7 +16235,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(saved.sync_status, "PENDING");
+        assert_eq!(saved.sync_status, "LOCAL_ONLY");
         assert_eq!(saved.local_version, 1);
         assert!(DbOperations::get_advice_instructions(&conn, &dek, "clinic_advice_b")
             .unwrap()
@@ -16260,6 +16249,14 @@ mod tests {
             )
             .unwrap();
         assert!(!String::from_utf8_lossy(&encrypted_text).contains(advice_text));
+        let advice_outbox_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM local_sync_outbox WHERE clinic_id = ?1 AND entity_type = 'ADVICE_INSTRUCTION'",
+                params![clinic_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(advice_outbox_count, 0);
 
         let duplicate = DbOperations::save_advice_instruction(
             &mut conn,
@@ -16306,11 +16303,7 @@ mod tests {
 
         let pending = DbOperations::get_pending_outbox_batch(&mut conn, &dek, clinic_id, 10)
             .unwrap();
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].entity_type, "ADVICE_INSTRUCTION");
-        assert_eq!(pending[0].action, "DELETE");
-        assert_eq!(pending[0].client_version, 3);
-        assert_eq!(pending[0].payload["text"], "Drink extra fluids, rest, and return if worse");
+        assert!(pending.is_empty());
 
         let consultations = DbOperations::get_consultations(
             &conn,
@@ -16348,8 +16341,7 @@ mod tests {
         .unwrap();
         let pulled_advice =
             DbOperations::get_advice_instructions(&conn, &dek, "clinic_advice_b").unwrap();
-        assert_eq!(pulled_advice.len(), 1);
-        assert_eq!(pulled_advice[0].text, "Return in one week");
+        assert!(pulled_advice.is_empty());
 
         let local_conflict = DbOperations::save_advice_instruction(
             &mut conn,
@@ -16382,27 +16374,15 @@ mod tests {
         .unwrap();
         let conflicts = DbOperations::get_conflicts_for_clinic(&conn, clinic_id, Some("OPEN"))
             .unwrap();
-        assert_eq!(conflicts.len(), 1);
-        DbOperations::apply_conflict_resolution(
-            &mut conn,
-            &dek,
-            clinic_id,
-            &conflicts[0].id,
-            "USE_LOCAL",
-            None,
-        )
-        .unwrap();
+        assert!(conflicts.is_empty());
         let local_after_resolution = DbOperations::get_advice_instructions(&conn, &dek, clinic_id)
             .unwrap();
         assert!(local_after_resolution
             .iter()
             .any(|entry| entry.id == local_conflict.id && entry.text == "Keep the local advice"));
-        let resolved_mutation = DbOperations::get_pending_outbox_batch(&mut conn, &dek, clinic_id, 10)
+        assert!(DbOperations::get_pending_outbox_batch(&mut conn, &dek, clinic_id, 10)
             .unwrap()
-            .into_iter()
-            .find(|mutation| mutation.entity_id == local_conflict.id)
-            .unwrap();
-        assert_eq!(resolved_mutation.payload["text"], "Keep the local advice");
+            .is_empty());
     }
 
     #[test]
@@ -16445,6 +16425,114 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries.iter().find(|entry| entry.id == first.id).unwrap().text, "Drink extra fluids");
         assert_eq!(entries.iter().find(|entry| entry.id == second.id).unwrap().text, "Avoid strenuous exercise");
+    }
+
+    #[test]
+    fn test_local_only_advice_migration_preserves_text_and_cancels_only_advice_sync_state() {
+        let (mut conn, dek) = setup_test_db();
+        let clinic_id = "clinic_advice_migration";
+        let saved = DbOperations::save_advice_instruction(
+            &mut conn,
+            &dek,
+            SaveAdviceInstructionArgs {
+                clinic_id: clinic_id.to_string(),
+                id: Some("advice-existing-local".to_string()),
+                text: "Return for review in one week".to_string(),
+            },
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE local_advice_instructions SET sync_status = 'PENDING' WHERE id = ?1",
+            params![saved.id],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM schema_migrations WHERE version = 24", [])
+            .unwrap();
+
+        let (encrypted_payload, nonce) = encrypt_payload(&dek.key, br#"{"text":"legacy payload"}"#).unwrap();
+        conn.execute(
+            "INSERT INTO local_sync_outbox (id, clinic_id, entity_type, entity_id, action, idempotency_key, encrypted_payload, nonce, sync_status) VALUES ('advice-outbox-legacy', ?1, 'ADVICE_INSTRUCTION', ?2, 'UPDATE', 'advice-idem-legacy', ?3, ?4, 'PENDING')",
+            params![clinic_id, saved.id, encrypted_payload, nonce],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO local_sync_outbox (id, clinic_id, entity_type, entity_id, action, idempotency_key, encrypted_payload, nonce, sync_status) VALUES ('other-outbox-pending', ?1, 'CLINIC_PROFILE', 'clinic-profile', 'UPDATE', 'other-idem-pending', X'00', X'00', 'PENDING')",
+            params![clinic_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO local_sync_conflicts (id, outbox_id, entity_type, entity_id, server_version, client_version, server_payload, client_payload, conflict_reason, status) VALUES ('advice-conflict-legacy', 'advice-outbox-legacy', 'ADVICE_INSTRUCTION', ?1, 1, 1, '{}', '{}', 'legacy advice conflict', 'OPEN')",
+            params![saved.id],
+        )
+        .unwrap();
+
+        MigrationRunner::run_migrations(&mut conn, &dek).unwrap();
+
+        let after = DbOperations::get_advice_instructions(&conn, &dek, clinic_id).unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].id, saved.id);
+        assert_eq!(after[0].text, "Return for review in one week");
+        assert_eq!(after[0].sync_status, "LOCAL_ONLY");
+        let advice_queue_status: String = conn
+            .query_row(
+                "SELECT sync_status FROM local_sync_outbox WHERE id = 'advice-outbox-legacy'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(advice_queue_status, "CANCELLED");
+        let unrelated_queue_status: String = conn
+            .query_row(
+                "SELECT sync_status FROM local_sync_outbox WHERE id = 'other-outbox-pending'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(unrelated_queue_status, "PENDING");
+        let conflict_status: String = conn
+            .query_row(
+                "SELECT status FROM local_sync_conflicts WHERE id = 'advice-conflict-legacy'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(conflict_status, "RESOLVED");
+    }
+
+    #[test]
+    fn test_reusable_advice_persists_across_database_reopen() {
+        let db_path = std::env::temp_dir().join(format!(
+            "cliniqo_local_advice_restart_{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let dek = DatabaseEncryptionKey::new([0x73u8; 32]);
+        let clinic_id = "clinic_advice_restart";
+        let advice_id;
+        {
+            let mut conn = Connection::open(&db_path).unwrap();
+            MigrationRunner::run_migrations(&mut conn, &dek).unwrap();
+            let saved = DbOperations::save_advice_instruction(
+                &mut conn,
+                &dek,
+                SaveAdviceInstructionArgs {
+                    clinic_id: clinic_id.to_string(),
+                    id: None,
+                    text: "Review in two weeks".to_string(),
+                },
+            )
+            .unwrap();
+            advice_id = saved.id;
+        }
+
+        let mut conn = Connection::open(&db_path).unwrap();
+        MigrationRunner::run_migrations(&mut conn, &dek).unwrap();
+        let saved = DbOperations::get_advice_instructions(&conn, &dek, clinic_id).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].id, advice_id);
+        assert_eq!(saved[0].text, "Review in two weeks");
+        assert_eq!(saved[0].sync_status, "LOCAL_ONLY");
+        drop(conn);
+        let _ = std::fs::remove_file(&db_path);
     }
 
     #[test]
@@ -16589,6 +16677,7 @@ mod tests {
                     admission_id: ipd.id,
                     discharge_date: format!("{today}T16:00"),
                     final_diagnosis: "Recovered".to_string(),
+                    provisional_diagnosis: None,
                     treatment_summary: "Conservative management".to_string(),
                     procedures: vec![],
                     discharge_medicines: vec![],
@@ -17193,5 +17282,92 @@ mod tests {
         }
 
         let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn test_ipd_discharge_provisional_diagnosis_roundtrip_and_backward_compat() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let dek = DatabaseEncryptionKey::new([0x42u8; 32]);
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        MigrationRunner::run_migrations(&mut conn, &dek).unwrap();
+
+        let clinic_id = "clinic-prov-diag";
+        let reg = DbOperations::register_ipd_patient(
+            &mut conn,
+            &dek,
+            RegisterIpdPatientArgs {
+                clinic_id: clinic_id.to_string(),
+                patient_code: "AAA-0099".to_string(),
+                name: "Ramesh Kulkarni".to_string(),
+                phone: "9822001122".to_string(),
+                gender: "Male".to_string(),
+                date_of_birth: None,
+                age: 48,
+                allergies: vec![],
+                conditions: vec![],
+                sensitive_notes: None,
+                client_mutation_id: None,
+                admission_date: "2026-12-08T10:00".to_string(),
+                admission_reason: "Chest pain".to_string(),
+                diagnosis: "Acute Gastritis".to_string(),
+                attending_doctor_id: None,
+                attending_doctor_name: "Dr. Nilima Kanade".to_string(),
+                attending_doctor_qualification: None,
+                attending_doctor_registration: None,
+                additional_doctors: vec![],
+                department: "Medicine".to_string(),
+                ward: "General".to_string(),
+                room: "101".to_string(),
+                bed: "B1".to_string(),
+                clinical_notes: None,
+                referral_type: Some("SELF".to_string()),
+                referred_doctor_name: None,
+            },
+        )
+        .unwrap();
+        let adm = reg.admission;
+
+        let created = DbOperations::discharge_ipd_patient(
+            &mut conn,
+            &dek,
+            CreateIpdDischargeArgs {
+                clinic_id: clinic_id.to_string(),
+                admission_id: adm.id.clone(),
+                discharge_date: "2026-12-10T11:00".to_string(),
+                final_diagnosis: "Acute Erosive Gastritis".to_string(),
+                provisional_diagnosis: Some("  Suspected Acid Peptic Disease  ".to_string()),
+                treatment_summary: "IV PPI".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(created.final_diagnosis, "Acute Erosive Gastritis");
+        assert_eq!(
+            created.provisional_diagnosis.as_deref(),
+            Some("Suspected Acid Peptic Disease")
+        );
+
+        let updated = DbOperations::update_ipd_discharge(
+            &mut conn,
+            &dek,
+            CreateIpdDischargeArgs {
+                clinic_id: clinic_id.to_string(),
+                admission_id: adm.id.clone(),
+                discharge_date: "2026-12-10T11:30".to_string(),
+                final_diagnosis: "Acute Erosive Gastritis".to_string(),
+                provisional_diagnosis: Some("Suspected GERD".to_string()),
+                treatment_summary: "IV PPI + Antacids".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(updated.final_diagnosis, "Acute Erosive Gastritis");
+        assert_eq!(updated.provisional_diagnosis.as_deref(), Some("Suspected GERD"));
+
+        let legacy_json = r#"{"admission_date":"2026-12-01T10:00","discharge_date":"2026-12-03T12:00","final_diagnosis":"Viral Fever","treatment_summary":"Supportive care","attending_doctor_name":"Dr. Nilima Kanade"}"#;
+        let legacy: crate::db::schema::IpdDischargeData = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(legacy.final_diagnosis, "Viral Fever");
+        assert_eq!(legacy.provisional_diagnosis, None);
     }
 }

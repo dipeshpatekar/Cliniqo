@@ -263,6 +263,7 @@ export interface LocalIpdDischargeRecord {
   admission_date: string
   discharge_date: string
   final_diagnosis: string
+  provisional_diagnosis?: string | null
   treatment_summary: string
   procedures: string[]
   discharge_medicines: IpdDischargeMedicine[]
@@ -389,6 +390,7 @@ export interface CreateIpdDischargeArgs {
   admission_id: string
   discharge_date: string
   final_diagnosis: string
+  provisional_diagnosis?: string | null
   treatment_summary: string
   procedures: string[]
   discharge_medicines: IpdDischargeMedicine[]
@@ -4882,6 +4884,7 @@ export async function dischargeIpdPatient(
     admission_date: adm.admission_date,
     discharge_date: args.discharge_date.trim(),
     final_diagnosis: args.final_diagnosis.trim(),
+    provisional_diagnosis: args.provisional_diagnosis?.trim() || null,
     treatment_summary: args.treatment_summary.trim(),
     procedures: args.procedures || [],
     discharge_medicines: args.discharge_medicines || [],
@@ -5005,6 +5008,7 @@ export async function updateIpdDischargeCard(
     ...existing,
     discharge_date: args.discharge_date.trim(),
     final_diagnosis: args.final_diagnosis.trim() || existing.final_diagnosis,
+    provisional_diagnosis: args.provisional_diagnosis?.trim() || null,
     treatment_summary: args.treatment_summary.trim(),
     procedures: args.procedures || [],
     discharge_medicines: args.discharge_medicines || [],

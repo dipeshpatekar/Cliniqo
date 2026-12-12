@@ -632,6 +632,10 @@ export function DischargePreview({
     admission.referred_doctor_name,
     consultantName,
   ])
+  const firstInchargeDoctor = inchargeDoctors[0] || null
+  const secondInchargeDoctor = inchargeDoctors[1] || null
+  const thirdInchargeDoctor = inchargeDoctors[2] || null
+  const extraInchargeDoctors = inchargeDoctors.slice(3)
   const rmoDesignation = "RMO"
   const resolvedRmoName = isSamplePreview
     ? "Doctor"
@@ -1487,12 +1491,20 @@ export function DischargePreview({
     ipdNumber || patientIdDisplay || hasDischargeDisplayValue(natureOfDischarge),
   )
   const hasInfoRow2 = Boolean(
-    patientNameText || ageGenderText || uhidDisplay,
+    patientNameText || ageGenderText || uhidDisplay || firstInchargeDoctor,
   )
-  const hasInfoRow3 = Boolean(patientPhoneText || admissionDateText)
-  const hasInfoRow4 = Boolean(patientAddressText || dischargeDateText)
+  const hasInfoRow3 = Boolean(
+    patientPhoneText || admissionDateText || secondInchargeDoctor,
+  )
+  const hasInfoRow4 = Boolean(
+    patientAddressText || dischargeDateText || thirdInchargeDoctor,
+  )
   const hasAnyPatientInfoBox = Boolean(
-    hasInfoRow1 || hasInfoRow2 || hasInfoRow3 || hasInfoRow4,
+    hasInfoRow1 ||
+      hasInfoRow2 ||
+      hasInfoRow3 ||
+      hasInfoRow4 ||
+      extraInchargeDoctors.length > 0,
   )
   const standardInfoRowsCount =
     (hasInfoRow1 ? 1 : 0) +
@@ -1503,7 +1515,14 @@ export function DischargePreview({
 
   const headerHeightDeltaPx = !bannerVisible ? -80 : bannerImage ? 72 : 0
   const topSpacingPx = topSpacingMm > 0 ? Math.round(topSpacingMm * 3.78) : 0
-  const patientInfoExtraPx = -emptyInfoRowsSavingsPx
+  const wrappedDoctorLinesPx = inchargeDoctors.reduce((sum, entry) => {
+    if (entry.name.length <= 26) return sum
+    return sum + Math.min(36, Math.ceil((entry.name.length - 26) / 26) * 16)
+  }, 0)
+  const patientInfoExtraPx =
+    extraInchargeDoctors.length * 36 +
+    wrappedDoctorLinesPx -
+    emptyInfoRowsSavingsPx
   const subsequentHeaderDeltaPx = showBannerOnSubsequentPages
     ? headerHeightDeltaPx
     : -100
@@ -1588,7 +1607,7 @@ export function DischargePreview({
                 </div>
               </div>
             )}
-            {(patientNameText || ageGenderText || uhidDisplay) && (
+            {hasInfoRow2 && (
               <div className="dsc-patient-info-row">
                 <div className="dsc-meta-row">
                   {(patientNameText || ageGenderText) && (
@@ -1615,10 +1634,21 @@ export function DischargePreview({
                     </>
                   )}
                 </div>
-                <div />
+                <div className="dsc-meta-row">
+                  {firstInchargeDoctor && (
+                    <>
+                      <span>
+                        {formatDocumentPatientText(firstInchargeDoctor.heading)}
+                      </span>
+                      <strong>
+                        {formatDocumentPatientText(firstInchargeDoctor.name)}
+                      </strong>
+                    </>
+                  )}
+                </div>
               </div>
             )}
-            {(patientPhoneText || admissionDateText) && (
+            {hasInfoRow3 && (
               <div className="dsc-patient-info-row">
                 <div className="dsc-meta-row">
                   {patientPhoneText && (
@@ -1636,10 +1666,21 @@ export function DischargePreview({
                     </>
                   )}
                 </div>
-                <div />
+                {secondInchargeDoctor ? (
+                  <div className="dsc-meta-row">
+                    <span>
+                      {formatDocumentPatientText(secondInchargeDoctor.heading)}
+                    </span>
+                    <strong>
+                      {formatDocumentPatientText(secondInchargeDoctor.name)}
+                    </strong>
+                  </div>
+                ) : (
+                  <div />
+                )}
               </div>
             )}
-            {(patientAddressText || dischargeDateText) && (
+            {hasInfoRow4 && (
               <div className="dsc-patient-info-row">
                 <div className="dsc-meta-row">
                   {patientAddressText && (
@@ -1659,9 +1700,30 @@ export function DischargePreview({
                     </>
                   )}
                 </div>
-                <div />
+                {thirdInchargeDoctor ? (
+                  <div className="dsc-meta-row">
+                    <span>
+                      {formatDocumentPatientText(thirdInchargeDoctor.heading)}
+                    </span>
+                    <strong>
+                      {formatDocumentPatientText(thirdInchargeDoctor.name)}
+                    </strong>
+                  </div>
+                ) : (
+                  <div />
+                )}
               </div>
             )}
+            {extraInchargeDoctors.map((docEntry) => (
+              <div className="dsc-patient-info-row" key={docEntry.heading}>
+                <div />
+                <div />
+                <div className="dsc-meta-row">
+                  <span>{formatDocumentPatientText(docEntry.heading)}</span>
+                  <strong>{formatDocumentPatientText(docEntry.name)}</strong>
+                </div>
+              </div>
+            ))}
           </section>
         ) : null}
       </>

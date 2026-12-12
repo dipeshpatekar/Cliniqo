@@ -791,19 +791,20 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
       "DISCHARGE TYPE",
       "PATIENT NAME · AGE · GENDER",
       "UHID",
+      "INCHARGE DR.",
       "PHONE",
       "ADMISSION DATE",
       "ADDRESS",
       "DISCHARGE DATE",
     ])
     expect(patientInfoHtml).toContain("HMS2026000001")
-    expect(patientInfoHtml).not.toContain("DR. ASHA CONSULTANT")
-    expect(patientInfoHtml).not.toContain("INCHARGE DR.")
+    expect(patientInfoHtml).toContain("DR. ASHA CONSULTANT")
+    expect(patientInfoHtml).toContain("INCHARGE DR.")
     expect(patientInfoHtml).not.toContain("RMO")
     expect(patientInfoHtml).not.toContain("DR. DIPESH PATEKAR")
     expect(patientInfoHtml).not.toContain("INCHARGE DR. 2")
     expect(patientInfoHtml).toContain("30/11/2026, 04:30 PM")
-    expect(patientInfoHtml.match(/class="dsc-meta-row"/g)).toHaveLength(9)
+    expect(patientInfoHtml.match(/class="dsc-meta-row"/g)).toHaveLength(10)
     expect(patientInfoHtml).not.toContain("dsc-meta-empty-cell")
     expect(html).toContain("DR. DIPESH PATEKAR")
     expect(html).toContain('<small class="dsc-sig-designation">RMO</small>')
@@ -863,8 +864,8 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
       { consultant_name: "Dr. Assigned Consultant", rmo_name: "N/A" },
       "—",
     )
-    expect(consultantWithoutRmo.patientInfo).not.toContain("INCHARGE DR.")
-    expect(consultantWithoutRmo.patientInfo).not.toContain("DR. ASSIGNED CONSULTANT")
+    expect(consultantWithoutRmo.patientInfo).toContain("INCHARGE DR.")
+    expect(consultantWithoutRmo.patientInfo).toContain("DR. ASSIGNED CONSULTANT")
     expect(consultantWithoutRmo.html).toContain("DR. ASSIGNED CONSULTANT")
     expect(consultantWithoutRmo.patientInfo).not.toContain("RMO")
 
@@ -873,8 +874,8 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
       {},
       { consultant_name: "Dr. Assigned Consultant", rmo_name: "Dr. Owner" },
     )
-    expect(consultantWithRmo.patientInfo).not.toContain("INCHARGE DR.")
-    expect(consultantWithRmo.patientInfo).not.toContain("DR. ASSIGNED CONSULTANT")
+    expect(consultantWithRmo.patientInfo).toContain("INCHARGE DR.")
+    expect(consultantWithRmo.patientInfo).toContain("DR. ASSIGNED CONSULTANT")
     expect(consultantWithRmo.patientInfo).not.toContain("DR. OWNER")
     expect(consultantWithRmo.patientInfo).not.toContain("RMO")
     expect(consultantWithRmo.html).toContain("DR. OWNER")
@@ -934,8 +935,8 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
     const sameDoctorInfoStart = sameDoctorHtml.indexOf('<section class="dsc-patient-info">')
     const sameDoctorInfoEnd = sameDoctorHtml.indexOf("</section>", sameDoctorInfoStart) + "</section>".length
     const sameDoctorInfoHtml = sameDoctorHtml.slice(sameDoctorInfoStart, sameDoctorInfoEnd)
-    expect(sameDoctorInfoHtml).not.toContain("INCHARGE DR.")
-    expect(sameDoctorInfoHtml).not.toContain("DR. ASHA CONSULTANT")
+    expect(sameDoctorInfoHtml).toContain("INCHARGE DR.")
+    expect(sameDoctorInfoHtml).toContain("DR. ASHA CONSULTANT")
     expect(sameDoctorHtml).toContain("DR. ASHA CONSULTANT")
     expect(sameDoctorInfoHtml).not.toContain("RMO")
 
@@ -1666,7 +1667,7 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
       />,
     ).replace(/<!-- -->/g, "")
 
-    // Consultant roles stay out of the patient information header and remain in the footer.
+    // Incharge, referred, and additional doctors are shown in the patient header and footer.
     expect(withProvHtml).toContain("DR. NILIMA KANADE")
     expect(withProvHtml).toContain("DR. KALYANI PATEKAR")
     expect(withProvHtml).toContain("DR. PRAKASH NAIR")
@@ -1674,9 +1675,12 @@ describe("Prescription & Bill A4 Print Layout Verification", { timeout: 20000 },
     const patientInfoStart = withProvHtml.indexOf('<section class="dsc-patient-info">')
     const patientInfoEnd = withProvHtml.indexOf("</section>", patientInfoStart)
     const patientInfoHtml = withProvHtml.slice(patientInfoStart, patientInfoEnd)
-    expect(patientInfoHtml).not.toContain("DR. NILIMA KANADE")
-    expect(patientInfoHtml).not.toContain("DR. KALYANI PATEKAR")
-    expect(patientInfoHtml).not.toContain("DR. PRAKASH NAIR")
+    expect(patientInfoHtml).toContain("DR. NILIMA KANADE")
+    expect(patientInfoHtml).toContain("DR. KALYANI PATEKAR")
+    expect(patientInfoHtml).toContain("DR. PRAKASH NAIR")
+    expect(patientInfoHtml).toContain("INCHARGE DR.")
+    expect(patientInfoHtml).toContain("REFERRED DR.")
+    expect(patientInfoHtml).toContain("INCHARGE DR. 2")
     expect(withProvHtml).toContain("<strong>DR. DIPESH PATEKAR</strong>")
     expect(withProvHtml).toContain('<strong>DR. DIPESH PATEKAR</strong><span>Registered Medical Practitioner</span>')
     expect(withProvHtml).not.toContain("Dr. Nilima Kanade")

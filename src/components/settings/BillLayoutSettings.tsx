@@ -34,13 +34,17 @@ export function BillLayoutSettings({
         {(
           [
             { key: "showBanner", label: "Show bill banner" },
+            { key: "showDoctorName", label: "Show doctor name on banner" },
             { key: "showClinicLogo", label: "Show clinic logo" },
             { key: "showClinicEmail", label: "Show clinic email" },
             { key: "showSignature", label: "Show doctor’s signature" },
             { key: "showPaymentNote", label: "Show payment note" },
           ] as { key: keyof BillLayoutPreferences; label: string }[]
         ).map(({ key, label }) => {
-          const enabled = Boolean(layout[key])
+          const enabled =
+            key === "showDoctorName"
+              ? layout.showDoctorName !== false
+              : Boolean(layout[key])
           return (
             <button
               key={key}

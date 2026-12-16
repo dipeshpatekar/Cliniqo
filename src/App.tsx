@@ -665,6 +665,8 @@ export default function App({
   const [prescriptionBannerVisible, setPrescriptionBannerVisible] = useState(
     initialRxPrefs.bannerVisible,
   )
+  const [showPrescriptionDoctorName, setShowPrescriptionDoctorName] =
+    useState(initialRxPrefs.showDoctorName ?? true)
   const [prescriptionBannerImage, setPrescriptionBannerImage] = useState<{
     src: string
     name: string
@@ -729,6 +731,7 @@ export default function App({
     const clinicId = desktopSession.clinic_id
     const clinicRxPrefs = loadPrescriptionLayoutPreferences(clinicId)
     setPrescriptionBannerVisible(clinicRxPrefs.bannerVisible)
+    setShowPrescriptionDoctorName(clinicRxPrefs.showDoctorName ?? true)
     if (clinicRxPrefs.bannerImage)
       setPrescriptionBannerImage(clinicRxPrefs.bannerImage)
     if (clinicRxPrefs.signatureImage)
@@ -804,6 +807,7 @@ export default function App({
     savePrescriptionLayoutPreferences(
       {
         bannerVisible: visible,
+        showDoctorName: showPrescriptionDoctorName,
         showClinicLogo,
         showClinicEmail,
         showAllergyWarning,
@@ -822,6 +826,7 @@ export default function App({
     savePrescriptionLayoutPreferences(
       {
         bannerVisible: prescriptionBannerVisible,
+        showDoctorName: showPrescriptionDoctorName,
         showClinicLogo,
         showClinicEmail,
         showAllergyWarning,
@@ -840,6 +845,7 @@ export default function App({
     savePrescriptionLayoutPreferences(
       {
         bannerVisible: prescriptionBannerVisible,
+        showDoctorName: showPrescriptionDoctorName,
         showClinicLogo,
         showClinicEmail,
         showAllergyWarning,
@@ -856,6 +862,7 @@ export default function App({
     savePrescriptionLayoutPreferences(
       {
         bannerVisible: prescriptionBannerVisible,
+        showDoctorName: showPrescriptionDoctorName,
         showClinicLogo: visible,
         showClinicEmail,
         showAllergyWarning,
@@ -872,6 +879,7 @@ export default function App({
     savePrescriptionLayoutPreferences(
       {
         bannerVisible: prescriptionBannerVisible,
+        showDoctorName: showPrescriptionDoctorName,
         showClinicLogo,
         showClinicEmail: visible,
         showAllergyWarning,
@@ -888,9 +896,27 @@ export default function App({
     savePrescriptionLayoutPreferences(
       {
         bannerVisible: prescriptionBannerVisible,
+        showDoctorName: showPrescriptionDoctorName,
         showClinicLogo,
         showClinicEmail,
         showAllergyWarning: visible,
+        topSpacingMm: prescriptionTopSpacingMm,
+        bannerImage: prescriptionBannerImage,
+        signatureImage: doctorSignatureImage,
+      },
+      desktopSession?.clinic_id,
+    )
+  }
+
+  const updateShowPrescriptionDoctorName = (visible: boolean) => {
+    setShowPrescriptionDoctorName(visible)
+    savePrescriptionLayoutPreferences(
+      {
+        bannerVisible: prescriptionBannerVisible,
+        showDoctorName: visible,
+        showClinicLogo,
+        showClinicEmail,
+        showAllergyWarning,
         topSpacingMm: prescriptionTopSpacingMm,
         bannerImage: prescriptionBannerImage,
         signatureImage: doctorSignatureImage,
@@ -905,6 +931,7 @@ export default function App({
     savePrescriptionLayoutPreferences(
       {
         bannerVisible: prescriptionBannerVisible,
+        showDoctorName: showPrescriptionDoctorName,
         showClinicLogo,
         showClinicEmail,
         showAllergyWarning,
@@ -3919,6 +3946,7 @@ export default function App({
         clinicId={desktopSession?.clinic_id || "default"}
         desktopSession={desktopSession}
         bannerVisible={dischargeLayout.bannerVisible}
+        showDoctorName={dischargeLayout.showDoctorName}
         showBannerOnSubsequentPages={Boolean(
           dischargeLayout.showBannerOnSubsequentPages,
         )}
@@ -4161,6 +4189,7 @@ export default function App({
                 : consultationData
         }
         bannerVisible={prescriptionBannerVisible}
+        showDoctorName={showPrescriptionDoctorName}
         bannerImage={prescriptionBannerImage}
         signatureImage={doctorSignatureImage}
         showClinicLogo={showClinicLogo}
@@ -4292,6 +4321,8 @@ export default function App({
         onAddMedicine={addMedicineDefinition}
         bannerVisible={prescriptionBannerVisible}
         onBannerVisibleChange={updatePrescriptionBannerVisible}
+        showDoctorName={showPrescriptionDoctorName}
+        onShowDoctorNameChange={updateShowPrescriptionDoctorName}
         bannerImage={prescriptionBannerImage}
         onBannerImageChange={updatePrescriptionBannerImage}
         signatureImage={doctorSignatureImage}

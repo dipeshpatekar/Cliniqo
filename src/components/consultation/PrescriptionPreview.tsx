@@ -53,6 +53,7 @@ export interface PrescriptionPreviewProps {
   vitals: Vitals
   data: ConsultationData
   bannerVisible: boolean
+  showDoctorName?: boolean
   bannerImage: { src: string; name: string } | null
   signatureImage: { src: string; name: string } | null
   showClinicLogo: boolean
@@ -81,6 +82,7 @@ export function PrescriptionPreview({
   vitals,
   data,
   bannerVisible,
+  showDoctorName = true,
   bannerImage,
   signatureImage,
   showClinicLogo,
@@ -362,6 +364,7 @@ export function PrescriptionPreview({
         >
           <PrescriptionLetterhead
             bannerVisible={bannerVisible}
+            showDoctorName={showDoctorName}
             bannerImage={bannerImage}
             showClinicLogo={showClinicLogo}
             showClinicEmail={showClinicEmail}

@@ -223,6 +223,7 @@ export const savePatientFormFieldPreferences = (
 
 export type PrescriptionLayoutPreferences = {
   bannerVisible: boolean
+  showDoctorName?: boolean
   showClinicLogo: boolean
   showClinicEmail: boolean
   showAllergyWarning: boolean
@@ -233,6 +234,7 @@ export type PrescriptionLayoutPreferences = {
 
 export const defaultPrescriptionLayoutPreferences: PrescriptionLayoutPreferences = {
   bannerVisible: true,
+  showDoctorName: true,
   showClinicLogo: true,
   showClinicEmail: true,
   showAllergyWarning: true,
@@ -261,6 +263,10 @@ export const loadPrescriptionLayoutPreferences = (
           typeof saved.bannerVisible === "boolean"
             ? saved.bannerVisible
             : defaultPrescriptionLayoutPreferences.bannerVisible,
+        showDoctorName:
+          typeof saved.showDoctorName === "boolean"
+            ? saved.showDoctorName
+            : defaultPrescriptionLayoutPreferences.showDoctorName,
         showClinicLogo:
           typeof saved.showClinicLogo === "boolean"
             ? saved.showClinicLogo
@@ -308,6 +314,7 @@ export type DischargeLayoutPreferences = PrescriptionLayoutPreferences & {
 
 export const defaultDischargeLayoutPreferences: DischargeLayoutPreferences = {
   bannerVisible: true,
+  showDoctorName: true,
   showBannerOnSubsequentPages: false,
   showClinicLogo: true,
   showClinicEmail: true,
@@ -337,6 +344,10 @@ export const loadDischargeLayoutPreferences = (
           typeof saved.bannerVisible === "boolean"
             ? saved.bannerVisible
             : defaultDischargeLayoutPreferences.bannerVisible,
+        showDoctorName:
+          typeof saved.showDoctorName === "boolean"
+            ? saved.showDoctorName
+            : defaultDischargeLayoutPreferences.showDoctorName,
         showBannerOnSubsequentPages:
           typeof saved.showBannerOnSubsequentPages === "boolean"
             ? saved.showBannerOnSubsequentPages
@@ -420,6 +431,7 @@ export type BillData = {
 
 export type BillLayoutPreferences = {
   showBanner: boolean
+  showDoctorName?: boolean
   showClinicLogo: boolean
   showClinicEmail: boolean
   showSignature: boolean
@@ -429,6 +441,7 @@ export type BillLayoutPreferences = {
 
 export const defaultBillLayoutPreferences: BillLayoutPreferences = {
   showBanner: true,
+  showDoctorName: true,
   showClinicLogo: true,
   showClinicEmail: true,
   showSignature: true,
@@ -456,6 +469,10 @@ export const loadBillLayoutPreferences = (
           typeof saved.showBanner === "boolean"
             ? saved.showBanner
             : defaultBillLayoutPreferences.showBanner,
+        showDoctorName:
+          typeof saved.showDoctorName === "boolean"
+            ? saved.showDoctorName
+            : defaultBillLayoutPreferences.showDoctorName,
         showClinicLogo:
           typeof saved.showClinicLogo === "boolean"
             ? saved.showClinicLogo

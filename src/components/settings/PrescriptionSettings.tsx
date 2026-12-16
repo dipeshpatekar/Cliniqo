@@ -15,6 +15,8 @@ export interface PrescriptionSettingsProps {
   go: (page: Page) => void
   bannerVisible: boolean
   onBannerVisibleChange: (visible: boolean) => void
+  showDoctorName?: boolean
+  onShowDoctorNameChange?: (visible: boolean) => void
   bannerImage: { src: string; name: string } | null
   onBannerImageChange: (image: { src: string; name: string } | null) => void
   signatureImage: { src: string; name: string } | null
@@ -34,6 +36,8 @@ export function PrescriptionSettings({
   go,
   bannerVisible,
   onBannerVisibleChange,
+  showDoctorName = true,
+  onShowDoctorNameChange,
   bannerImage,
   onBannerImageChange,
   signatureImage,
@@ -110,6 +114,12 @@ export function PrescriptionSettings({
             label: "Show prescription banner",
             enabled: bannerVisible,
             onToggle: () => onBannerVisibleChange(!bannerVisible),
+          },
+          {
+            key: "doctor-name",
+            label: "Show doctor name on banner",
+            enabled: showDoctorName,
+            onToggle: () => onShowDoctorNameChange?.(!showDoctorName),
           },
           {
             key: "logo",

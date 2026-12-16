@@ -2768,12 +2768,12 @@ describe("Cliniqo OPD + IPD Module (UHID, Under Treatment & Discharge Correction
         />,
       ).replace(/<!-- -->/g, "")
 
-      const inchargePos = refDischargeHtml.indexOf("INCHARGE DR.</small>")
-      const referredPos = refDischargeHtml.indexOf("REFERRED DR.</small>")
+      const inchargePos = refDischargeHtml.indexOf("<span>INCHARGE DR.</span>")
+      const referredPos = refDischargeHtml.indexOf("<span>REFERRED DR.</span>")
       expect(inchargePos).toBeGreaterThan(-1)
       expect(referredPos).toBeGreaterThan(inchargePos)
       expect(refDischargeHtml).toContain("DR. PRAKASH NAIR")
-      // Footer Incharge Dr. signature stays intact cleanly
+      // Footer keeps only the primary Incharge Dr. signature; RMO remains separate.
       expect(refDischargeHtml).toContain('<small class="dsc-sig-designation">INCHARGE DR.</small>')
 
       // Self admission discharge card omits REFERRED DR.

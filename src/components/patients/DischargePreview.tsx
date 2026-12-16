@@ -80,6 +80,7 @@ export interface DischargePreviewProps {
   clinicId: string
   desktopSession?: DesktopSessionContext | null
   bannerVisible?: boolean
+  showDoctorName?: boolean
   showBannerOnSubsequentPages?: boolean
   bannerImage?: { src: string; name: string } | null
   signatureImage?: { src: string; name: string } | string | null
@@ -384,6 +385,7 @@ export function DischargePreview({
   clinicId,
   desktopSession,
   bannerVisible = true,
+  showDoctorName = true,
   showBannerOnSubsequentPages = false,
   bannerImage = null,
   signatureImage = null,
@@ -632,6 +634,10 @@ export function DischargePreview({
     admission.referred_doctor_name,
     consultantName,
   ])
+  const primaryInchargeDoctor =
+    inchargeDoctors.find((entry) =>
+      entry.heading.toLowerCase().startsWith("incharge dr."),
+    ) || null
   const firstInchargeDoctor = inchargeDoctors[0] || null
   const secondInchargeDoctor = inchargeDoctors[1] || null
   const thirdInchargeDoctor = inchargeDoctors[2] || null
@@ -1552,6 +1558,7 @@ export function DischargePreview({
         {showHeaderBanner && (
           <PrescriptionLetterhead
             bannerVisible={bannerVisible}
+            showDoctorName={showDoctorName}
             bannerImage={bannerImage}
             showClinicLogo={showClinicLogo}
             showClinicEmail={showClinicEmail}
@@ -1770,18 +1777,16 @@ export function DischargePreview({
                     </strong>
                   </div>
                 )}
-                {isLastPage &&
-                  inchargeDoctors.map((entry) => (
-                    <div
-                      className="signature discharge-print-sig-left"
-                      key={`${entry.heading}-${entry.name}`}
-                    >
-                      <strong>{formatDocumentPatientText(entry.name)}</strong>
-                      <small className="dsc-sig-designation">
-                        {formatDocumentPatientText(entry.heading)}
-                      </small>
-                    </div>
-                  ))}
+                {isLastPage && primaryInchargeDoctor && (
+                  <div className="signature discharge-print-sig-left">
+                    <strong>
+                      {formatDocumentPatientText(primaryInchargeDoctor.name)}
+                    </strong>
+                    <small className="dsc-sig-designation">
+                      {formatDocumentPatientText(primaryInchargeDoctor.heading)}
+                    </small>
+                  </div>
+                )}
               </div>
               <div className="rx-footer-right">
                 {isLastPage &&

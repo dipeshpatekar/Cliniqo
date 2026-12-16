@@ -4372,6 +4372,25 @@ function isPlaceholderDoctorName(name?: string | null): boolean {
   )
 }
 
+function getClinicUhidPrefix(clinicName?: string | null): string {
+  const ignoredWords = new Set(["and", "of", "the", "for"])
+  const words = (clinicName || "")
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((word) => word && !ignoredWords.has(word.toLowerCase()))
+  const initials = words
+    .slice(0, 2)
+    .map((word) => Array.from(word)[0] || "")
+    .join("")
+    .toUpperCase()
+  if (initials.length >= 2) return initials
+
+  const singleWordPrefix = Array.from(words[0] || "")
+    .slice(0, 2)
+    .join("")
+    .toUpperCase()
+  return singleWordPrefix.length >= 2 ? singleWordPrefix : "HMS"
+}
+
 function allocateBrowserSeq(
   store: BrowserIpdClinicStore,
   seqName: string,
@@ -4381,7 +4400,9 @@ function allocateBrowserSeq(
   options?: {
     compact?: boolean
     legacySeqName?: string
+    legacySeqNames?: string[]
     legacyPrefix?: string
+    legacyCompactPrefixes?: string[]
   },
 ): string {
   const year = new Date().getFullYear()
@@ -4389,6 +4410,10 @@ function allocateBrowserSeq(
   let maxSeq = store.counters[scopedKey] || 0
   if (options?.legacySeqName) {
     const legacyKey = `${options.legacySeqName}_${year}`
+    maxSeq = Math.max(maxSeq, store.counters[legacyKey] || 0)
+  }
+  for (const legacySeqName of options?.legacySeqNames || []) {
+    const legacyKey = `${legacySeqName}_${year}`
     maxSeq = Math.max(maxSeq, store.counters[legacyKey] || 0)
   }
   const compact = Boolean(options?.compact)
@@ -4402,7 +4427,15 @@ function allocateBrowserSeq(
     (code): code is string => typeof code === "string" && code.trim().length > 0,
   )
   for (const code of validCodes) {
-    const m = code.match(re) || (legacyRe ? code.match(legacyRe) : null)
+    const legacyCompactMatch = options?.legacyCompactPrefixes
+      ?.map((legacyPrefix) =>
+        code.match(new RegExp(`^${legacyPrefix}${year}(\\d+)$`, "i")),
+      )
+      .find(Boolean)
+    const m =
+      code.match(re) ||
+      (legacyRe ? code.match(legacyRe) : null) ||
+      legacyCompactMatch
     if (m) {
       const parsed = Number(m[1])
       if (parsed > maxSeq) maxSeq = parsed
@@ -4603,13 +4636,16 @@ export async function admitPatientToIpd(
   }
 
   const existingUhid = store.udiByPatientId[patientId]
+  const uhidPrefix = getClinicUhidPrefix(
+    getStoredClinicProfile(clinicId)?.name,
+  )
   const uhid =
     existingUhid && existingUhid.trim().length > 0
       ? existingUhid
       : allocateBrowserSeq(
           store,
-          "uhid_hms",
-          "HMS",
+          `uhid_${uhidPrefix.toLowerCase()}`,
+          uhidPrefix,
           6,
           [
             ...Object.values(store.udiByPatientId),
@@ -4617,8 +4653,9 @@ export async function admitPatientToIpd(
           ],
           {
             compact: true,
-            legacySeqName: "uhid_hms_mum",
+            legacySeqNames: ["uhid_hms", "uhid_hms_mum"],
             legacyPrefix: "HMS-MUM",
+            legacyCompactPrefixes: ["HMS"],
           },
         )
   store.udiByPatientId[patientId] = uhid

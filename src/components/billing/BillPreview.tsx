@@ -372,6 +372,7 @@ export function BillPreview({
         >
           <PrescriptionLetterhead
             bannerVisible={layout.showBanner}
+            showDoctorName={layout.showDoctorName !== false}
             bannerImage={bannerImage}
             showClinicLogo={layout.showClinicLogo}
             showClinicEmail={layout.showClinicEmail}

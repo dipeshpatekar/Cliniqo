@@ -9,6 +9,7 @@ import { formatDoctorDisplayName } from "../patients/ipdHelpers"
 
 export interface PrescriptionLetterheadProps {
   bannerVisible: boolean
+  showDoctorName?: boolean
   bannerImage: { src: string; name: string } | null
   showClinicLogo: boolean
   showClinicEmail: boolean
@@ -30,6 +31,7 @@ export interface PrescriptionLetterheadProps {
 
 export function PrescriptionLetterhead({
   bannerVisible,
+  showDoctorName = true,
   bannerImage,
   showClinicLogo,
   showClinicEmail,
@@ -157,7 +159,7 @@ export function PrescriptionLetterhead({
             </div>
           </div>
           <div className="rx-doctor">
-            <strong>{displayedDoctorName}</strong>
+            {showDoctorName && <strong>{displayedDoctorName}</strong>}
             <span>{displayedQualification}</span>
             {displayedRegistration && (
               <span>Reg. No: {displayedRegistration}</span>

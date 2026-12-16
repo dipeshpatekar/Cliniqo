@@ -140,6 +140,13 @@ export function DischargeLayoutSettings({
                 updateLayout({ bannerVisible: !activeLayout.bannerVisible }),
             },
             {
+              key: "showDoctorName",
+              label: "Show doctor name on banner",
+              enabled: activeLayout.showDoctorName !== false,
+              onToggle: () =>
+                updateLayout({ showDoctorName: activeLayout.showDoctorName === false }),
+            },
+            {
               key: "showBannerOnSubsequentPages",
               label: "Show banner on subsequent pages",
               enabled: Boolean(activeLayout.showBannerOnSubsequentPages),

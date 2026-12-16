@@ -7957,6 +7957,51 @@ impl DbOperations {
         }
     }
 
+    fn parse_compact_uhid_sequence(code: &str, prefix: &str, year: &str) -> Option<u32> {
+        let upper = code.trim().to_ascii_uppercase();
+        let expected_prefix = format!("{}{year}", prefix.to_ascii_uppercase());
+        let rest = upper.strip_prefix(&expected_prefix)?;
+        if rest.is_empty() || !rest.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        rest.parse::<u32>().ok()
+    }
+
+    fn clinic_uhid_prefix(clinic_name: Option<&str>) -> String {
+        let ignored_words = ["and", "of", "the", "for", "&"];
+        let words: Vec<String> = clinic_name
+            .unwrap_or_default()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| {
+                !word.is_empty()
+                    && !ignored_words
+                        .iter()
+                        .any(|ignored| word.eq_ignore_ascii_case(ignored))
+            })
+            .map(str::to_string)
+            .collect();
+
+        let initials: String = words
+            .iter()
+            .take(2)
+            .filter_map(|word| word.chars().next())
+            .flat_map(char::to_uppercase)
+            .collect();
+        if initials.len() >= 2 {
+            return initials;
+        }
+
+        let single_word_prefix: String = words
+            .first()
+            .map(|word| word.chars().take(2).flat_map(char::to_uppercase).collect())
+            .unwrap_or_default();
+        if single_word_prefix.len() >= 2 {
+            single_word_prefix
+        } else {
+            "HMS".to_string()
+        }
+    }
+
     fn parse_ipd_admission_sequence(code: &str, year: &str) -> Option<u32> {
         let trimmed = code.trim();
         if let Some(rest) = trimmed.strip_prefix(year) {
@@ -8024,31 +8069,50 @@ impl DbOperations {
         clinic_id: &str,
     ) -> Result<String, DatabaseOpError> {
         let current_year = chrono::Utc::now().format("%Y").to_string();
-        let seq_name = format!("uhid_hms_{current_year}");
+        let clinic_name: Option<String> = tx
+            .query_row(
+                "SELECT name FROM local_clinic_profile WHERE clinic_id = ?1",
+                params![clinic_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let uhid_prefix = Self::clinic_uhid_prefix(clinic_name.as_deref());
+        let seq_name = format!("uhid_{}_{current_year}", uhid_prefix.to_ascii_lowercase());
+        let legacy_compact_seq_name = format!("uhid_hms_{current_year}");
         let legacy_seq_name = format!("uhid_hms_mum_{current_year}");
 
         let counter_seq: u32 = tx
             .query_row(
-                "SELECT COALESCE(MAX(last_seq), 0) FROM local_seq_counters WHERE clinic_id = ?1 AND sequence_name IN (?2, ?3)",
-                params![clinic_id, &seq_name, &legacy_seq_name],
+                "SELECT COALESCE(MAX(last_seq), 0) FROM local_seq_counters WHERE clinic_id = ?1 AND sequence_name IN (?2, ?3, ?4)",
+                params![clinic_id, &seq_name, &legacy_compact_seq_name, &legacy_seq_name],
                 |row| row.get(0),
             )
             .optional()?
             .unwrap_or(0);
 
         let mut max_seq = counter_seq;
-        let compact_like = format!("HMS{current_year}%");
+        let compact_like = format!("{uhid_prefix}{current_year}%");
+        let legacy_compact_like = format!("HMS{current_year}%");
         let legacy_like = format!("HMS-MUM-{current_year}-%");
         {
             let mut stmt = tx.prepare(
-                "SELECT uhid FROM local_patients WHERE clinic_id = ?1 AND (uhid LIKE ?2 OR uhid LIKE ?3)
+                "SELECT uhid FROM local_patients WHERE clinic_id = ?1 AND (uhid LIKE ?2 OR uhid LIKE ?3 OR uhid LIKE ?4)
                  UNION
-                 SELECT uhid FROM local_ipd_admissions WHERE clinic_id = ?1 AND (uhid LIKE ?2 OR uhid LIKE ?3)",
+                 SELECT uhid FROM local_ipd_admissions WHERE clinic_id = ?1 AND (uhid LIKE ?2 OR uhid LIKE ?3 OR uhid LIKE ?4)",
             )?;
-            let rows = stmt.query_map(params![clinic_id, &compact_like, &legacy_like], |r| r.get::<_, String>(0))?;
+            let rows = stmt.query_map(
+                params![clinic_id, &compact_like, &legacy_compact_like, &legacy_like],
+                |r| r.get::<_, String>(0),
+            )?;
             for r in rows {
                 let val = r?;
-                if let Some(parsed) = Self::parse_hms_uhid_sequence(&val, &current_year) {
+                if let Some(parsed) = Self::parse_compact_uhid_sequence(
+                    &val,
+                    &uhid_prefix,
+                    &current_year,
+                )
+                .or_else(|| Self::parse_hms_uhid_sequence(&val, &current_year))
+                {
                     if parsed > max_seq {
                         max_seq = parsed;
                     }
@@ -8058,7 +8122,7 @@ impl DbOperations {
 
         let mut next_seq = max_seq + 1;
         let candidate = loop {
-            let formatted = format!("HMS{current_year}{next_seq:06}");
+            let formatted = format!("{uhid_prefix}{current_year}{next_seq:06}");
             let exists_patient: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM local_patients WHERE clinic_id = ?1 AND uhid = ?2)",
                 params![clinic_id, &formatted],
